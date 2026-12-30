@@ -1,0 +1,9 @@
+# Temporary & local files
+node_modules/
+tests/artifacts/
+tests/*-report.json
+tests/*.png
+.DS_Store
+Thumbs.db
+*.log
+*.tmp

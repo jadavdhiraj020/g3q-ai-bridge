@@ -1,0 +1,1423 @@
+/* Shared question formatting, localized regexes, and AI answer parsing helpers.
+ * Loaded in the quiz content script and via importScripts in background.js.
+ */
+(function (root) {
+  'use strict';
+
+  const GUJ_DIGITS = '૦૧૨૩૪૫૬૭૮૯';
+  const DEV_DIGITS = '०१२३४५६७८९';
+
+  function toAsciiDigits(s) {
+    return String(s ?? '').replace(/[૦-૯०-९]/g, (ch) => {
+      const g = GUJ_DIGITS.indexOf(ch);
+      if (g >= 0) return String(g);
+      const d = DEV_DIGITS.indexOf(ch);
+      return d >= 0 ? String(d) : ch;
+    });
+  }
+
+  // Shared localized button & pattern helpers
+  const SUBMIT_RE = /^(?:submit(?:\s*answer)?|સબમિટ(?:\s*કરો)?|सबमिट(?:\s*करें)?|जमा\s*करें)$/i;
+  const DROP_RE = /^(?:drop\s*here|અહીં\s*(?:મૂકો|ડ્રોપ\s*કરો)|यहा[ँं]\s*(?:छोड़ें|डालें|रखें))$/i;
+  const NEXT_RE = /^(?:next\s*question|view\s*result|see\s*result|આગળ(?:નો\s*પ્રશ્ન)?|પરિણામ\s*જુઓ|પરિણામ|अगला\s*प्रश्न|परिणाम\s*देखें|अगला|परिणाम)$/i;
+  const RESULT_RE = /(?:Total\s*Time|કુલ\s*સમય|कुल\s*समय)/i;
+  const BLANK_TOKEN_RE = /^___\s*[\d૦-૯०-९]+$/;
+  const TF_PAIRS = [
+    ['true', 'false'],
+    ['yes', 'no'],
+    ['right', 'wrong'],
+    ['સાચું', 'ખોટું'],
+    ['હા', 'ના'],
+    ['सही', 'गलत'],
+    ['हाँ', 'नहीं']
+  ];
+
+  function stripTrailingIconText(s) {
+    return String(s || '')
+      .replace(/[\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+      .replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←\u2713\u2714\u25B6\u25BC\u2B05-\u2B07\uFE0F]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF]/g;
+  const INDIC_SCRIPT_RE = /[\u0900-\u097F\u0A80-\u0AFF]/;
+  const INNER_ARROW_RE = /(?:-->|->|→|➔|➡\uFE0F?|⇒|⟹|➜|⟶|➝|➞|»|=>)/;
+  const OPERATOR_SYMBOL_RE = /[+\-*/=<>#%$^~|!±×÷≤≥≠&₹€£¥:°]/;
+  const EN_NEG_RE = /\b(?:not|no|non|never|none|neither|nor|without|except|unable|impossible|unlikely|lack(?:s|ing)?|fails?|cannot|can[' ]t|don[' ]t|doesn[' ]t|didn[' ]t|isn[' ]t|aren[' ]t|wasn[' ]t|weren[' ]t|won[' ]t|wouldn[' ]t|shouldn[' ]t|couldn[' ]t|haven[' ]t|hasn[' ]t|hadn[' ]t|mustn[' ]t|needn[' ]t|false|incorrect|wrong)\b/i;
+  const INDIC_NEG_RE = /(?<![\p{L}\p{M}])(?:નથી|ના|નહિં?|નહીં?|ખોટ(?:[ાીો]|ાં|ુ\u0A82?)|અસત્ય|વિના|વગર|સિવાય|બિન|અશક્ય|नहीं?|ना|ग़?लत|असत्य|बिना|रहित|सिवाय|असंभव)(?![\p{L}\p{M}])/u;
+  const MATCH_SEP_RE = /(\s*(?:-->|->|→|➔|➡\uFE0F?|⇒|⟹|➜|⟶|➝|➞|»|=>)\s*)/;
+  const MATCH_FALLBACK_SEP_RE = /\s*(?:[:=—–|]|\t)\s*|\s+-\s+/;
+  const MATCH_SPLIT_FALLBACK_RE = /(\s*[:=—–\t]\s*|\s+-\s+)/;
+  const MATCH_TABLE_RULE_RE = /^\|?[\s:-]+\|[\s:|-]*$/;
+  const LEADING_NOISE_RE = /^(?:plain\s*text|plaintext|markdown|md|text|txt|json|csv|yaml|yml|sql|ini|log|code|output|copy(?:\s*code)?|copied!?|wrap|enable\s+word\s+wrap|chatgpt(?:\s*said\s*:)?)\s*\n+/i;
+  const TRAILING_NOISE_RE = /\n+(?:copy(?:\s*code)?|copied!?|edit|wrap|run|download)\s*$/i;
+  const MIN_LEADING_NOISE_RE = /^(?:plain\s*text|plaintext|copy\s*code|copied!?|wrap|enable\s+word\s+wrap|chatgpt(?:\s*said\s*:)?)\s*\n+/i;
+  const MIN_TRAILING_NOISE_RE = /\n+(?:copy\s*code|copied!?|wrap|edit|run)\s*$/i;
+  const ANY_DIGIT_RE = /[\d૦-૯०-९]/;
+  const NUM_SEP_LOOKAHEAD_RE = /(?=(\d[.,]\d))/g;
+  const numSepSig = (s) => {
+    const str = String(s ?? '');
+    if ((str.indexOf('.') < 0 && str.indexOf(',') < 0) || !ANY_DIGIT_RE.test(str)) return '';
+    const ascii = toAsciiDigits(str);
+    const out = [];
+    NUM_SEP_LOOKAHEAD_RE.lastIndex = 0;
+    let m;
+    while ((m = NUM_SEP_LOOKAHEAD_RE.exec(ascii)) !== null) {
+      out.push(m[1]);
+      NUM_SEP_LOOKAHEAD_RE.lastIndex = m.index + 1;
+    }
+    return out.join('|');
+  };
+  const DIGIT_TOKEN_RE = /\d+/g;
+  const digitSig = (s) => {
+    const str = String(s ?? '');
+    return ANY_DIGIT_RE.test(str) ? (toAsciiDigits(str).match(DIGIT_TOKEN_RE) || []).join(',') : '';
+  };
+  const FENCE_INFO_RE = /^[ \t]*(?:plain[ \t]+text|[a-zA-Z0-9_+#.-]+)[ \t]*$/i;
+  const FENCE_RE = /(?<!`)(`{3,})(?!`)([\s\S]*?)(?<!`)\1(?!`)/g;
+  const LEADING_BT_RE = /^`+/;
+  const BLANK_LINE_RE = /(?:blank|ખાલી\s*જગ્યા|रिक्त\s*स्थान)\s*(?:#\s*)?\(?(\d+)\)?\s*(?:(?:\*{1,2}|__)\s*)?(?:->|[:=\-–—]|→|➔|⇒|\bis\b)\s*(?:\*{1,2}|__(?=\s))?\s*([\s\S]*?)(?=(?:\n\s*(?:[-*•]\s*)?|[,;]\s*)?(?:\*{1,2}|__)?(?:blank|ખાલી\s*જગ્યા|रिक्त\s*स्थान)\s*(?:#\s*)?\(?\d+\)?\s*(?:(?:\*{1,2}|__)\s*)?(?:->|[:=\-–—]|→|➔|⇒|\bis\b)|$)/gi;
+  const REORDER_ARROW_SPLIT_RE = /\n|\s*(?:-->|->|=>|[\u2192\u2794\u27A1\u279C\u27F6\u21D2\u27F9➝➞»›▸➤][\uFE0E\uFE0F]?)\s*|\s+>\s+|\s*;\s*/;
+  const REORDER_LINE_SPLIT_RE = /\n|\s*;\s*/;
+  const REORDER_STEP_PREFIX_RE = /^step\s+\d+\s*[:.)\-–—]\s*/i;
+  const REORDER_SEQ_PATTERNS = [
+    /(?<!\d)(\d+(?:\s*(?:->|–|—|-)\s*\d+)+)/g,
+    /(?<!\d)(\d+(?:\s*[,;/|]\s*\d+)+)/g,
+    /(?<!\d)(\d+(?:\s+\d+)+)/g
+  ];
+
+  // Keep \p{M} combining marks so Gujarati/Hindi matras, virama, anusvara stay distinct!
+  function norm(s) {
+    return toAsciiDigits(String(s ?? ''))
+      .normalize('NFC')
+      .toLowerCase()
+      .replace(ZERO_WIDTH_RE, '')
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/[\u201C\u201D]/g, '"')
+      .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
+      .trim();
+  }
+
+  function countBlanksInQuestion(q) {
+    const text = String(q.question || '');
+    const numbered = text.match(/___+\s*[\d૦-૯०-९]+/g) || [];
+    const plain = text.match(/_{2,}|\[blank\]|\(blank\)/gi) || [];
+    if (numbered.length) return Math.max(numbered.length, plain.length);
+    const preNumbered = text.match(/(?:^|\s)(?:\(?[\d૦-૯०-९]+\)?[.)]?\s*)___+/g) || [];
+    if (preNumbered.length) return Math.max(preNumbered.length, plain.length);
+    return Math.max(1, plain.length);
+  }
+
+  function hasIndicScript(q) {
+    const parts = [
+      q.question,
+      ...(Array.isArray(q.rows) ? q.rows : []),
+      ...(Array.isArray(q.options) ? q.options : []),
+      ...(Array.isArray(q.items) ? q.items : [])
+    ];
+    return parts.some((p) => INDIC_SCRIPT_RE.test(String(p || '')));
+  }
+
+  function buildScriptRule(q) {
+    if (q.type === 'Reorder') {
+      const count = (q.items || []).length;
+      return count > 0
+        ? `Use ASCII digits 1-${count} only (never Gujarati/Hindi digits or item text).`
+        : 'Use ASCII digits only (never Gujarati/Hindi digits or item text).';
+    }
+    const labelNote = q.type === 'Fill in the blank' ? ' Keep literal "Blank N:" labels in English.' : '';
+    return `Do not translate or transliterate; copy text in the original script exactly.${labelNote}`;
+  }
+
+  function symbolSignature(s) {
+    return String(s ?? '')
+      .normalize('NFC')
+      .replace(ZERO_WIDTH_RE, '')
+      .replace(/\u00A0/g, ' ')
+      .replace(/[\u2212\u2013]/g, '-')
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/[\u201C\u201D]/g, '"')
+      .trim()
+      .replace(/[.,;:।]+$/g, '')
+      .replace(/[\p{L}\p{M}\p{N}\s]+/gu, '');
+  }
+
+  function operatorSignature(sig) {
+    return String(sig || '').split('').filter((ch) => OPERATOR_SYMBOL_RE.test(ch)).join('');
+  }
+
+  function sameSymbols(a, b) {
+    return symbolSignature(a) === symbolSignature(b);
+  }
+
+  function sameOperatorSymbols(a, b) {
+    return operatorSignature(symbolSignature(a)) === operatorSignature(symbolSignature(b));
+  }
+
+  function truncateReason(reason, maxLen = 120) {
+    const clean = String(reason || 'invalid format').replace(/```+/g, "'''").replace(/\s+/g, ' ').trim();
+    if (clean.length <= maxLen) return clean;
+    const cut = clean.slice(0, maxLen).replace(/\s+\S*$/, '').trim() || clean.slice(0, maxLen);
+    return `${cut}…`;
+  }
+
+  // Unbiased, low-token format specs (zero real-option anchoring bias!)
+  function buildFormatSpec(q) {
+    if (q.type === 'True/False' || q.type === 'Multiple choice') {
+      return 'Copy the exact text of the single correct option.';
+    }
+    if (q.type === 'Fill in the blank') {
+      const blankCount = q.expectedBlankCount || countBlanksInQuestion(q);
+      const opts = Array.isArray(q.options) ? q.options : [];
+      const hasCommaOpt = opts.some((o) => String(o || '').includes(','));
+      if (blankCount === 1) {
+        return hasCommaOpt
+          ? '1 line: Blank 1: <exact option> (copy option verbatim including commas).'
+          : '1 line: Blank 1: <exact option>';
+      }
+      const commaNote = hasCommaOpt ? ', keeping commas inside options verbatim' : '';
+      const reuseNote = opts.length >= blankCount ? ' Use each option chip once.' : '';
+      return `${blankCount} lines (one per line, never comma-separated): Blank 1: <exact option> through Blank ${blankCount}: <exact option>${commaNote}.${reuseNote}`;
+    }
+    if (q.type === 'Match') {
+      const rows = Array.isArray(q.rows) ? q.rows : [];
+      const opts = Array.isArray(q.options) ? q.options : [];
+      const rowCount = rows.length;
+      const optCount = opts.length;
+      const uniqRule = rowCount > 0 && optCount === rowCount
+        ? 'Use each row and option once.'
+        : (optCount > rowCount ? 'Use each row once; do not reuse an option.' : 'Use each row once.');
+      const hasInnerArrow = [...rows, ...opts].some((s) => INNER_ARROW_RE.test(String(s || '')));
+      const arrowNote = hasInnerArrow
+        ? ' Keep any arrows inside row/option text verbatim; use the outer " -> " as the pair separator.'
+        : '';
+      return rowCount > 0
+        ? `${rowCount} lines: <exact row> -> <exact option>. ${uniqRule}${arrowNote}`
+        : `<exact row> -> <exact option>, one pair per line. ${uniqRule}${arrowNote}`;
+    }
+    if (q.type === 'Reorder') {
+      const count = (q.items || []).length;
+      if (count > 9) {
+        return `Only ASCII numbers 1-${count} in correct order, separated by " -> " (never concatenated, no item text, use each once).`;
+      }
+      return count > 0
+        ? `Only ASCII numbers 1-${count} in correct order, separated by " -> " (no item text, use each once).`
+        : 'Only ASCII item numbers in correct order, separated by " -> " (no item text, use each once).';
+    }
+    return 'Copy the exact text of the single correct option.';
+  }
+
+  function appendPromptLists(lines, q) {
+    if (q.type === 'Match' && Array.isArray(q.rows) && q.rows.length) {
+      lines.push('Rows:');
+      q.rows.forEach((row) => lines.push(`- ${row}`));
+    }
+    const list = q.type === 'Reorder' ? (q.items || []) : (q.options || []);
+    if (list.length) {
+      lines.push(q.type === 'Reorder' ? 'Items:' : 'Options:');
+      list.forEach((item, i) => {
+        lines.push(q.type === 'Reorder' ? `${i + 1}. ${item}` : `- ${item}`);
+      });
+    }
+  }
+
+  function formatPrompt(q) {
+    const lines = [
+      'Answer in ONE code block only. No explanation, no citations/URLs.',
+      `Format: ${buildFormatSpec(q)}`,
+      `Type: ${q.type}`,
+      `Q: ${q.question}`
+    ];
+    appendPromptLists(lines, q);
+    if (hasIndicScript(q)) lines.push(buildScriptRule(q));
+    return lines.join('\n');
+  }
+
+  function buildRetryPrompt(q, reason) {
+    const raw = String(reason || '').trim();
+    const isNoAnswer = /empty\s+answer|no\s+answer|timed?\s*out|timeout|aborted|no\s+response/i.test(raw);
+    const cleanReason = truncateReason(raw || (isNoAnswer ? 'no answer received' : 'invalid format'));
+    const header = isNoAnswer
+      ? `Previous attempt returned no usable answer (${cleanReason}). Answer in ONE code block only. No explanation, no [1] citations, no URLs, no Source:, no follow-up text.`
+      : `Previous reply was invalid (${cleanReason}). Answer in ONE code block only. No explanation, no [1] citations, no URLs, no Source:, no follow-up text.`;
+    const lines = [
+      header,
+      `Format: ${buildFormatSpec(q)}`,
+      `Type: ${q.type}`,
+      `Q: ${q.question}`
+    ];
+    appendPromptLists(lines, q);
+    if (hasIndicScript(q)) lines.push(buildScriptRule(q));
+    return lines.join('\n');
+  }
+
+  function stripCodeFence(raw, opts = {}) {
+    const preserveOptionLabels = opts.preserveOptionLabels === true;
+    let text = String(raw ?? '')
+      .replace(ZERO_WIDTH_RE, '')
+      .replace(/\r\n?/g, '\n')
+      .trim();
+
+    // 1. Prefer the LAST non-empty fenced code block (O(N) fast path for clean single-block replies).
+    //    CommonMark info-string rule: strip first line ONLY when followed by non-empty content,
+    //    so ```True```, ```1```, ```C++\n```, and ```\nJSON\nSQL\n``` are never eaten.
+    const stripFenceInfo = (rawInner) => {
+      const nlIdx = rawInner.indexOf('\n');
+      if (nlIdx > 0) {
+        const rest = rawInner.slice(nlIdx + 1);
+        if (rest.trim() && FENCE_INFO_RE.test(rawInner.slice(0, nlIdx))) return rest;
+      }
+      return rawInner;
+    };
+    const stripUnclosedFence = (src) => {
+      const openIdx = src.lastIndexOf('```');
+      if (openIdx < 0) return src;
+      return stripFenceInfo(src.slice(openIdx + 3).replace(LEADING_BT_RE, '')).trim() || src;
+    };
+    const firstFence = text.indexOf('```');
+    if (firstFence === 0 && text.endsWith('```')) {
+      let openLen = 3;
+      while (text.charCodeAt(openLen) === 96) openLen++;
+      const closeFence = '`'.repeat(openLen);
+      const closeIdx = text.indexOf(closeFence, openLen);
+      if (closeIdx === text.length - openLen) {
+        const inner = stripFenceInfo(text.slice(openLen, closeIdx)).trim();
+        if (inner) return inner;
+        return '';
+      }
+    }
+    const blocks = [];
+    let fenceCount = 0;
+    if (firstFence >= 0) {
+      FENCE_RE.lastIndex = 0;
+      let m;
+      while ((m = FENCE_RE.exec(text)) !== null) {
+        const innerRaw = m[2];
+        const beforeChar = m.index > 0 ? text[m.index - 1] : '\n';
+        const afterIdx = m.index + m[0].length;
+        const afterChar = afterIdx < text.length ? text[afterIdx] : '\n';
+        const isLineStart = beforeChar === '\n' || beforeChar === '\r';
+        const isLineEnd = afterChar === '\n' || afterChar === '\r';
+        // Skip only prose mentions like "use ```md```" — allow multiline blocks preceded by ":" or whitespace (e.g. "Here: ```\nParis\n``` done")
+        if (!isLineStart && !isLineEnd && innerRaw.includes('\n') && !/[\s:]/.test(beforeChar)) continue;
+        fenceCount++;
+        const inner = stripFenceInfo(innerRaw).trim();
+        if (inner) blocks.push(inner);
+      }
+    }
+    if (blocks.length) {
+      text = blocks[blocks.length - 1];
+    } else if (fenceCount > 0) {
+      FENCE_RE.lastIndex = 0;
+      const outside = text.replace(FENCE_RE, '').trim();
+      if (!outside) return '';
+      text = stripUnclosedFence(outside);
+    } else if (firstFence >= 0) {
+      text = stripUnclosedFence(text);
+    }
+
+    // 2. Strip stacked UI/language labels ONLY on unfenced fallback text
+    //    (preserves real CS/IT quiz answers like "JSON", "SQL", "Copy", "Download" inside code blocks!)
+    if (blocks.length === 0) {
+      const leadRe = preserveOptionLabels ? MIN_LEADING_NOISE_RE : LEADING_NOISE_RE;
+      const trailRe = preserveOptionLabels ? MIN_TRAILING_NOISE_RE : TRAILING_NOISE_RE;
+      while (leadRe.test(text)) {
+        text = text.replace(leadRe, '').trim();
+      }
+      while (trailRe.test(text)) {
+        text = text.replace(trailRe, '').trim();
+      }
+    }
+
+    return text;
+  }
+
+  function hasClosedFence(raw) {
+    return /```[\s\S]*?```/.test(String(raw ?? ''));
+  }
+
+  function stripQuotesAndStyle(s) {
+    let t = String(s ?? '').trim();
+    let changed = true;
+    const pairs = [
+      ['"', '"'], ["'", "'"], ['“', '”'], ['‘', '’'],
+      ['`', '`'], ['<', '>'], ['**', '**'], ['__', '__'], ['*', '*']
+    ];
+    while (changed && t.length >= 2) {
+      changed = false;
+      for (const [l, r] of pairs) {
+        if (t.startsWith(l) && t.endsWith(r) && t.length > l.length + r.length) {
+          t = t.slice(l.length, t.length - r.length).trim();
+          changed = true;
+        }
+      }
+    }
+    return t;
+  }
+
+  const CITATION_MD_LINK_RE = /\s*\[\[?\d+(?:\s*[,–—-]\s*\d+)*\]?\]\(https?:\/\/[^)]+\)/gi;
+  const CITATION_PAREN_LINK_RE = /\s*\(\s*\[[^\]]+\]\(https?:\/\/[^)]+\)\s*\)/gi;
+  const CITATION_SUPERSCRIPT_RE = /[¹²³⁴⁵⁶⁷⁸⁹⁰†‡]+$/;
+  const CITATION_BRACKET_RE = /\s*\[\s*\d+(?:\s*[,–—-]\s*\d+)*\s*\]/g;
+  const SOURCE_PIPE_RE = /\s*\|\s*(?:source|ref(?:erence)?|cite)\s*:.*$/i;
+  const SOURCE_PAREN_RE = /\s*\(\s*(?:source\s*:.*|[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s)]*)?)\s*\)\s*$/i;
+  const INLINE_URL_RE = /\s*https?:\/\/\S+/gi;
+  const TRAILING_PROSE_NOISE_RE = /^(?:sources?|references?|explanation|note|reasoning|why|would\s+you\s+like\b|let\s+me\s+know\b|do\s+you\s+want\b|learn\s+more\b|use\s+code\s+with\s+caution\b|\d+\s+sites?\b)/i;
+
+  function stripCitationsAndTrailingNoise(s) {
+    let t = String(s ?? '').trim();
+    if (!t) return '';
+    t = t
+      .replace(SOURCE_PIPE_RE, '')
+      .replace(CITATION_MD_LINK_RE, '')
+      .replace(CITATION_PAREN_LINK_RE, '')
+      .replace(INLINE_URL_RE, '')
+      .replace(CITATION_BRACKET_RE, '')
+      .replace(SOURCE_PAREN_RE, '')
+      .replace(CITATION_SUPERSCRIPT_RE, '')
+      .trim();
+    return t;
+  }
+
+  function filterNoiseLines(lines) {
+    const kept = [];
+    for (const line of lines) {
+      const t = line.trim();
+      if (!t) continue;
+      if (kept.length > 0 && TRAILING_PROSE_NOISE_RE.test(t)) break;
+      if (TRAILING_PROSE_NOISE_RE.test(t)) continue;
+      kept.push(t);
+    }
+    return kept.length ? kept : lines.map((l) => l.trim()).filter(Boolean);
+  }
+
+  function stripTrailingPunct(s) {
+    return String(s ?? '').trim().replace(/[.,;:।]+$/g, '').trim();
+  }
+
+  function extractCodeBlocks(raw) {
+    const text = String(raw ?? '')
+      .replace(ZERO_WIDTH_RE, '')
+      .replace(/\r\n?/g, '\n')
+      .trim();
+    const stripFenceInfo = (rawInner) => {
+      const nlIdx = rawInner.indexOf('\n');
+      if (nlIdx > 0) {
+        const rest = rawInner.slice(nlIdx + 1);
+        if (rest.trim() && FENCE_INFO_RE.test(rawInner.slice(0, nlIdx))) return rest;
+      }
+      return rawInner;
+    };
+    const blocks = [];
+    if (text.indexOf('```') >= 0) {
+      FENCE_RE.lastIndex = 0;
+      let m;
+      while ((m = FENCE_RE.exec(text)) !== null) {
+        const innerRaw = m[2];
+        const beforeChar = m.index > 0 ? text[m.index - 1] : '\n';
+        const afterIdx = m.index + m[0].length;
+        const afterChar = afterIdx < text.length ? text[afterIdx] : '\n';
+        const isLineStart = beforeChar === '\n' || beforeChar === '\r';
+        const isLineEnd = afterChar === '\n' || afterChar === '\r';
+        if (!isLineStart && !isLineEnd && innerRaw.includes('\n') && !/[\s:]/.test(beforeChar)) continue;
+        const inner = stripFenceInfo(innerRaw).trim();
+        if (inner) blocks.push(inner);
+      }
+    }
+    return blocks;
+  }
+
+  function stripAnswerPrefixes(line) {
+    let t = String(line ?? '').trim();
+    for (let pass = 0; pass < 3; pass++) {
+      const prev = t;
+      t = t.replace(/^>\s+/, '');
+      t = t.replace(/^(?:\*{1,2}|__)?(?:here(?:'s|\s+is)\s+(?:the\s+(?:correct\s+)?)?(?:final\s+)?answer|the\s+(?:correct\s+|final\s+)?answer\s+is|final\s+answer|correct\s+answer|answer|ans)(?:\*{1,2}|__)?\s*(?:[:=\-–—]\s*|\s+(?=(?:\*{1,2}|__|[`"'“‘]|option|choice|\d)))?(?:\*{1,2}|__)?\s*/i, '');
+      // Convert leading Indic digits only for numeric prefix stripping
+      const numLead = t.replace(/^((?:option|choice)\s*|[\[(]\s*)?([૦-૯०-९]+)/i, (_, pre, d) => `${pre || ''}${toAsciiDigits(d)}`);
+      const stripped = numLead
+        .replace(/^(?:option|choice)\s*(?:[1-9]\d*|[a-h])\s*[:.)\-–—]?\s+/i, '')
+        .replace(/^(?:[-–—](?!\s*[\d૦-૯०-९]+(?![.)]\s))|[*•▪▸◦·]|\(\s*(?:[1-9]\d*|[a-h])\s*\)|\[\s*(?:[1-9]\d*|[a-h])\s*\]|(?:[1-9]\d*|[a-h])\s*[.)])\s+/i, '')
+        .trim();
+      t = stripped === numLead.trim() ? t.trim() : stripped;
+      if (t === prev) break;
+    }
+    return t;
+  }
+
+  function hasNegation(s) {
+    const c = String(s ?? '').normalize('NFC').replace(ZERO_WIDTH_RE, '').toLowerCase().replace(/[\u2018\u2019]/g, "'");
+    return EN_NEG_RE.test(c) || INDIC_NEG_RE.test(c);
+  }
+
+  // Test negations on lowercased text (preserving contractions & Indic words with Unicode boundaries)
+  function hasNegationMismatch(a, b) {
+    return hasNegation(a) !== hasNegation(b);
+  }
+
+  function findLiteralMatchIndex(targetText, options, usedIndices) {
+    const used = usedIndices || new Set();
+    const list = (options || []).map((o) => String(o ?? '').trim());
+    const rawOrig = String(targetText ?? '').trim();
+    if (!rawOrig || !list.length) return -1;
+
+    for (let i = 0; i < list.length; i++) {
+      if (!used.has(i) && list[i] === rawOrig) return i;
+    }
+    const rawOrigLower = rawOrig.toLowerCase();
+    for (let i = 0; i < list.length; i++) {
+      if (!used.has(i) && list[i].toLowerCase() === rawOrigLower) return i;
+    }
+    const rawUnquoted = stripQuotesAndStyle(rawOrig);
+    if (rawUnquoted !== rawOrig) {
+      for (let i = 0; i < list.length; i++) {
+        if (!used.has(i) && list[i] === rawUnquoted) return i;
+      }
+      const rawUnqLower = rawUnquoted.toLowerCase();
+      for (let i = 0; i < list.length; i++) {
+        if (!used.has(i) && list[i].toLowerCase() === rawUnqLower) return i;
+      }
+    }
+    const rn = norm(rawUnquoted);
+    if (rn) {
+      for (let i = 0; i < list.length; i++) {
+        if (!used.has(i) && norm(list[i]) === rn && !hasNegationMismatch(rawUnquoted, list[i]) && sameSymbols(rawUnquoted, list[i])) {
+          return i;
+        }
+      }
+    }
+    return -1;
+  }
+
+  function findExactMatchIndex(targetText, options, usedIndices) {
+    const used = usedIndices || new Set();
+    const lit = findLiteralMatchIndex(targetText, options, used);
+    if (lit >= 0) return lit;
+
+    const list = (options || []).map((o) => String(o ?? '').trim());
+    const rawOrig = String(targetText ?? '').trim();
+    if (!rawOrig || !list.length) return -1;
+
+    const rawTrimmedPunct = stripTrailingPunct(rawOrig);
+    const rawUnquoted = stripQuotesAndStyle(rawTrimmedPunct || rawOrig);
+    const rawDeCited = stripQuotesAndStyle(stripTrailingPunct(stripCitationsAndTrailingNoise(rawUnquoted)));
+    const signBase = rawUnquoted;
+    const signCompact = signBase.replace(/[\u2212\u2013]/g, '-').replace(/^([+\-])\s+(?=\d)/, '$1');
+    if (signCompact !== signBase) {
+      const signNorm = norm(signCompact);
+      if (signNorm) {
+        for (let i = 0; i < list.length; i++) {
+          if (!used.has(i) && norm(list[i]) === signNorm && !hasNegationMismatch(signCompact, list[i]) && sameSymbols(signCompact, list[i])) {
+            return i;
+          }
+        }
+      }
+    }
+    const rawClean = stripQuotesAndStyle(stripAnswerPrefixes(rawUnquoted));
+    if (rawClean && rawClean !== rawUnquoted) {
+      const hit = findLiteralMatchIndex(rawClean, list, used);
+      if (hit >= 0) return hit;
+    }
+    if (rawDeCited && rawDeCited !== rawOrig && rawDeCited !== rawUnquoted && rawDeCited !== rawClean) {
+      const hit = findLiteralMatchIndex(rawDeCited, list, used);
+      if (hit >= 0) return hit;
+      const deCitedClean = stripQuotesAndStyle(stripAnswerPrefixes(rawDeCited));
+      if (deCitedClean && deCitedClean !== rawDeCited) {
+        return findLiteralMatchIndex(deCitedClean, list, used);
+      }
+    }
+    return -1;
+  }
+
+  function matchesAnyUsedExact(targetText, options, usedIndices) {
+    if (!usedIndices || usedIndices.size === 0) return false;
+    const inverse = new Set();
+    for (let i = 0; i < (options || []).length; i++) {
+      if (!usedIndices.has(i)) inverse.add(i);
+    }
+    return findExactMatchIndex(targetText, options, inverse) >= 0;
+  }
+
+  function findBestOptionIndex(targetText, options, usedIndices, opts = {}) {
+    const allowIndexFallback = opts.allowIndexFallback !== false;
+    const used = usedIndices || new Set();
+    const list = (options || []).map((o) => String(o ?? '').trim());
+    if (!list.length) return -1;
+
+    const rawOrig = String(targetText ?? '').trim();
+    if (!rawOrig) return -1;
+
+    // 1. Exact raw match (case-sensitive then case-insensitive, keeping +, #, -, ., <, >)
+    for (let i = 0; i < list.length; i++) {
+      if (!used.has(i) && list[i] === rawOrig) return i;
+    }
+    const rawOrigLower = rawOrig.toLowerCase();
+    for (let i = 0; i < list.length; i++) {
+      if (!used.has(i) && list[i].toLowerCase() === rawOrigLower) return i;
+    }
+
+    const rawTrimmedPunct = stripTrailingPunct(rawOrig);
+    const rawUnquoted = stripQuotesAndStyle(rawTrimmedPunct || rawOrig);
+    for (let i = 0; i < list.length; i++) {
+      if (!used.has(i) && list[i] === rawUnquoted) return i;
+    }
+    const rawLower = rawUnquoted.toLowerCase();
+    for (let i = 0; i < list.length; i++) {
+      if (!used.has(i) && list[i].toLowerCase() === rawLower) return i;
+    }
+
+    // Check sign-collapsed match before bullet prefix stripping (prevents "- 5" -> "5"!)
+    const signCompact = rawUnquoted.replace(/[\u2212\u2013]/g, '-').replace(/^([+\-])\s+(?=\d)/, '$1');
+    if (signCompact !== rawUnquoted) {
+      const signCompactLower = signCompact.toLowerCase();
+      for (let i = 0; i < list.length; i++) {
+        if (!used.has(i) && list[i].toLowerCase() === signCompactLower) return i;
+      }
+      const signNorm = norm(signCompact);
+      if (signNorm) {
+        for (let i = 0; i < list.length; i++) {
+          if (!used.has(i) && norm(list[i]) === signNorm && !hasNegationMismatch(signCompact, list[i]) && sameSymbols(signCompact, list[i])) {
+            return i;
+          }
+        }
+      }
+    }
+
+    const rawPrefStripped = stripQuotesAndStyle(stripAnswerPrefixes(rawUnquoted));
+    if (rawPrefStripped !== rawUnquoted) {
+      const literal = findLiteralMatchIndex(rawPrefStripped, list, used);
+      if (literal >= 0) return literal;
+    }
+    // Strip inline [1] citations / Source: / URLs only if no literal option matched above
+    const rawDeCited = stripQuotesAndStyle(stripTrailingPunct(stripCitationsAndTrailingNoise(rawPrefStripped)));
+    const raw = (rawDeCited && rawDeCited !== rawPrefStripped) ? rawDeCited : rawPrefStripped;
+    if (raw !== rawPrefStripped) {
+      const litDeCited = findLiteralMatchIndex(raw, list, used);
+      if (litDeCited >= 0) return litDeCited;
+    }
+    const wantedNorm = norm(raw);
+
+    // Precompute option metadata once for steps 2-5
+    const meta = list.map((o) => {
+      const sym = symbolSignature(o);
+      return {
+        norm: norm(o),
+        sym,
+        opSym: operatorSignature(sym),
+        neg: hasNegation(o),
+        numSep: numSepSig(o),
+        digits: digitSig(o),
+        words: null
+      };
+    });
+    const wantedSym = symbolSignature(raw);
+    const wantedOpSym = operatorSignature(wantedSym);
+    const wantedNumSep = numSepSig(raw);
+    const wantedDigits = digitSig(raw);
+    const wantedNeg = hasNegation(raw);
+
+    // 2. Exact normalized match (preserving combining marks, negation, and symbol/sign parity!)
+    if (wantedNorm) {
+      for (let i = 0; i < list.length; i++) {
+        if (!used.has(i) && meta[i].norm === wantedNorm && !hasNegationMismatch(raw, list[i]) && meta[i].sym === wantedSym) {
+          return i;
+        }
+      }
+    }
+
+    // 3. Safe numeric / letter index reference (disabled for Fill word-bank chips)
+    if (allowIndexFallback) {
+      const rawAscii = toAsciiDigits(rawUnquoted);
+      const kwNum = rawAscii.match(/^(?:(?:option|choice)\s*#?\s*|#\s*)([1-9]\d*)(?:\s*[.):])?$/i);
+      if (kwNum) {
+        const idx = Number(kwNum[1]) - 1;
+        if (idx >= 0 && idx < list.length && !used.has(idx)) return idx;
+      }
+      const parenNum = rawAscii.match(/^(?:\(\s*([1-9]\d*)\s*\)|\[\s*([1-9]\d*)\s*\]|([1-9]\d*)\s*[.):])$/);
+      if (parenNum) {
+        const numStr = parenNum[1] || parenNum[2] || parenNum[3];
+        if (!meta.some((m) => m.norm === norm(numStr))) {
+          const idx = Number(numStr) - 1;
+          if (idx >= 0 && idx < list.length && !used.has(idx)) return idx;
+        }
+      }
+      const kwLetter = rawAscii.match(/^(?:option|choice)\s*([A-H])(?:\s*[.):])?$/i);
+      if (kwLetter) {
+        const idx = kwLetter[1].toUpperCase().charCodeAt(0) - 65;
+        if (idx >= 0 && idx < list.length && !used.has(idx)) return idx;
+      }
+      const parenLetter = rawAscii.match(/^(?:\(\s*([A-H])\s*\)|\[\s*([A-H])\s*\]|([A-H])\s*[.):])$/i);
+      if (parenLetter) {
+        const ltr = parenLetter[1] || parenLetter[2] || parenLetter[3];
+        if (!meta.some((m) => m.norm === norm(ltr))) {
+          const idx = ltr.toUpperCase().charCodeAt(0) - 65;
+          if (idx >= 0 && idx < list.length && !used.has(idx)) return idx;
+        }
+      }
+      const bareNum = rawAscii.match(/^([1-9]\d*)$/);
+      if (bareNum && !meta.some((m) => m.norm === norm(bareNum[1]))) {
+        const idx = Number(bareNum[1]) - 1;
+        if (idx >= 0 && idx < list.length && !used.has(idx)) return idx;
+      }
+      const bareLetter = rawAscii.match(/^([A-H])$/i);
+      if (bareLetter && !meta.some((m) => m.norm === norm(bareLetter[1]))) {
+        const idx = bareLetter[1].toUpperCase().charCodeAt(0) - 65;
+        if (idx >= 0 && idx < list.length && !used.has(idx)) return idx;
+      }
+    }
+
+    if (!wantedNorm) return -1;
+
+    // 4. Word-boundary, negation-safe & operator-symbol-safe containment match
+    let bestIdx = -1;
+    let bestScore = 0;
+    let tied = false;
+    const isShort = wantedNorm.length <= 4;
+    const wantWords = new Set(wantedNorm.split(' ').filter(Boolean));
+    const wantWordsArr = [...wantWords];
+    for (let i = 0; i < list.length; i++) {
+      if (used.has(i)) continue;
+      const optNorm = meta[i].norm;
+      if (!optNorm) continue;
+      if (meta[i].neg !== wantedNeg) continue;
+      if (meta[i].digits !== wantedDigits) continue;
+      if (isShort ? meta[i].sym !== wantedSym : (meta[i].opSym !== wantedOpSym || meta[i].numSep !== wantedNumSep)) continue;
+
+      const optWords = meta[i].words || (meta[i].words = new Set(optNorm.split(' ').filter(Boolean)));
+      const subOk =
+        (optNorm.includes(wantedNorm) && wantWordsArr.length > 0 && wantWordsArr.every((w) => optWords.has(w))) ||
+        (wantedNorm.includes(optNorm) && optWords.size > 0 && [...optWords].every((w) => wantWords.has(w)));
+
+      if (subOk) {
+        const ratio = Math.min(optNorm.length, wantedNorm.length) / Math.max(optNorm.length, wantedNorm.length);
+        const minRatio = isShort ? 0.70 : 0.45;
+        if (ratio >= minRatio) {
+          if (ratio > bestScore + 1e-9) {
+            bestScore = ratio;
+            bestIdx = i;
+            tied = false;
+          } else if (Math.abs(ratio - bestScore) <= 1e-9) {
+            tied = true;
+          }
+        }
+      }
+    }
+    if (bestIdx >= 0 && !tied) return bestIdx;
+    if (tied) return -1;
+
+    // 5. Fallback: token overlap (reset score cleanly; reject ambiguous exact ties!)
+    bestIdx = -1;
+    bestScore = 0;
+    tied = false;
+    for (let i = 0; i < list.length; i++) {
+      if (used.has(i)) continue;
+      const optNorm = meta[i].norm;
+      if (!optNorm || meta[i].neg !== wantedNeg || meta[i].digits !== wantedDigits) continue;
+      if (isShort ? meta[i].sym !== wantedSym : (meta[i].opSym !== wantedOpSym || meta[i].numSep !== wantedNumSep)) continue;
+      const optTokens = meta[i].words || (meta[i].words = new Set(optNorm.split(' ').filter(Boolean)));
+      let overlap = 0;
+      wantWords.forEach((t) => { if (optTokens.has(t)) overlap++; });
+      const score = overlap / Math.sqrt((wantWords.size || 1) * (optTokens.size || 1));
+      if (score >= 0.55) {
+        if (score > bestScore + 1e-9) {
+          bestScore = score;
+          bestIdx = i;
+          tied = false;
+        } else if (Math.abs(score - bestScore) <= 1e-9) {
+          tied = true;
+        }
+      }
+    }
+    return bestIdx >= 0 && !tied ? bestIdx : -1;
+  }
+
+  function splitCommaSafe(line) {
+    // Protect both Indian (1,27,500) and Western (1,000,000) tight digit grouping,
+    // while always splitting on semicolons or commas touched by whitespace.
+    return String(line || '')
+      .split(/\s*;\s*|(?<!\d)\s*,\s*|,\s+|\s+,|,(?!(?:\d{2},|\d{3},)*\d{3}(?!\d))/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  function splitByKnownOptions(line, options, expectedCount) {
+    const clean = String(line || '').trim();
+    if (!clean || !Array.isArray(options) || !options.length || expectedCount < 2) return null;
+    // Build option list ordered longest-first; memoize dead (pos, used) states to prevent O(k!) backtracking
+    const indexed = options
+      .map((opt, idx) => {
+        const text = toAsciiDigits(String(opt ?? '').normalize('NFC').trim());
+        return { text, lower: text.toLowerCase(), idx };
+      })
+      .filter((o) => o.text.length > 0)
+      .sort((a, b) => b.text.length - a.text.length);
+
+    const dead = new Set();
+    const used = new Set();
+    const acc = [];
+    const useMask = options.length <= 30;
+
+    function solve(pos, mask) {
+      while (pos < clean.length && /[\s,;]/.test(clean[pos])) pos++;
+      if (pos === clean.length) return acc.length === expectedCount ? acc.slice() : null;
+      if (acc.length >= expectedCount) return null;
+      const key = useMask ? `${pos}:${mask}` : `${pos}:${[...used].sort((a, b) => a - b).join(',')}`;
+      if (dead.has(key)) return null;
+      const triedLower = new Set();
+      for (const opt of indexed) {
+        if (used.has(opt.idx) || triedLower.has(opt.lower)) continue;
+        const slice = clean.slice(pos, pos + opt.text.length);
+        if (slice.toLowerCase() === opt.lower) {
+          const nextPos = pos + opt.text.length;
+          if (nextPos === clean.length || /^[\s,;]/.test(clean[nextPos])) {
+            triedLower.add(opt.lower);
+            used.add(opt.idx);
+            acc.push(slice);
+            const res = solve(nextPos, useMask ? (mask | (1 << opt.idx)) : 0);
+            if (res) return res;
+            acc.pop();
+            used.delete(opt.idx);
+          }
+        }
+      }
+      dead.add(key);
+      return null;
+    }
+    return solve(0, 0);
+  }
+
+  function splitWithSeps(line, sepCaptureRe) {
+    const parts = line.split(sepCaptureRe);
+    const tokens = [];
+    const seps = [];
+    for (let i = 0; i < parts.length; i++) {
+      if (i % 2 === 0) tokens.push(parts[i]);
+      else seps.push(parts[i]);
+    }
+    return { tokens, seps };
+  }
+
+  function joinRange(tokens, seps, start, end) {
+    let out = tokens[start];
+    for (let i = start; i < end - 1; i++) {
+      out += seps[i] + tokens[i + 1];
+    }
+    return out;
+  }
+
+  function parseAnswerCore(q, cleaned) {
+    if (!cleaned) throw new Error('Empty answer received.');
+
+    if (q.type === 'Multiple choice' || q.type === 'True/False') {
+      const lines = filterNoiseLines(cleaned.split(/\n/));
+      const opts = q.options || [];
+      if (!opts.length) throw new Error('No options available for question.');
+
+      // Scan backwards so the last exact match wins without rescanning older lines.
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const idx = findExactMatchIndex(lines[i], opts);
+        if (idx >= 0) return { type: 'pick', optionIndex: idx, optionText: opts[idx] };
+      }
+
+      // Pass 2: fuzzy/index match preferring last line
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const idx = findBestOptionIndex(lines[i], opts);
+        if (idx >= 0) return { type: 'pick', optionIndex: idx, optionText: opts[idx] };
+      }
+      if (q.type === 'True/False') {
+        const tfMatch = cleaned.match(/\b(?:statement|answer|claim|it)\s+is\s+(true|false|yes|no|right|wrong)\b/i);
+        if (tfMatch && !/\b(?:not|never|cannot)\s+(?:the\s+)?(?:statement|answer|claim|it)\s+is\b/i.test(cleaned)) {
+          const idx = findBestOptionIndex(tfMatch[1], opts, new Set(), { allowIndexFallback: false });
+          if (idx >= 0) return { type: 'pick', optionIndex: idx, optionText: opts[idx] };
+        }
+      }
+      const lastLine = lines[lines.length - 1] || cleaned;
+      throw new Error(`Could not match option: "${lastLine.slice(0, 80)}"`);
+    }
+
+    if (q.type === 'Fill in the blank') {
+      const opts = q.options || [];
+      if (!opts.length) throw new Error('No word options available for Fill in the blank.');
+      const expected = Number(q.expectedBlankCount) || countBlanksInQuestion(q);
+      const asciiClean = toAsciiDigits(cleaned);
+      const blankMap = new Map();
+      function recordBlank(n, value) {
+        if (blankMap.has(n) && blankMap.get(n) !== value) {
+          throw new Error('Conflicting answers for blank ' + n + '.');
+        }
+        blankMap.set(n, value);
+      }
+
+      // 1. Explicit "Blank N: value" (supports English/Gujarati/Hindi label, :, =, -, ->, →, "is", #N, (N))
+      BLANK_LINE_RE.lastIndex = 0;
+      let m;
+      while ((m = BLANK_LINE_RE.exec(asciiClean)) !== null) {
+        const n = Number(m[1]);
+        const firstValLine = m[2].split(/\n/).map((l) => l.trim()).filter(Boolean)[0] || '';
+        const noTrailStyle = (s) => {
+          if (/^(\*\*|__).+\1$/.test(s)) return s;
+          if (/^(__)[\s\S]*\1$/.test(s)) return s;
+          return s.replace(/(?:\*{1,2}|__)$/, '').trim();
+        };
+        const cleanedVal = noTrailStyle(stripCitationsAndTrailingNoise(firstValLine).replace(/[,;.\s]+$/, '').trim());
+        const litCand = noTrailStyle(firstValLine.replace(/[,;\s]+$/, '').trim());
+        const rawVal = findLiteralMatchIndex(litCand, opts) >= 0
+          ? litCand
+          : (cleanedVal || litCand);
+        if (rawVal) recordBlank(n, rawVal);
+      }
+
+      // 2. Explicit numbered lines like "1. value", "- 2) value", "(1) value" (preserves explicit order;
+      //    never strip "1. " if the whole line literally matches an option!)
+      if (!blankMap.size) {
+        const nonEmpty = filterNoiseLines(asciiClean.split(/\n/));
+        let explicitCount = 0;
+        for (const line of nonEmpty) {
+          if (findLiteralMatchIndex(line, opts) >= 0) {
+            blankMap.clear();
+            explicitCount = 0;
+            break;
+          }
+          const lm = line.match(/^(?:[-*•]\s*)?(?:[\[(]\s*(\d+)\s*[\])]|(\d+)\s*[.):=\-])\s+(.+)$/);
+          if (lm) {
+            const n = Number(lm[1] || lm[2]);
+            const rawVal = stripCitationsAndTrailingNoise(lm[3]).replace(/[,;.\s]+$/, '').trim() || lm[3].trim();
+            if (rawVal) {
+              recordBlank(n, rawVal);
+              explicitCount++;
+            }
+          }
+        }
+        if (explicitCount === 0) blankMap.clear();
+      }
+
+      // 3. Plain line or comma-safe fallback (never split a single-blank option containing a comma!)
+      if (!blankMap.size) {
+        const lines = filterNoiseLines(asciiClean.split(/\n/));
+        let parts;
+        if (expected === 1 && lines.length === 1) {
+          const single = lines[0];
+          parts = [findLiteralMatchIndex(single, opts) >= 0 ? single : stripQuotesAndStyle(stripTrailingPunct(stripCitationsAndTrailingNoise(stripAnswerPrefixes(single))))];
+        } else if (lines.length > 1) {
+          parts = lines.map((l) => (findLiteralMatchIndex(l, opts) >= 0 ? l : stripQuotesAndStyle(stripTrailingPunct(stripCitationsAndTrailingNoise(stripAnswerPrefixes(l))))));
+        } else {
+          const oneLine = lines[0] || asciiClean;
+          const commaParts = splitCommaSafe(oneLine).map((l) => (findLiteralMatchIndex(l, opts) >= 0 ? l : stripQuotesAndStyle(stripTrailingPunct(stripCitationsAndTrailingNoise(stripAnswerPrefixes(l))))));
+          if (commaParts.length === expected && commaParts.every((p) => findExactMatchIndex(p, opts) >= 0)) {
+            parts = commaParts;
+          } else {
+            const knownParts = splitByKnownOptions(oneLine, opts, expected);
+            parts = knownParts || commaParts;
+          }
+        }
+        parts.filter(Boolean).forEach((val, idx) => blankMap.set(idx + 1, val));
+      }
+
+      const blanks = [...blankMap.entries()]
+        .map(([n, value]) => ({ n, value }))
+        .sort((a, b) => a.n - b.n);
+
+      if (!blanks.length) throw new Error(`Could not parse blanks from: "${cleaned.slice(0, 100)}"`);
+      if (expected >= 1 && blanks.some((b) => b.n < 1 || b.n > expected)) {
+        throw new Error(`Blank number out of range (expected 1-${expected}).`);
+      }
+
+      // TRUE two-pass matching: exact matches first (raw case-sensitive, raw CI, norm+neg+sym);
+      // disable bare-number index fallback and never let an already-used exact chip steal another chip via fuzzy!
+      // When options.length < expected, allow chip reuse once all unique matching chips are consumed.
+      const allowReuse = opts.length < expected;
+      const used = new Set();
+      const picksByBlank = new Map();
+      const unmatched = [];
+
+      for (const b of blanks) {
+        const exactIdx = findExactMatchIndex(b.value, opts, used);
+        if (exactIdx >= 0) {
+          used.add(exactIdx);
+          picksByBlank.set(b.n, { blankNumber: b.n, optionIndex: exactIdx, optionText: opts[exactIdx] });
+        } else if (allowReuse) {
+          const reuseExactIdx = findExactMatchIndex(b.value, opts);
+          if (reuseExactIdx >= 0) {
+            picksByBlank.set(b.n, { blankNumber: b.n, optionIndex: reuseExactIdx, optionText: opts[reuseExactIdx] });
+          } else {
+            unmatched.push(b);
+          }
+        } else {
+          unmatched.push(b);
+        }
+      }
+
+      for (const b of unmatched) {
+        if (!allowReuse && matchesAnyUsedExact(b.value, opts, used)) {
+          throw new Error(`Option reused for Blank ${b.n}: "${b.value}"`);
+        }
+        let idx = findBestOptionIndex(b.value, opts, used, { allowIndexFallback: false });
+        if (idx < 0 && allowReuse) {
+          idx = findBestOptionIndex(b.value, opts, new Set(), { allowIndexFallback: false });
+        }
+        if (idx < 0) throw new Error(`Could not match Blank ${b.n}: "${b.value}"`);
+        used.add(idx);
+        picksByBlank.set(b.n, { blankNumber: b.n, optionIndex: idx, optionText: opts[idx] });
+      }
+
+      const picks = blanks.map((b) => picksByBlank.get(b.n));
+      if (expected >= 1 && picks.length !== expected) {
+        throw new Error(`Expected ${expected} blank(s), got ${picks.length}.`);
+      }
+      return { type: 'fill', picks };
+    }
+
+    if (q.type === 'Match') {
+      const rowTexts = q.rows || [];
+      const optTexts = q.options || [];
+      if (!rowTexts.length || !optTexts.length) {
+        throw new Error('Match rows or options are missing.');
+      }
+
+      const lines = cleaned
+        .split(/\n/)
+        .map((l) => l.trim())
+        .filter((l) => l && !MATCH_TABLE_RULE_RE.test(l));
+
+      const makeExactIndex = (list) => {
+        const trimmed = list.map((o) => String(o ?? '').trim());
+        const exactMap = new Map();
+        const lowerMap = new Map();
+        for (let i = 0; i < trimmed.length; i++) {
+          if (!exactMap.has(trimmed[i])) exactMap.set(trimmed[i], []);
+          exactMap.get(trimmed[i]).push(i);
+          const l = trimmed[i].toLowerCase();
+          if (!lowerMap.has(l)) lowerMap.set(l, []);
+          lowerMap.get(l).push(i);
+        }
+        const firstUnused = (arr, used) => {
+          if (!arr) return -1;
+          for (const i of arr) if (!used || !used.has(i)) return i;
+          return -1;
+        };
+        return {
+          hasLiteral: (s) => exactMap.has(s) || lowerMap.has(s.toLowerCase()),
+          exact: (s, used) => {
+            const raw = String(s ?? '').trim();
+            if (!raw) return -1;
+            const hit = firstUnused(exactMap.get(raw), used);
+            if (hit >= 0) return hit;
+            const lHit = firstUnused(lowerMap.get(raw.toLowerCase()), used);
+            if (lHit >= 0) return lHit;
+            return findExactMatchIndex(raw, trimmed, used);
+          }
+        };
+      };
+      const rowIdx = makeExactIndex(rowTexts);
+      const optIdx = makeExactIndex(optTexts);
+
+      const splitBest = (tokens, seps) => {
+        let bestSplit = 1;
+        let bestHit = -1;
+        for (let s = 1; s < tokens.length; s++) {
+          const lRaw = joinRange(tokens, seps, 0, s).trim();
+          const rRaw = joinRange(tokens, seps, s, tokens.length).trim();
+          const liExact = rowIdx.exact(lRaw) >= 0 ? 2 : (findBestOptionIndex(lRaw, rowTexts) >= 0 ? 1 : 0);
+          const riExact = optIdx.exact(rRaw) >= 0 ? 2 : (findBestOptionIndex(rRaw, optTexts) >= 0 ? 1 : 0);
+          const hit = liExact + riExact;
+          if (hit > bestHit) { bestHit = hit; bestSplit = s; }
+        }
+        return [
+          joinRange(tokens, seps, 0, bestSplit).trim(),
+          joinRange(tokens, seps, bestSplit, tokens.length).trim()
+        ];
+      };
+
+      const parsedRawPairs = [];
+      for (const rawLine of lines) {
+        const line = rawLine.replace(/^\|/, '').replace(/\|$/, '').trim();
+        let parts = null;
+        if (line.includes('|') && (rawLine.trim().startsWith('|') || rawLine.trim().endsWith('|') || !MATCH_SEP_RE.test(line))) {
+          const { tokens, seps } = splitWithSeps(line, /(\s*\|\s*)/);
+          let cTokens = tokens.map((c) => c.trim());
+          let cSeps = seps;
+          // Drop leading index column in 3+ column markdown tables: | 1 | Row | Option | or | A. | Row | Option |
+          if (cTokens.length >= 3 && /^(?:\d+[.)]?|\(\d+\)|[A-Ha-h][.)]?)$/.test(toAsciiDigits(cTokens[0]))) {
+            const c0Hit = rowIdx.exact(cTokens[0]) >= 0;
+            const c1OptHit = optIdx.exact(cTokens[1]) >= 0;
+            const c1RowHit = rowIdx.exact(cTokens[1]) >= 0;
+            const c2OptHit = optIdx.exact(cTokens[2]) >= 0;
+            // Never drop col 0 when [col0, col1] is already a valid [Row, Opt] pair (unless col1,col2 is a stronger 4-col pair)
+            if (!c0Hit || (!c1OptHit && c1RowHit) || (cTokens.length >= 4 && c1RowHit && c2OptHit)) {
+              cTokens = cTokens.slice(1);
+              cSeps = cSeps.slice(1);
+            }
+          }
+          if (cTokens.length === 2) {
+            parts = cTokens;
+          } else if (cTokens.length >= 3) {
+            // Check for adjacent [Row, Option, ExtraNote] table columns (prefer longest exact option span for options containing "|")
+            let adjPair = null;
+            for (let ci = 0; ci < cTokens.length - 1; ci++) {
+              if (rowIdx.exact(cTokens[ci]) >= 0) {
+                for (let end = cTokens.length; end >= ci + 2; end--) {
+                  const candOpt = joinRange(cTokens, cSeps, ci + 1, end).trim();
+                  if (optIdx.exact(candOpt) >= 0) {
+                    adjPair = [cTokens[ci], candOpt];
+                    break;
+                  }
+                }
+                if (adjPair) break;
+              }
+            }
+            parts = adjPair || splitBest(cTokens, cSeps);
+          }
+        } else if (MATCH_SEP_RE.test(line)) {
+          const { tokens, seps } = splitWithSeps(line, MATCH_SEP_RE);
+          parts = tokens.length > 2 ? splitBest(tokens, seps) : tokens;
+        } else if (MATCH_FALLBACK_SEP_RE.test(line)) {
+          const { tokens, seps } = splitWithSeps(line, MATCH_SPLIT_FALLBACK_RE);
+          if (tokens.length === 2) {
+            parts = tokens;
+          } else if (tokens.length > 2) {
+            parts = splitBest(tokens, seps);
+          }
+        }
+        if (parts && parts.length === 2) {
+          const p0 = parts[0].trim();
+          const p1 = parts[1].trim();
+          const left = (rowIdx.hasLiteral(p0) || findLiteralMatchIndex(p0, rowTexts) >= 0) ? p0 : stripQuotesAndStyle(stripCitationsAndTrailingNoise(stripAnswerPrefixes(stripQuotesAndStyle(p0))));
+          const rightLit = optIdx.hasLiteral(p1) || findLiteralMatchIndex(p1, optTexts) >= 0;
+          const right = rightLit ? p1 : stripQuotesAndStyle(stripCitationsAndTrailingNoise(stripAnswerPrefixes(stripQuotesAndStyle(p1))));
+          if (left && right) parsedRawPairs.push({ left, right });
+        }
+      }
+
+      const pairs = new Array(rowTexts.length).fill(null);
+      const usedRows = new Set();
+      const usedOpts = new Set();
+
+      if (parsedRawPairs.length) {
+        // TRUE two-pass row matching: pass 1 exact ONLY (case, norm, combining marks, symbol parity)
+        const matchedRows = [];
+        const unmatchedRaw = [];
+        for (const pr of parsedRawPairs) {
+          const exactRow = findExactMatchIndex(pr.left, rowTexts, usedRows);
+          if (exactRow >= 0) {
+            usedRows.add(exactRow);
+            matchedRows.push({ rowIdx: exactRow, right: pr.right });
+          } else {
+            unmatchedRaw.push(pr);
+          }
+        }
+        for (const pr of unmatchedRaw) {
+          if (matchesAnyUsedExact(pr.left, rowTexts, usedRows)) continue;
+          const fuzzyRow = findBestOptionIndex(pr.left, rowTexts, usedRows);
+          if (fuzzyRow >= 0) {
+            usedRows.add(fuzzyRow);
+            matchedRows.push({ rowIdx: fuzzyRow, right: pr.right });
+          }
+        }
+
+        // TRUE two-pass option matching: pass 1 exact ONLY (case, norm, negation, symbol parity)
+        const pendingOpts = [];
+        for (const item of matchedRows) {
+          const exactOpt = findExactMatchIndex(item.right, optTexts, usedOpts);
+          if (exactOpt >= 0) {
+            usedOpts.add(exactOpt);
+            pairs[item.rowIdx] = {
+              rowIndex: item.rowIdx,
+              rowText: rowTexts[item.rowIdx],
+              optionIndex: exactOpt,
+              optionText: optTexts[exactOpt]
+            };
+          } else {
+            pendingOpts.push(item);
+          }
+        }
+        for (const item of pendingOpts) {
+          if (matchesAnyUsedExact(item.right, optTexts, usedOpts)) {
+            throw new Error(`Duplicate option "${item.right}" for row "${rowTexts[item.rowIdx]}"`);
+          }
+          const optIdx = findBestOptionIndex(item.right, optTexts, usedOpts);
+          if (optIdx < 0) throw new Error(`Could not match option "${item.right}" for row "${rowTexts[item.rowIdx]}"`);
+          usedOpts.add(optIdx);
+          pairs[item.rowIdx] = {
+            rowIndex: item.rowIdx,
+            rowText: rowTexts[item.rowIdx],
+            optionIndex: optIdx,
+            optionText: optTexts[optIdx]
+          };
+        }
+      }
+
+      // Arrowless fallback: find best contiguous rowTexts.length window (ignores trailing "Would you like..." / "Source:")
+      if (pairs.every((p) => p === null)) {
+        const candidateLines = filterNoiseLines(lines)
+          .map((l) => (findLiteralMatchIndex(l, optTexts) >= 0 ? l : stripQuotesAndStyle(stripCitationsAndTrailingNoise(stripAnswerPrefixes(l)))))
+          .filter(Boolean);
+        if (candidateLines.length >= rowTexts.length) {
+          let bestSlice = candidateLines.slice(-rowTexts.length);
+          let bestScore = -1;
+          for (let start = 0; start <= candidateLines.length - rowTexts.length; start++) {
+            const win = candidateLines.slice(start, start + rowTexts.length);
+            const tmpUsed = new Set();
+            let score = 0;
+            for (let r = 0; r < win.length; r++) {
+              const ex = findExactMatchIndex(win[r], optTexts, tmpUsed);
+              if (ex >= 0) { tmpUsed.add(ex); score += 2; continue; }
+              const fz = findBestOptionIndex(win[r], optTexts, tmpUsed);
+              if (fz >= 0) { tmpUsed.add(fz); score += 1; }
+            }
+            if (score >= bestScore) { bestScore = score; bestSlice = win; }
+          }
+          const slice = bestSlice;
+          const pending = [];
+          for (let r = 0; r < rowTexts.length; r++) {
+            const exactOpt = findExactMatchIndex(slice[r], optTexts, usedOpts);
+            if (exactOpt >= 0) {
+              usedOpts.add(exactOpt);
+              pairs[r] = { rowIndex: r, rowText: rowTexts[r], optionIndex: exactOpt, optionText: optTexts[exactOpt] };
+            } else {
+              pending.push(r);
+            }
+          }
+          for (const r of pending) {
+            if (matchesAnyUsedExact(slice[r], optTexts, usedOpts)) {
+              throw new Error(`Duplicate option "${slice[r]}" for row "${rowTexts[r]}"`);
+            }
+            const optIdx = findBestOptionIndex(slice[r], optTexts, usedOpts);
+            if (optIdx >= 0) {
+              usedOpts.add(optIdx);
+              pairs[r] = { rowIndex: r, rowText: rowTexts[r], optionIndex: optIdx, optionText: optTexts[optIdx] };
+            }
+          }
+        }
+      }
+
+      if (pairs.some((p) => p === null)) {
+        const missing = pairs.map((p, i) => (p === null ? i + 1 : null)).filter(Boolean).join(', ');
+        throw new Error(`Match answer missing row(s): ${missing}`);
+      }
+      return { type: 'match', pairs };
+    }
+
+    if (q.type === 'Reorder') {
+      const items = q.items || [];
+      const itemIds = q.itemIds || [];
+      if (!items.length || itemIds.length < items.length) {
+        throw new Error('Reorder items or IDs are missing.');
+      }
+
+      const asciiClean = toAsciiDigits(cleaned);
+      const isValidOrder = (arr) =>
+        arr.length === items.length &&
+        arr.every((n) => n >= 1 && n <= items.length) &&
+        new Set(arr).size === items.length;
+
+      const matchItemsTwoPass = (rawParts) => {
+        if (rawParts.length < items.length) return null;
+        const allNumericItems = items.every((it) => /^\d+(?:[.,]\d+)?$/.test(toAsciiDigits(String(it ?? '')).trim()));
+        const cleanedParts = rawParts
+          .map((rawP) => {
+            const p = rawP.trim();
+            if (!p) return '';
+            if (!allNumericItems && /^\d+$/.test(p)) return '';
+            if (findLiteralMatchIndex(p, items) >= 0) return p;
+            const noPrefix = stripQuotesAndStyle(stripAnswerPrefixes(p));
+            if (findLiteralMatchIndex(noPrefix, items) >= 0) return noPrefix;
+            return stripQuotesAndStyle(stripCitationsAndTrailingNoise(noPrefix.replace(REORDER_STEP_PREFIX_RE, '')));
+          })
+          .filter(Boolean);
+        if (cleanedParts.length < items.length) return null;
+
+        const used = new Set();
+        const assigned = new Array(cleanedParts.length).fill(-1);
+        const pending = [];
+
+        // Pass 1: exact matches ONLY
+        for (let i = 0; i < cleanedParts.length; i++) {
+          const exactIdx = findExactMatchIndex(cleanedParts[i], items, used);
+          if (exactIdx >= 0) {
+            used.add(exactIdx);
+            assigned[i] = exactIdx;
+          } else {
+            pending.push(i);
+          }
+        }
+        // Pass 2: fuzzy matches (skipping already-used exact items)
+        for (const i of pending) {
+          if (matchesAnyUsedExact(cleanedParts[i], items, used)) continue;
+          const fuzzyIdx = findBestOptionIndex(cleanedParts[i], items, used, { allowIndexFallback: false });
+          if (fuzzyIdx >= 0) {
+            used.add(fuzzyIdx);
+            assigned[i] = fuzzyIdx;
+          }
+        }
+
+        const matchedIndices = assigned.filter((idx) => idx >= 0);
+        if (matchedIndices.length === items.length) {
+          return {
+            type: 'order',
+            orderNumbers: matchedIndices.map((idx) => idx + 1),
+            orderedIds: matchedIndices.map((idx) => itemIds[idx])
+          };
+        }
+        return null;
+      };
+
+      // 1a. Line/semicolon item-text matching FIRST on raw asciiClean (preserves >, ->, => inside item text!)
+      const lineParts = asciiClean.split(REORDER_LINE_SPLIT_RE).map((l) => l.trim()).filter(Boolean);
+      const lineHit = matchItemsTwoPass(lineParts);
+      if (lineHit) return lineHit;
+
+      // 1b. Arrow-separated item-text matching (preserves digits like "Step 4, 3, 2, 1" inside item text!)
+      const arrowParts = asciiClean.split(REORDER_ARROW_SPLIT_RE).map((l) => l.trim()).filter(Boolean);
+      const arrowHit = matchItemsTwoPass(arrowParts);
+      if (arrowHit) return arrowHit;
+
+      // 2. Explicit arrow / comma / dash / slash / space numeric sequence
+      const arrowCleaned = asciiClean.replace(/(?:-->|->|=>|[\u2192\u2794\u27A1\u279C\u27F6\u21D2\u27F9➝➞»›▸➤>][\uFE0E\uFE0F]?)/g, '->');
+      const asciiItems = items.map((it) => toAsciiDigits(String(it ?? '')));
+      const NEG_BEFORE_RE = /(?:\bnot\b|\bincorrect\b|\bwrong\b|\bavoid\b|\binstead\s+of\b|\brather\s+than\b|\bstarting\s+from\b|\bnever\b|\boriginal\b|\binitial\b|\bcurrent\b|\bgiven\b|\bunlike\b|\bfrom\b|\bitems?\b|નહીં?|નહિં?|ના|ખોટ(?:[ાીો]|ુ\u0A82?)?|नहीं?|ना|गलत)(?:\s+(?:order|sequence|answer|choice|list|was|is|are|of|in|as|like|क्रम|ક્રમ)){0,3}\s*[:\-–—]?\s*$/i;
+      const ERA_AFTER_RE = /^\s*(?:ad|bc|bce|ce)\b/i;
+      const YEAR_BEFORE_RE = /\b(?:year|in|since|circa|around|born|died|from|was)\s*[:\-–—]?\s*$/i;
+      // 2a. Prefer bare standalone order lines (last bare line wins for self-corrections!)
+      const nonEmptyLines = arrowCleaned.split(/\n/).map((l) => l.trim()).filter(Boolean);
+      let bareOrderHit = null;
+      for (const nl of nonEmptyLines) {
+        const cand = stripQuotesAndStyle(stripTrailingPunct(stripCitationsAndTrailingNoise(stripAnswerPrefixes(nl))));
+        if (/^[\s\[\](){},;:\-\/>|→\d]+$/.test(cand)) {
+          const nums = (cand.match(/\d+/g) || []).map(Number);
+          if (isValidOrder(nums)) bareOrderHit = nums;
+        }
+      }
+      if (bareOrderHit) {
+        return {
+          type: 'order',
+          orderNumbers: bareOrderHit,
+          orderedIds: bareOrderHit.map((n) => itemIds[n - 1])
+        };
+      }
+      let rejectedItemSubstring = false;
+      for (const pat of REORDER_SEQ_PATTERNS) {
+        pat.lastIndex = 0;
+        let match;
+        const found = [];
+        while ((match = pat.exec(arrowCleaned)) !== null) {
+          found.push({ text: match[1], index: match.index });
+        }
+        for (let i = found.length - 1; i >= 0; i--) {
+          const item = found[i];
+          const trimmed = item.text.trim();
+          // Skip sequences that are literally substrings of an item's text (prevents "Step 4, 3, 2, 1" hijack!)
+          if (asciiItems.some((it) => it.includes(trimmed))) {
+            rejectedItemSubstring = true;
+            continue;
+          }
+          // Skip negated sequences like "not 1 -> 2 -> 3 -> 4" or "(wrong order: 1 -> 2 -> 3 -> 4)"
+          const before = arrowCleaned.slice(Math.max(0, item.index - 36), item.index);
+          const after = arrowCleaned.slice(item.index + item.text.length, item.index + item.text.length + 12);
+          if (NEG_BEFORE_RE.test(before) || ERA_AFTER_RE.test(after)) continue;
+          const candidate = (trimmed.match(/\d+/g) || []).map(Number);
+          if (isValidOrder(candidate)) {
+            return {
+              type: 'order',
+              orderNumbers: candidate,
+              orderedIds: candidate.map((n) => itemIds[n - 1])
+            };
+          }
+        }
+      }
+
+      // 3. Compact digits like "4321" (scan right-to-left so "1324 is wrong; correct is 3124" picks 3124!)
+      if (items.length <= 9 && !rejectedItemSubstring) {
+        const compactRe = new RegExp(`(?:^|\\b(?:answer|order|sequence|ans|correct)\\b.{0,24}?[:=\\s])(\\d{${items.length}})(?!\\d)`, 'gi');
+        const cMatches = [];
+        let cm;
+        while ((cm = compactRe.exec(arrowCleaned)) !== null) {
+          cMatches.push(cm);
+        }
+        for (let i = cMatches.length - 1; i >= 0; i--) {
+          const m = cMatches[i];
+          const digitStart = m.index + m[0].length - items.length;
+          const beforeDigits = arrowCleaned.slice(Math.max(0, digitStart - 36), digitStart);
+          const afterDigits = arrowCleaned.slice(digitStart + items.length, digitStart + items.length + 12);
+          if (YEAR_BEFORE_RE.test(beforeDigits) || NEG_BEFORE_RE.test(beforeDigits) || ERA_AFTER_RE.test(afterDigits)) continue;
+          const candidate = [...m[1]].map(Number);
+          if (isValidOrder(candidate)) {
+            return {
+              type: 'order',
+              orderNumbers: candidate,
+              orderedIds: candidate.map((n) => itemIds[n - 1])
+            };
+          }
+        }
+        if (/^[\s\[\](){},;:\-\/>|→\d]+$/.test(arrowCleaned)) {
+          const compact = arrowCleaned.replace(/[^\d]/g, '');
+          if (compact.length === items.length) {
+            const candidate = [...compact].map(Number);
+            if (isValidOrder(candidate)) {
+              return {
+                type: 'order',
+                orderNumbers: candidate,
+                orderedIds: candidate.map((n) => itemIds[n - 1])
+              };
+            }
+          }
+        }
+      }
+
+      throw new Error(`Could not parse reorder sequence from: "${cleaned.slice(0, 120)}"`);
+    }
+
+    throw new Error(`Unsupported question type: ${q.type}`);
+  }
+
+  function parseAnswer(q, rawAnswer) {
+    const cleaned = stripCodeFence(rawAnswer);
+    try {
+      return parseAnswerCore(q, cleaned);
+    } catch (err) {
+      // If multiple fenced blocks exist, try earlier blocks (newest-first) before failing.
+      const blocks = extractCodeBlocks(rawAnswer);
+      if (blocks.length > 1) {
+        for (let i = blocks.length - 2; i >= 0; i--) {
+          if (blocks[i] === cleaned) continue;
+          try {
+            return parseAnswerCore(q, blocks[i]);
+          } catch {
+            // keep scanning earlier blocks
+          }
+        }
+      }
+      // On unfenced replies, retry without stripping CS/IT words (JSON, SQL, Copy, Download) as UI chrome.
+      if (!hasClosedFence(rawAnswer)) {
+        const preserved = stripCodeFence(rawAnswer, { preserveOptionLabels: true });
+        if (preserved && preserved !== cleaned) {
+          try {
+            return parseAnswerCore(q, preserved);
+          } catch {
+            // Surface original error below
+          }
+        }
+      }
+      throw err;
+    }
+  }
+
+  root.G3QBridgeParser = {
+    toAsciiDigits,
+    SUBMIT_RE,
+    DROP_RE,
+    NEXT_RE,
+    RESULT_RE,
+    BLANK_TOKEN_RE,
+    TF_PAIRS,
+    stripTrailingIconText,
+    norm,
+    sameSymbols,
+    countBlanksInQuestion,
+    formatPrompt,
+    buildRetryPrompt,
+    stripCodeFence,
+    findBestOptionIndex,
+    parseAnswer
+  };
+})(typeof self !== 'undefined' ? self : window);

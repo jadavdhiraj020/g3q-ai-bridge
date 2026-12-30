@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>G3Q AI Bridge</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      width: 320px;
+      margin: 0;
+      padding: 12px;
+      font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: #0f172a;
+      background: #f8fafc;
+    }
+    .header { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+    h1 { margin: 0; font-size: 16px; letter-spacing: -0.01em; }
+    .ver { font-size: 11px; color: #475569; font-weight: 600; }
+
+    /* Live Status Card matching the on-screen Shadow DOM HUD */
+    .live-card {
+      --accent: #cbd5e1;
+      --accent-bg: rgba(148,163,184,.2);
+      background: #0f172a;
+      color: #f8fafc;
+      border-radius: 11px;
+      padding: 10px 11px;
+      margin-bottom: 10px;
+      border: 1px solid rgba(148,163,184,.28);
+    }
+    .live-card[data-step="idle"]     { --accent: #cbd5e1; --accent-bg: rgba(148,163,184,.2); }
+    .live-card[data-step="copying"]  { --accent: #7dd3fc; --accent-bg: rgba(56,189,248,.2); }
+    .live-card[data-step="asking"]   { --accent: #c7d2fe; --accent-bg: rgba(129,140,248,.24); }
+    .live-card[data-step="retrying"] { --accent: #fde68a; --accent-bg: rgba(251,191,36,.22); }
+    .live-card[data-step="filling"]  { --accent: #bfdbfe; --accent-bg: rgba(96,165,250,.24); }
+    .live-card[data-step="checking"] { --accent: #67e8f9; --accent-bg: rgba(34,211,238,.22); }
+    .live-card[data-step="done"]     { --accent: #86efac; --accent-bg: rgba(74,222,128,.22); }
+    .live-card[data-step="error"]    { --accent: #fecaca; --accent-bg: rgba(248,113,113,.22); border-color: rgba(248,113,113,.65); }
+    .live-top { display: flex; align-items: center; gap: 7px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: 0 0 auto; }
+    .live-card[data-step="asking"] .dot { background: transparent; border: 2px solid rgba(199,210,254,.32); border-top-color: var(--accent); width: 10px; height: 10px; animation: spin .8s linear infinite; }
+    .live-card[data-step="copying"] .dot, .live-card[data-step="retrying"] .dot, .live-card[data-step="filling"] .dot, .live-card[data-step="checking"] .dot { animation: pulse 1.2s ease-in-out infinite; }
+    .live-step { font-weight: 700; font-size: 13px; }
+    .live-badges { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+    .chip { padding: 1px 6px; border-radius: 5px; font-size: 10.5px; font-weight: 700; background: rgba(255,255,255,.12); color: #f1f5f9; }
+    .chip.type { background: var(--accent-bg); color: var(--accent); }
+    .chip:empty { display: none; }
+    .live-timer { font-size: 11px; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
+    .live-detail { margin-top: 5px; font-size: 11.5px; color: #cbd5e1; word-break: break-word; }
+    .live-err { margin-top: 6px; padding: 6px 8px; border-radius: 7px; background: rgba(127,29,29,.48); border: 1px solid rgba(248,113,113,.45); color: #fee2e2; font-size: 11px; word-break: break-word; }
+    .live-err[hidden] { display: none; }
+    .retry-btn { margin-top: 6px; background: #b91c1c; color: #fff; border: 0; border-radius: 6px; padding: 5px 10px; font: 600 11px system-ui, sans-serif; cursor: pointer; }
+    .retry-btn:hover { background: #991b1b; }
+    @keyframes pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.85); } }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .dot { animation: none !important; } }
+
+    .card {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 10px;
+      margin-bottom: 10px;
+    }
+    .field-label { display: block; font-size: 11.5px; font-weight: 600; color: #334155; margin-bottom: 4px; }
+    .ai-select {
+      width: 100%;
+      padding: 7px 8px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font: 600 13px system-ui, sans-serif;
+      color: #0f172a;
+      background: #fff;
+      cursor: pointer;
+    }
+    .custom-url-row { margin-top: 8px; }
+    .custom-url-row[hidden] { display: none; }
+    .url-input-wrap { display: flex; gap: 6px; }
+    .url-input-wrap input[type="url"] {
+      flex: 1 1 auto;
+      min-width: 0;
+      padding: 6px 8px;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      font: 12.5px system-ui, sans-serif;
+      color: #0f172a;
+      background: #fff;
+    }
+    .connect-btn {
+      flex: 0 0 auto;
+      border: 0;
+      border-radius: 7px;
+      padding: 6px 10px;
+      background: #1d4ed8;
+      color: #fff;
+      font: 600 12px system-ui, sans-serif;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .connect-btn:hover { background: #1e40af; }
+    .url-msg { margin-top: 4px; font-size: 11px; color: #475569; min-height: 0; }
+    .url-msg:empty { display: none; }
+    .url-msg.err { color: #991b1b; font-weight: 600; }
+    .url-msg.ok { color: #166534; font-weight: 600; }
+    .url-help { margin-top: 4px; font-size: 11px; color: #475569; line-height: 1.3; }
+    .fast-tip { margin-top: 6px; font-size: 11px; font-weight: 600; color: #166534; line-height: 1.3; }
+    .fast-tip[hidden] { display: none; }
+    .preset-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+    .preset-chip {
+      border: 1px solid #cbd5e1;
+      border-radius: 999px;
+      padding: 2px 8px;
+      background: #f1f5f9;
+      color: #334155;
+      font: 600 10.5px system-ui, sans-serif;
+      cursor: pointer;
+    }
+    .preset-chip:hover { background: #e2e8f0; color: #0f172a; }
+    .manual-hint { margin-top: 6px; font-size: 11px; color: #475569; line-height: 1.3; }
+    .manual-hint[hidden] { display: none; }
+
+    .status-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px 8px;
+      margin-top: 9px;
+      padding-top: 8px;
+      border-top: 1px solid #f1f5f9;
+    }
+    .status-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .status-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: 5px; margin-left: auto; flex-shrink: 0; }
+    .ai-label { font-size: 12px; font-weight: 600; color: #334155; white-space: nowrap; }
+    .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; flex-shrink: 0; }
+    .ok { background: #dcfce7; color: #166534; }
+    .warn { background: #fef3c7; color: #92400e; }
+    .info { background: #e2e8f0; color: #334155; }
+    .mini-btn {
+      flex: 0 0 auto;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      padding: 4px 9px;
+      background: #f8fafc;
+      color: #0f172a;
+      font: 600 11.5px system-ui, sans-serif;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .mini-btn:hover { background: #e2e8f0; }
+    .mini-btn.primary { border-color: #1d4ed8; background: #1d4ed8; color: #fff; }
+    .mini-btn.primary:hover { background: #1e40af; }
+    .mini-btn[hidden] { display: none; }
+    #aiTabSelect { margin-top: 6px; text-overflow: ellipsis; }
+    #aiTabSelect[hidden] { display: none; }
+    button:disabled, select:disabled { cursor: not-allowed; }
+    #toggleAuto:disabled { background: #475569; }
+
+    .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    button.action {
+      border: 0;
+      border-radius: 9px;
+      padding: 10px 12px;
+      font: 700 13.5px system-ui, sans-serif;
+      cursor: pointer;
+      color: #fff;
+    }
+    #toggleAuto { width: 100%; margin-bottom: 8px; background: #15803d; }
+    #toggleAuto:hover { background: #166534; }
+    #toggleAuto.on { background: #b91c1c; }
+    #toggleAuto.on:hover { background: #991b1b; }
+    #copyBtn { background: #334155; padding: 8px 10px; font-size: 12.5px; }
+    #copyBtn:hover { background: #475569; }
+    #fillBtn { background: #1d4ed8; padding: 8px 10px; font-size: 12.5px; }
+    #fillBtn:hover { background: #1e40af; }
+
+    details.more {
+      margin-top: 10px;
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 0 10px;
+    }
+    details.more summary {
+      padding: 8px 0;
+      font-size: 12px;
+      font-weight: 600;
+      color: #334155;
+      cursor: pointer;
+      list-style-position: inside;
+      user-select: none;
+    }
+    details.more[open] .more-body { padding: 2px 0 9px; border-top: 1px solid #f1f5f9; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; }
+    label { color: #334155; cursor: pointer; font-size: 12.5px; }
+    select.compact, input[type="number"] {
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 3px 6px;
+      font: inherit;
+      font-size: 12px;
+      background: #fff;
+      color: #0f172a;
+    }
+    input[type="number"] { width: 60px; }
+    .hint { font-size: 11px; color: #475569; margin: 7px 0 0; }
+
+    button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+    .live-card button:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>G3Q AI Bridge</h1>
+    <span class="ver">Pick AI → Open → Start</span>
+  </div>
+
+  <div id="liveCard" class="live-card" data-step="idle" role="region" aria-label="Live quiz status">
+    <div class="live-top">
+      <span class="dot" aria-hidden="true"></span>
+      <span id="liveStep" class="live-step" role="status" aria-live="polite">Idle</span>
+      <div class="live-badges">
+        <span id="liveProgress" class="chip"></span>
+        <span id="liveType" class="chip type"></span>
+        <span id="liveTimer" class="live-timer" aria-hidden="true"></span>
+      </div>
+    </div>
+    <div id="liveDetail" class="live-detail" aria-live="polite">Ready</div>
+    <div id="liveErrBox" class="live-err" hidden>
+      <div id="liveErrText" role="alert"></div>
+      <button id="retryBtn" class="retry-btn" type="button">↻ Retry</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <label class="field-label" for="provider">AI Provider</label>
+    <select id="provider" class="ai-select">
+      <option value="google-ai">Google AI Mode (Fast)</option>
+      <option value="chatgpt">ChatGPT</option>
+      <option value="deepseek">DeepSeek</option>
+      <option value="claude">Claude</option>
+      <option value="gemini">Gemini</option>
+      <option value="perplexity">Perplexity</option>
+      <option value="custom">Custom AI URL…</option>
+      <option value="clipboard">Clipboard / AI Sidebar</option>
+    </select>
+
+    <div id="customUrlRow" class="custom-url-row" hidden>
+      <label class="field-label" for="customAiUrl">Custom AI Website</label>
+      <div class="url-input-wrap">
+        <input id="customAiUrl" type="url" placeholder="https://grok.com or http://localhost:3000" autocomplete="off" spellcheck="false">
+        <button id="connectAiBtn" class="connect-btn" type="button">Save &amp; Connect</button>
+      </div>
+      <div class="preset-row" aria-label="Quick presets">
+        <button class="preset-chip" type="button" data-url="https://grok.com/">Grok</button>
+        <button class="preset-chip" type="button" data-url="https://chat.qwen.ai/">Qwen</button>
+        <button class="preset-chip" type="button" data-url="http://localhost:3000/">OpenWebUI</button>
+      </div>
+      <div class="url-help">Example: https://chat.deepseek.com or http://localhost:3000</div>
+      <div id="customUrlMsg" class="url-msg" aria-live="polite"></div>
+    </div>
+
+    <div class="status-row">
+      <div class="status-left">
+        <span id="aiLabel" class="ai-label">AI tab</span>
+        <span id="chatBadge" class="badge warn">Checking…</span>
+      </div>
+      <div class="status-actions">
+        <button id="openAiBtn" class="mini-btn" type="button">Open</button>
+        <button id="newAiTab" class="mini-btn" type="button" hidden>New tab</button>
+      </div>
+    </div>
+    <select id="aiTabSelect" class="ai-select" aria-label="AI tab for prompts" aria-describedby="accountHint" hidden></select>
+    <div id="accountHint" class="manual-hint" hidden>Choose a tab to keep using it. Use Focus to check the account. Changing tabs here pauses Auto.</div>
+    <div id="manualHint" class="manual-hint" hidden>Sidebar / Manual: copy the prompt, paste into any AI sidebar, then click Fill Answer.</div>
+    <div id="fastTip" class="fast-tip" hidden>Ready — fastest (~1s) answers!</div>
+  </div>
+
+  <button id="toggleAuto" class="action" type="button">Start Auto</button>
+  <div class="btns">
+    <button id="copyBtn" class="action" type="button">Copy Prompt</button>
+    <button id="fillBtn" class="action" type="button">Fill Answer</button>
+  </div>
+
+  <details class="more" id="moreOptions">
+    <summary>More options</summary>
+    <div class="more-body">
+      <div class="row">
+        <label for="mode">Mode</label>
+        <select id="mode" class="compact">
+          <option value="auto-chatgpt">Full Auto (AI tab)</option>
+          <option value="clipboard-only">Clipboard / AI Sidebar</option>
+        </select>
+      </div>
+      <div class="row">
+        <label for="autoCopy">Auto-copy prompt</label>
+        <input id="autoCopy" type="checkbox">
+      </div>
+      <div class="row">
+        <label for="autoSubmit">Auto-submit</label>
+        <input id="autoSubmit" type="checkbox">
+      </div>
+      <div class="row">
+        <label for="autoNext">Auto-next question</label>
+        <input id="autoNext" type="checkbox">
+      </div>
+      <div class="row">
+        <label for="delaySec">Min delay (sec)</label>
+        <input id="delaySec" type="number" min="0" max="60" step="0.5">
+      </div>
+      <p class="hint">
+        Shortcuts: <b>Alt+Shift+C</b> copy · <b>Alt+Shift+F</b> fill from clipboard.
+      </p>
+    </div>
+  </details>
+
+  <script src="shared/providers.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

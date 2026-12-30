@@ -1,0 +1,77 @@
+{
+  "manifest_version": 3,
+  "name": "G3Q AI Bridge",
+  "version": "1.1.0",
+  "description": "Detects G3Q quiz questions, copies a formatted answer-only prompt, talks to your open ChatGPT tab, and auto-fills/submits with real browser clicks.",
+  "permissions": [
+    "activeTab",
+    "clipboardRead",
+    "clipboardWrite",
+    "debugger",
+    "scripting",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://quiz.g3q.ai/*",
+    "https://chatgpt.com/*",
+    "https://chat.openai.com/*",
+    "https://www.google.com/search*",
+    "https://google.com/search*",
+    "https://www.google.co.in/search*",
+    "https://google.co.in/search*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "G3Q AI Bridge",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://quiz.g3q.ai/practice-quiz*",
+        "https://quiz.g3q.ai/quiz/*"
+      ],
+      "js": ["shared/parser.js", "quiz-content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*"
+      ],
+      "js": ["chatgpt-content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.google.com/search*",
+        "https://google.com/search*",
+        "https://www.google.co.in/search*",
+        "https://google.co.in/search*"
+      ],
+      "js": ["shared/providers.js", "ai-content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "fill-from-clipboard": {
+      "suggested_key": {
+        "default": "Alt+Shift+F"
+      },
+      "description": "Fill current G3Q question using the answer in clipboard"
+    },
+    "copy-current-question": {
+      "suggested_key": {
+        "default": "Alt+Shift+C"
+      },
+      "description": "Copy formatted prompt for the current G3Q question"
+    }
+  }
+}

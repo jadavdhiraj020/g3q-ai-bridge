@@ -1,0 +1,2612 @@
+importScripts('shared/parser.js', 'shared/providers.js');
+
+const DEFAULT_SETTINGS = {
+  enabled: false,
+  mode: 'auto-chatgpt', // 'auto-chatgpt' | 'clipboard-only'
+  provider: 'chatgpt', // 'google-ai' | 'chatgpt' | 'deepseek' | 'claude' | 'gemini' | 'perplexity' | 'custom' | 'clipboard'
+  customAiUrl: '',
+  autoCopy: true,
+  autoSubmit: true,
+  autoNext: true,
+  delaySec: 0
+};
+
+const SESSION_KEY_STATUS = 'g3qBridgeStatus';
+const SESSION_KEY_TABS = 'g3qBridgeTabs';
+const PIN_PREFIX = 'g3qRequireTab.';
+const MISSING_TAB = -1;
+const QUIZ_URLS = ['https://quiz.g3q.ai/practice-quiz*', 'https://quiz.g3q.ai/quiz/*'];
+
+let settings = { ...DEFAULT_SETTINGS };
+let lastQuizTabId = null;
+let lastChatGptTabId = null;
+const lastAiTabIdByProvider = new Map();
+const selectedTabs = new Map();
+let activeRunTabId = null;
+let activeInputRun = null;
+let activeAiTabId = null;
+const lastQuestionByTab = new Map();
+const lastHandledByTab = new Map();
+const attachedTabs = new Set();
+const attachPromises = new Map();
+let busy = false;
+let pendingQuestion = null;
+let autoRunId = 0;
+let debuggerCanceled = false;
+let statusMutated = false;
+let quizTabMutated = false;
+let chatTabMutated = false;
+let lastStatusObj = {
+  step: 'idle',
+  text: 'Ready',
+  error: '',
+  progress: '',
+  qType: '',
+  startedAt: null,
+  frozenMs: null
+};
+
+const P = self.G3QProviders;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const isQuizUrl = (url) => /^https:\/\/quiz\.g3q\.ai\/(?:practice-quiz|quiz\/)/.test(String(url || ''));
+const isChatGptUrl = (url) => /^https:\/\/(?:chatgpt\.com|chat\.openai\.com)\//.test(String(url || ''));
+const getActiveProviderId = (s = settings) => {
+  if (s.mode === 'clipboard-only' || s.provider === 'clipboard') return 'clipboard';
+  const info = P && P.getProvider(s.provider);
+  return info ? info.id : 'chatgpt';
+};
+const isAutoMode = (s = settings) => s.mode === 'auto-chatgpt' && getActiveProviderId(s) !== 'clipboard';
+const getProviderInfo = (providerId = getActiveProviderId()) => (P && P.getProvider(providerId)) || {
+  id: 'chatgpt',
+  label: 'ChatGPT',
+  short: 'ChatGPT',
+  launchUrl: 'https://chatgpt.com/',
+  matchPatterns: ['https://chatgpt.com/*', 'https://chat.openai.com/*'],
+  builtIn: true,
+  useLegacyChatGptScript: true
+};
+const getUrlPathname = (url) => {
+  try {
+    const u = new URL(String(url || ''));
+    return `${u.pathname}${u.search}`;
+  } catch {
+    return '';
+  }
+};
+const sameOrder = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
+
+function hasSessionStorage() {
+  return !!(chrome.storage && chrome.storage.session && typeof chrome.storage.session.set === 'function' && typeof chrome.storage.session.get === 'function');
+}
+
+function persistSessionStatus(statusObj) {
+  if (!hasSessionStorage()) return;
+  try {
+    const p = chrome.storage.session.set({ [SESSION_KEY_STATUS]: statusObj });
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } catch {}
+}
+
+function persistSessionTabs() {
+  if (!hasSessionStorage()) return;
+  try {
+    const aiTabs = {};
+    for (const [k, v] of lastAiTabIdByProvider.entries()) {
+      if (v != null) aiTabs[k] = v;
+    }
+    const p = chrome.storage.session.set({
+      [SESSION_KEY_TABS]: { lastQuizTabId, lastChatGptTabId, aiTabs, selected: Object.fromEntries(selectedTabs) }
+    });
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } catch {}
+}
+
+function setLastQuizTabId(tabId) {
+  quizTabMutated = true;
+  if (lastQuizTabId === tabId) return;
+  lastQuizTabId = tabId;
+  persistSessionTabs();
+}
+
+function setLastChatGptTabId(tabId) {
+  chatTabMutated = true;
+  if (lastChatGptTabId === tabId) return;
+  lastChatGptTabId = tabId;
+  if (tabId != null) lastAiTabIdByProvider.set('chatgpt', tabId);
+  else lastAiTabIdByProvider.delete('chatgpt');
+  persistSessionTabs();
+}
+
+function setLastAiTabId(providerId, tabId) {
+  if (providerId === 'chatgpt') {
+    setLastChatGptTabId(tabId);
+    return;
+  }
+  const prev = lastAiTabIdByProvider.get(providerId) ?? null;
+  if (prev === tabId) return;
+  if (tabId == null) lastAiTabIdByProvider.delete(providerId);
+  else lastAiTabIdByProvider.set(providerId, tabId);
+  persistSessionTabs();
+}
+
+function getLastAiTabId(providerId) {
+  if (providerId === 'chatgpt') return lastChatGptTabId;
+  return lastAiTabIdByProvider.get(providerId) ?? null;
+}
+
+const settingsReady = new Promise((resolve) => {
+  try {
+    const pinKeys = (P?.PROVIDERS || []).map(provider => PIN_PREFIX + provider.id);
+    chrome.storage.local.get(['g3qBridgeSettings', ...pinKeys], (res) => {
+      // Browser tab IDs are only valid for this session. If it ended, require
+      // a new choice instead of routing prompts to a different conversation.
+      for (const key of pinKeys) {
+        const provider = key.slice(PIN_PREFIX.length);
+        if (res?.[key] === true && !selectedTabs.has(provider)) selectedTabs.set(provider, MISSING_TAB);
+      }
+      if (!chrome.runtime.lastError && res && res.g3qBridgeSettings) {
+        const raw = res.g3qBridgeSettings;
+        const migrated = sanitizeSettings(raw, DEFAULT_SETTINGS);
+        // Migrate old saved settings that had mode without provider
+        if (!raw.provider) {
+          migrated.provider = migrated.mode === 'clipboard-only' ? 'clipboard' : 'chatgpt';
+        }
+        settings = migrated;
+      }
+      resolve(settings);
+    });
+  } catch {
+    resolve(settings);
+  }
+});
+
+const sessionReady = new Promise((resolve) => {
+  if (!hasSessionStorage()) {
+    resolve();
+    return;
+  }
+  try {
+    chrome.storage.session.get([SESSION_KEY_STATUS, SESSION_KEY_TABS], (res) => {
+      if (!chrome.runtime.lastError && res) {
+        if (!statusMutated && res[SESSION_KEY_STATUS] && typeof res[SESSION_KEY_STATUS] === 'object') {
+          lastStatusObj = { ...lastStatusObj, ...res[SESSION_KEY_STATUS] };
+          // Reset stale in-progress status left behind by a killed MV3 service worker
+          if (/^(?:copying|asking|retrying|filling|checking)$/.test(lastStatusObj.step)) {
+            lastStatusObj = { ...lastStatusObj, step: 'idle', text: 'Ready', error: '', startedAt: null, frozenMs: null };
+            persistSessionStatus(lastStatusObj);
+          }
+        }
+        const tabs = res[SESSION_KEY_TABS];
+        if (tabs && typeof tabs === 'object') {
+          for (const [provider, id] of Object.entries(tabs.selected || {})) {
+            if (Number.isInteger(id)) selectedTabs.set(provider, id);
+          }
+          if (!quizTabMutated && tabs.lastQuizTabId != null) lastQuizTabId = tabs.lastQuizTabId;
+          if (!chatTabMutated && tabs.lastChatGptTabId != null) {
+            lastChatGptTabId = tabs.lastChatGptTabId;
+            lastAiTabIdByProvider.set('chatgpt', tabs.lastChatGptTabId);
+          }
+          if (tabs.aiTabs && typeof tabs.aiTabs === 'object') {
+            for (const [k, v] of Object.entries(tabs.aiTabs)) {
+              if (v != null && !lastAiTabIdByProvider.has(k)) lastAiTabIdByProvider.set(k, v);
+            }
+          }
+        }
+      }
+      resolve();
+    });
+  } catch {
+    resolve();
+  }
+});
+
+const stateReady = Promise.all([settingsReady, sessionReady]).then(async () => {
+  if (selectedTabs.get(getActiveProviderId()) === MISSING_TAB && settings.enabled) {
+    settings.enabled = false;
+    await chrome.storage.local.set({ g3qBridgeSettings: settings }).catch(() => {});
+    await emitStatus({ step: 'idle', text: 'Paused — choose an AI tab again.', error: '', startedAt: null, frozenMs: null });
+  }
+});
+const lastQuizPathByTab = new Map();
+
+chrome.debugger.onDetach.addListener((source, reason) => {
+  if (source.tabId != null) {
+    attachedTabs.delete(source.tabId);
+    attachPromises.delete(source.tabId);
+  }
+  if (reason === 'canceled_by_user') {
+    debuggerCanceled = true;
+    autoRunId++;
+    settings.enabled = false;
+    pendingQuestion = null;
+    stopActiveAiIfOpen();
+    const isAiTab = source.tabId != null && (source.tabId === activeAiTabId || source.tabId === lastChatGptTabId || [...lastAiTabIdByProvider.values()].includes(source.tabId));
+    const targetTab = (source.tabId != null && !isAiTab) ? source.tabId : lastQuizTabId;
+    saveSettings({ enabled: false }).then(() => {
+      if (debuggerCanceled) {
+        emitStatus({ step: 'idle', text: 'Stopped (debugger closed)', error: '', startedAt: null, frozenMs: null }, targetTab);
+      }
+    }).catch(() => {});
+  }
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  attachedTabs.delete(tabId);
+  attachPromises.delete(tabId);
+  lastHandledByTab.delete(tabId);
+  lastQuizPathByTab.delete(tabId);
+  lastQuestionByTab.delete(tabId);
+  if (tabId === activeRunTabId) {
+    autoRunId++;
+    stopActiveAiIfOpen();
+  }
+  if (tabId === activeAiTabId) activeAiTabId = null;
+  if (lastQuizTabId === tabId) {
+    setLastQuizTabId(null);
+  }
+  if (lastChatGptTabId === tabId) setLastChatGptTabId(null);
+  for (const [provId, mappedId] of lastAiTabIdByProvider.entries()) {
+    if (mappedId === tabId) setLastAiTabId(provId, null);
+  }
+  if (pendingQuestion && pendingQuestion.tabId === tabId) pendingQuestion = null;
+});
+
+chrome.tabs.onActivated.addListener(async ({ tabId }) => {
+  try {
+    const t = await chrome.tabs.get(tabId);
+    if (!t || t.discarded || !t.url) return;
+    if (isQuizUrl(t.url)) {
+      setLastQuizTabId(t.id);
+      return;
+    }
+    if (isChatGptUrl(t.url)) {
+      setLastChatGptTabId(t.id);
+    }
+    if (P && Array.isArray(P.PROVIDERS)) {
+      for (const prov of P.PROVIDERS) {
+        if (prov.isClipboard || prov.id === 'chatgpt') continue;
+        if (P.urlMatchesProvider(t.url, prov.id, settings.customAiUrl)) {
+          setLastAiTabId(prov.id, t.id);
+        }
+      }
+    }
+  } catch {}
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.discarded === true) {
+    attachedTabs.delete(tabId);
+    attachPromises.delete(tabId);
+    lastHandledByTab.delete(tabId);
+    lastQuestionByTab.delete(tabId);
+    if (pendingQuestion && pendingQuestion.tabId === tabId) pendingQuestion = null;
+    if (tabId === activeRunTabId) {
+      autoRunId++;
+      stopActiveAiIfOpen();
+    }
+    if (lastQuizTabId === tabId) setLastQuizTabId(null);
+    if (lastChatGptTabId === tabId) setLastChatGptTabId(null);
+    for (const [provId, mappedId] of lastAiTabIdByProvider.entries()) {
+      if (mappedId === tabId) setLastAiTabId(provId, null);
+    }
+  }
+  if (changeInfo.status === 'loading') {
+    // Do NOT wipe lastQuestionByTab on transient SPA/subframe loading events (prevents silent permanent stalls!)
+  }
+  if (typeof changeInfo.url === 'string') {
+    if (isQuizUrl(changeInfo.url)) {
+      const nextPath = getUrlPathname(changeInfo.url);
+      const prevPath = lastQuizPathByTab.get(tabId);
+      if (prevPath && prevPath !== nextPath) {
+        lastHandledByTab.delete(tabId);
+        lastQuestionByTab.delete(tabId);
+        if (tabId === activeRunTabId) {
+          autoRunId++;
+          stopActiveAiIfOpen();
+        }
+        if (pendingQuestion && pendingQuestion.tabId === tabId) pendingQuestion = null;
+      }
+      lastQuizPathByTab.set(tabId, nextPath);
+    } else {
+      lastQuizPathByTab.delete(tabId);
+      lastQuestionByTab.delete(tabId);
+      if (lastHandledByTab.has(tabId)) lastHandledByTab.delete(tabId);
+      if (tabId === activeRunTabId) {
+        autoRunId++;
+        stopActiveAiIfOpen();
+      }
+      if (pendingQuestion && pendingQuestion.tabId === tabId) pendingQuestion = null;
+      if (lastQuizTabId === tabId) {
+        setLastQuizTabId(null);
+      }
+      detachTab(tabId);
+    }
+    if (lastChatGptTabId === tabId && !isChatGptUrl(changeInfo.url)) {
+      setLastChatGptTabId(null);
+    }
+    for (const [provId, mappedId] of lastAiTabIdByProvider.entries()) {
+      if (mappedId === tabId && P && !P.urlMatchesProvider(changeInfo.url, provId, settings.customAiUrl)) {
+        setLastAiTabId(provId, null);
+      }
+    }
+  }
+});
+
+function stopActiveAiIfOpen() {
+  if (activeAiTabId != null) {
+    chrome.tabs.sendMessage(activeAiTabId, { type: 'STOP_CHATGPT' }).catch(() => {});
+  }
+}
+
+let saveQueue = Promise.resolve();
+const VALID_MODES = new Set(['auto-chatgpt', 'clipboard-only']);
+
+function sanitizeSettings(raw, fallback = DEFAULT_SETTINGS) {
+  const out = { ...DEFAULT_SETTINGS, ...(fallback && typeof fallback === 'object' && !Array.isArray(fallback) ? fallback : {}) };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  if (typeof raw.enabled === 'boolean') out.enabled = raw.enabled;
+  if (typeof raw.autoCopy === 'boolean') out.autoCopy = raw.autoCopy;
+  if (typeof raw.autoSubmit === 'boolean') out.autoSubmit = raw.autoSubmit;
+  if (typeof raw.autoNext === 'boolean') out.autoNext = raw.autoNext;
+  if (raw.delaySec !== undefined && raw.delaySec !== null && raw.delaySec !== '') {
+    const n = Number(raw.delaySec);
+    if (Number.isFinite(n)) out.delaySec = Math.max(0, Math.min(60, n));
+  }
+  if (typeof raw.customAiUrl === 'string') {
+    const trimmed = raw.customAiUrl.trim();
+    if (!trimmed) {
+      out.customAiUrl = '';
+    } else if (P && typeof P.normalizeCustomUrl === 'function') {
+      const normRes = P.normalizeCustomUrl(trimmed);
+      if (normRes && normRes.ok) out.customAiUrl = normRes.url;
+    }
+  }
+  const hasExplicitProvider = typeof raw.provider === 'string' && !!(P && P.getProvider(raw.provider));
+  const hasExplicitMode = typeof raw.mode === 'string' && VALID_MODES.has(raw.mode);
+
+  if (hasExplicitProvider) {
+    out.provider = raw.provider;
+    out.mode = raw.provider === 'clipboard' ? 'clipboard-only' : 'auto-chatgpt';
+  } else if (hasExplicitMode) {
+    out.mode = raw.mode;
+    if (raw.mode === 'clipboard-only') {
+      out.provider = 'clipboard';
+    } else if (out.provider === 'clipboard' || !out.provider) {
+      out.provider = 'chatgpt';
+    }
+  }
+  return out;
+}
+
+function saveSettings(patch, opts = {}) {
+  const run = async () => {
+    await stateReady;
+    const next = sanitizeSettings(patch, settings);
+    const provider = getActiveProviderId(next);
+    const customChanged = next.customAiUrl !== settings.customAiUrl;
+    const switching = provider !== getActiveProviderId() || (provider === 'custom' && customChanged);
+    if (switching && isAutoMode(next) && patch.enabled !== true) next.enabled = false;
+    const changes = { g3qBridgeSettings: next };
+    if (customChanged) changes[PIN_PREFIX + 'custom'] = false;
+    await chrome.storage.local.set(changes);
+    if (customChanged) {
+      selectedTabs.delete('custom');
+      persistSessionTabs();
+    }
+    settings = next;
+    if (!opts.silent) {
+      const tabs = await chrome.tabs.query({ url: QUIZ_URLS });
+      const msg = { type: 'SETTINGS_UPDATED', settings };
+      if (opts.skipCheck) msg.skipCheck = true;
+      for (const t of tabs) {
+        chrome.tabs.sendMessage(t.id, msg).catch(() => {});
+      }
+    }
+    return settings;
+  };
+  saveQueue = saveQueue.then(run, run);
+  return saveQueue;
+}
+
+function toUserError(err) {
+  const m = String(err && err.message || err || '');
+  if (/another debugger/i.test(m)) return 'Close DevTools/Inspector on that tab, then click Retry.';
+  if (/debugger closed|canceled_by_user/i.test(m)) return 'Stopped — top browser control bar was closed.';
+  if (/target closed|no tab with given id|frame was detached/i.test(m)) return 'Tab closed or refreshed — reopen and try again.';
+  if (/message port closed|receiving end does not exist|context invalidated/i.test(m)) return 'Reload the quiz/AI tab (F5) and try again.';
+  if (/cannot access contents|debugger attach failed/i.test(m)) return 'Could not connect to that tab — reload (F5) and try again.';
+  if (/input box not found/i.test(m)) return 'AI input box not found — open the AI tab, sign in if needed, and click Retry.';
+  if (/grant access/i.test(m)) return 'Open the popup and grant site access for your selected AI first.';
+  if (/rate limit|too many requests|usage limit/i.test(m)) return 'AI rate limit reached — wait a moment or switch AI provider in the popup.';
+  return m || 'Something went wrong.';
+}
+
+async function detachTab(tabId) {
+  if (tabId == null) return;
+  const inflight = attachPromises.get(tabId);
+  if (inflight) {
+    try { await inflight; } catch {}
+  }
+  if (!attachedTabs.has(tabId)) return;
+  try {
+    await chrome.debugger.detach({ tabId });
+  } catch {} finally {
+    attachedTabs.delete(tabId);
+  }
+}
+
+function questionProgress(q) {
+  return q?.questionNumber ? `Q${q.questionNumber.current}/${q.questionNumber.total}` : '';
+}
+
+async function emitStatus(patch, tabId = lastQuizTabId) {
+  statusMutated = true;
+  lastStatusObj = { ...lastStatusObj, ...patch };
+  persistSessionStatus(lastStatusObj);
+  if (tabId != null) {
+    chrome.tabs.sendMessage(tabId, { type: 'BRIDGE_STATUS', status: lastStatusObj, text: lastStatusObj.text }).catch(() => {});
+  }
+}
+
+async function ensureDebugger(tabId, tabLabel = 'quiz') {
+  if (debuggerCanceled) throw new Error('Stopped — top browser control bar was closed.');
+  if (attachedTabs.has(tabId)) return;
+  const inflight = attachPromises.get(tabId);
+  if (inflight) return inflight;
+  const p = (async () => {
+    try {
+      await chrome.debugger.attach({ tabId }, '1.3');
+      if (debuggerCanceled) {
+        try { chrome.debugger.detach({ tabId }); } catch {}
+        throw new Error('Stopped — top browser control bar was closed.');
+      }
+      attachedTabs.add(tabId);
+    } catch (err) {
+      const msg = String(err && err.message || err);
+      if (/another debugger/i.test(msg)) {
+        throw new Error(`Close DevTools on the ${tabLabel} tab first.`);
+      }
+      if (/already attached/i.test(msg)) {
+        attachedTabs.add(tabId);
+        return;
+      }
+      throw new Error(`Could not connect to the ${tabLabel} tab — reload (F5) and try again.`);
+    } finally {
+      attachPromises.delete(tabId);
+    }
+  })();
+  attachPromises.set(tabId, p);
+  return p;
+}
+
+async function sendCdpCommand(tabId, method, params) {
+  function checkRun() {
+    if (activeInputRun != null && activeInputRun !== autoRunId) throw new Error('Cancelled');
+  }
+  checkRun();
+  if (debuggerCanceled) throw new Error('Stopped (debugger closed)');
+  await ensureDebugger(tabId);
+  checkRun();
+  try {
+    return await chrome.debugger.sendCommand({ tabId }, method, params);
+  } catch (err) {
+    const msg = String(err && err.message || err);
+    if (/target closed|no tab with given id|frame was detached/i.test(msg)) {
+      attachedTabs.delete(tabId);
+      throw err;
+    }
+    if (/not attached|detached/i.test(msg) && !debuggerCanceled) {
+      attachedTabs.delete(tabId);
+      await ensureDebugger(tabId);
+      checkRun();
+      return await chrome.debugger.sendCommand({ tabId }, method, params);
+    }
+    throw err;
+  }
+}
+
+function safeReleaseMouse(tabId, x, y) {
+  if (debuggerCanceled || !attachedTabs.has(tabId)) return;
+  try {
+    const p = chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x,
+      y,
+      button: 'left',
+      clickCount: 1,
+      buttons: 0
+    });
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } catch {}
+}
+
+async function cdpClick(tabId, x, y) {
+  let pressed = false;
+  try {
+    await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
+    await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1, buttons: 1 });
+    pressed = true;
+    await sleep(2);
+    await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1, buttons: 0 });
+    pressed = false;
+  } finally {
+    if (pressed) safeReleaseMouse(tabId, x, y);
+  }
+}
+
+async function cdpEnter(tabId) {
+  await sendCdpCommand(tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', unmodifiedText: '\r', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+  await sleep(4);
+  await sendCdpCommand(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+}
+
+async function cdpDrag(tabId, x0, y0, x1, y1, steps = 8, holdMs = 35, stepMs = 12, holdEndMs = 40) {
+  let pressed = false;
+  let lastX = x0;
+  let lastY = y0;
+  try {
+    await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x0, y: y0, button: 'none' });
+    await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: x0, y: y0, button: 'left', clickCount: 1, buttons: 1 });
+    pressed = true;
+    await sleep(holdMs);
+    for (let i = 1; i <= steps; i++) {
+      lastX = x0 + ((x1 - x0) * i) / steps;
+      lastY = y0 + ((y1 - y0) * i) / steps;
+      await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: lastX, y: lastY, button: 'left', buttons: 1 });
+      if (i < steps) await sleep(stepMs);
+    }
+    await sleep(holdEndMs);
+    await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: lastX, y: lastY, button: 'left', clickCount: 1, buttons: 0 });
+    pressed = false;
+  } finally {
+    if (pressed) safeReleaseMouse(tabId, lastX, lastY);
+  }
+}
+
+async function execInTab(tabId, func, args = []) {
+  const results = await chrome.scripting.executeScript({
+    target: { tabId },
+    func,
+    args
+  });
+  const res = results && results[0];
+  return res ? res.result : null;
+}
+
+// --- Self-contained coordinate helpers executed inside the quiz tab ---
+// Keep toAscii, norm, symSig, sameSymbols, and localized regexes in 100% parity with shared/parser.js.
+
+function getOptionCoords(targetText, preferDraggable) {
+  const toAscii = (s) => String(s ?? '').replace(/[૦-૯०-९]/g, (ch) => {
+    const g = '૦૧૨૩૪૫૬૭૮૯'.indexOf(ch); if (g >= 0) return String(g);
+    const d = '०१२३४५६७८९'.indexOf(ch); return d >= 0 ? String(d) : ch;
+  });
+  const norm = (s) => toAscii(s).normalize('NFC').toLowerCase().replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+  const symSig = (s) => String(s ?? '').normalize('NFC').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\u00A0/g, ' ').replace(/[\u2212\u2013]/g, '-').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').trim().replace(/[.,;:।]+$/g, '').replace(/[\p{L}\p{M}\p{N}\s]+/gu, '');
+  const sameSymbols = (a, b) => symSig(a) === symSig(b);
+  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←]+$/g, '').trim();
+  const isSubmit = (t) => /^(?:submit(?:\s*answer)?|સબમિટ(?:\s*કરો)?|सबमिट(?:\s*करें)?|जमा\s*करें)$/i.test(stripIcon(t));
+  const isDrop = (t) => /^(?:drop\s*here|અહીં\s*(?:મૂકો|ડ્રોપ\s*કરો)|यहा[ँं]\s*(?:छोड़ें|डालें|रखें))$/i.test(stripIcon(t));
+  const isBlank = (t) => /^___\s*[\d૦-૯०-९]+$/.test(clean(t));
+  const isEnabled = (b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+  const ensureInView = (el) => {
+    const r0 = el.getBoundingClientRect();
+    let didScroll = false;
+    if (r0.top < 0 || r0.bottom > window.innerHeight) {
+      el.scrollIntoView({ block: 'center', behavior: 'instant' });
+      didScroll = true;
+    }
+    const r = el.getBoundingClientRect();
+    return { r, didScroll };
+  };
+
+  const cards = [...document.querySelectorAll('[data-quiz-question-card]')];
+  const card = cards.find((c) => c.offsetParent !== null) || cards[0];
+  if (!card) return null;
+
+  const isSlotButton = (b) => {
+    if (b.classList.contains('drop-slot') || b.classList.contains('blank-btn')) return true;
+    if (b.getAttribute('data-placed') === 'true' || b.getAttribute('data-used') === 'true' || b.getAttribute('data-filled') === 'true' || b.getAttribute('data-in-slot') === 'true') return true;
+    if (b.hasAttribute('data-drop') || b.hasAttribute('data-blank')) return true;
+    const slotParent = b.closest('[data-slot], [data-blank], [data-drop-zone], [data-filled], [data-answer-slot], [data-matched], .drop-slot, .blank-btn');
+    return !!slotParent && slotParent !== card;
+  };
+  const isSelectedBtn = (b) => b.getAttribute('aria-pressed') === 'true' || b.getAttribute('data-selected') === 'true';
+
+  const buttons = [...card.querySelectorAll('button')].filter(isEnabled);
+  const nonSlotButtons = buttons.filter((b) => {
+    if (isSlotButton(b)) return false;
+    const t = clean(b.innerText);
+    return t && !isSubmit(t) && !isDrop(t) && !isBlank(t);
+  });
+  const draggables = nonSlotButtons.filter((b) => b.getAttribute('draggable') === 'true');
+  const pool = preferDraggable && draggables.length ? draggables : nonSlotButtons;
+
+  const wantRaw = clean(targetText);
+  const wantNorm = norm(wantRaw);
+  const findAll = (list, rawMatchOnly = false) => {
+    const exact = list.filter((b) => clean(b.innerText) === wantRaw);
+    if (exact.length) return exact;
+    if (rawMatchOnly) return [];
+    return list.filter((b) => norm(b.innerText) === wantNorm && sameSymbols(b.innerText, wantRaw));
+  };
+
+  let matches = findAll(pool);
+  if (!matches.length && !preferDraggable) {
+    matches = findAll(buttons.filter((b) => !isSubmit(clean(b.innerText))));
+  }
+
+  if (!matches.length) {
+    if (preferDraggable) {
+      const slotMatches = findAll(buttons.filter((b) => isSlotButton(b)));
+      if (slotMatches.length) return { alreadyPlacedOnly: true, text: wantRaw };
+    }
+    return null;
+  }
+
+  let el = matches[0];
+  if (matches.length > 1) {
+    const siblingScore = (b) => {
+      let p = b.parentElement;
+      if (!p) return 0;
+      if (p.querySelectorAll('button').length === 1 && p.parentElement) p = p.parentElement;
+      const draggables = [...p.querySelectorAll('button[draggable="true"]')].filter((x) => isEnabled(x) && !isSlotButton(x)).length;
+      if (draggables > 0) return draggables;
+      return [...p.querySelectorAll('button')].filter((x) => isEnabled(x) && !isSlotButton(x) && !isDrop(x) && !isBlank(clean(x.innerText)) && !isSubmit(clean(x.innerText))).length;
+    };
+    matches.sort((a, b) => {
+      const selDiff = Number(isSelectedBtn(a)) - Number(isSelectedBtn(b));
+      if (selDiff !== 0) return selDiff;
+      const sibDiff = siblingScore(b) - siblingScore(a);
+      if (sibDiff !== 0) return sibDiff;
+      return b.getBoundingClientRect().top - a.getBoundingClientRect().top;
+    });
+    el = matches[0];
+  }
+
+  const { r, didScroll } = ensureInView(el);
+  return {
+    x: r.left + r.width / 2,
+    y: r.top + r.height / 2,
+    text: clean(el.innerText),
+    isSelected: isSelectedBtn(el),
+    didScroll
+  };
+}
+
+function getExactButtonState(label, scopeCardOnly) {
+  const toAscii = (s) => String(s ?? '').replace(/[૦-૯०-९]/g, (ch) => {
+    const g = '૦૧૨૩૪૫૬૭૮૯'.indexOf(ch); if (g >= 0) return String(g);
+    const d = '०१२३४५६७८९'.indexOf(ch); return d >= 0 ? String(d) : ch;
+  });
+  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←]+$/g, '').trim();
+  const root = scopeCardOnly
+    ? ([...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]'))
+    : document;
+  if (!root) return { state: scopeCardOnly ? 'card-missing' : 'missing' };
+
+  const isSubmitWanted = label === 'Submit';
+  const blankMatch = toAscii(label).match(/^___\s*(\d+)$/);
+  const matchFn = (b) => {
+    if (b.offsetParent === null) return false;
+    const t = clean(b.innerText);
+    if (isSubmitWanted) {
+      return /^(?:submit(?:\s*answer)?|સબમિટ(?:\s*કરો)?|सबमिट(?:\s*करें)?|जमा\s*करें)$/i.test(stripIcon(t));
+    }
+    if (blankMatch) {
+      return new RegExp('^___\\s*' + blankMatch[1] + '$').test(toAscii(t));
+    }
+    return t === label;
+  };
+
+  const el = [...root.querySelectorAll('button')].find(matchFn);
+  if (!el) return { state: 'missing' };
+  if (el.disabled || el.getAttribute('aria-disabled') === 'true') return { state: 'disabled' };
+  const r0 = el.getBoundingClientRect();
+  if (r0.top < 0 || r0.bottom > window.innerHeight) el.scrollIntoView({ block: 'center', behavior: 'instant' });
+  const r = el.getBoundingClientRect();
+  return { state: 'ready', x: r.left + r.width / 2, y: r.top + r.height / 2 };
+}
+
+function getFillStepState(optionText, blankNumber) {
+  const toAscii = (s) => String(s ?? '').replace(/[૦-૯०-९]/g, (ch) => {
+    const g = '૦૧૨૩૪૫૬૭૮૯'.indexOf(ch); if (g >= 0) return String(g);
+    const d = '०१२३४५६७८९'.indexOf(ch); return d >= 0 ? String(d) : ch;
+  });
+  const norm = (s) => toAscii(s).normalize('NFC').toLowerCase().replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+  const symSig = (s) => String(s ?? '').normalize('NFC').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\u00A0/g, ' ').replace(/[\u2212\u2013]/g, '-').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').trim().replace(/[.,;:।]+$/g, '').replace(/[\p{L}\p{M}\p{N}\s]+/gu, '');
+  const sameSymbols = (a, b) => symSig(a) === symSig(b);
+  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←]+$/g, '').trim();
+  const isSubmit = (t) => /^(?:submit(?:\s*answer)?|સબમિટ(?:\s*કરો)?|सबमिट(?:\s*करें)?|जमा\s*करें)$/i.test(stripIcon(t));
+  const isDrop = (t) => /^(?:drop\s*here|અહીં\s*(?:મૂકો|ડ્રોપ\s*કરો)|यहा[ँं]\s*(?:छोड़ें|डालें|रखें))$/i.test(stripIcon(t));
+  const isBlank = (t) => /^___\s*[\d૦-૯०-९]+$/.test(clean(t));
+  const isEnabled = (b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+  const isSelectedBtn = (b) => b.getAttribute('aria-pressed') === 'true' || b.getAttribute('data-selected') === 'true';
+
+  const cards = [...document.querySelectorAll('[data-quiz-question-card]')];
+  const card = cards.find((c) => c.offsetParent !== null) || cards[0];
+  if (!card) return { blankState: 'missing', opt: null };
+
+  const allVisibleBtns = [...card.querySelectorAll('button')].filter((b) => b.offsetParent !== null);
+  const blankRe = new RegExp('^___\\s*' + String(blankNumber) + '$');
+  const blankEl = allVisibleBtns.find((b) => blankRe.test(toAscii(clean(b.innerText))));
+  if (!blankEl) return { blankState: 'missing', opt: null };
+  if (blankEl.disabled || blankEl.getAttribute('aria-disabled') === 'true') return { blankState: 'disabled', opt: null };
+
+  const isSlotButton = (b) => {
+    if (b.classList.contains('drop-slot') || b.classList.contains('blank-btn')) return true;
+    if (b.getAttribute('data-placed') === 'true' || b.getAttribute('data-used') === 'true' || b.getAttribute('data-filled') === 'true' || b.getAttribute('data-in-slot') === 'true') return true;
+    if (b.hasAttribute('data-drop') || b.hasAttribute('data-blank')) return true;
+    const slotParent = b.closest('[data-slot], [data-blank], [data-drop-zone], [data-filled], [data-answer-slot], [data-matched], .drop-slot, .blank-btn');
+    return !!slotParent && slotParent !== card;
+  };
+
+  const enabled = allVisibleBtns.filter(isEnabled);
+  const nonSlot = enabled.filter((b) => {
+    if (isSlotButton(b)) return false;
+    const t = clean(b.innerText);
+    return t && !isSubmit(t) && !isDrop(t) && !isBlank(t);
+  });
+  const draggables = nonSlot.filter((b) => b.getAttribute('draggable') === 'true');
+  const pool = draggables.length ? draggables : nonSlot;
+  const wantRaw = clean(optionText);
+  const wantNorm = norm(wantRaw);
+  const findAll = (list) => {
+    const exact = list.filter((b) => clean(b.innerText) === wantRaw);
+    return exact.length ? exact : list.filter((b) => norm(b.innerText) === wantNorm && sameSymbols(b.innerText, wantRaw));
+  };
+
+  const matches = findAll(pool);
+  if (!matches.length) {
+    const slotMatches = findAll(enabled.filter(isSlotButton));
+    if (slotMatches.length) return { blankState: 'ready', opt: { alreadyPlacedOnly: true, text: wantRaw }, blankPos: null };
+    return { blankState: 'ready', opt: null, blankPos: null };
+  }
+
+  let optEl = matches[0];
+  if (matches.length > 1) {
+    const siblingScore = (b) => {
+      let p = b.parentElement;
+      if (!p) return 0;
+      if (p.querySelectorAll('button').length === 1 && p.parentElement) p = p.parentElement;
+      const draggables = [...p.querySelectorAll('button[draggable="true"]')].filter((x) => isEnabled(x) && !isSlotButton(x)).length;
+      if (draggables > 0) return draggables;
+      return [...p.querySelectorAll('button')].filter((x) => isEnabled(x) && !isSlotButton(x) && !isDrop(x) && !isBlank(clean(x.innerText)) && !isSubmit(clean(x.innerText))).length;
+    };
+    matches.sort((a, b) => {
+      const selDiff = Number(isSelectedBtn(a)) - Number(isSelectedBtn(b));
+      if (selDiff !== 0) return selDiff;
+      const sibDiff = siblingScore(b) - siblingScore(a);
+      if (sibDiff !== 0) return sibDiff;
+      return b.getBoundingClientRect().top - a.getBoundingClientRect().top;
+    });
+    optEl = matches[0];
+  }
+
+  const or0 = optEl.getBoundingClientRect();
+  let didScroll = false;
+  if (or0.top < 0 || or0.bottom > window.innerHeight) {
+    optEl.scrollIntoView({ block: 'center', behavior: 'instant' });
+    didScroll = true;
+  }
+  const or = optEl.getBoundingClientRect();
+  const br = blankEl.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const blankInView = br.top >= 0 && br.bottom <= window.innerHeight && br.left >= 0 && br.right <= vw;
+  return {
+    blankState: 'ready',
+    opt: {
+      x: or.left + or.width / 2,
+      y: or.top + or.height / 2,
+      text: clean(optEl.innerText),
+      isSelected: isSelectedBtn(optEl),
+      didScroll
+    },
+    blankPos: blankInView ? { x: br.left + br.width / 2, y: br.top + br.height / 2 } : null
+  };
+}
+
+function getMatchDropCoords(rowText, rowIndex, totalRows) {
+  const toAscii = (s) => String(s ?? '').replace(/[૦-૯०-९]/g, (ch) => {
+    const g = '૦૧૨૩૪૫૬૭૮૯'.indexOf(ch); if (g >= 0) return String(g);
+    const d = '०१२३४५६७८९'.indexOf(ch); return d >= 0 ? String(d) : ch;
+  });
+  const norm = (s) => toAscii(s).normalize('NFC').toLowerCase().replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+  const symSig = (s) => String(s ?? '').normalize('NFC').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\u00A0/g, ' ').replace(/[\u2212\u2013]/g, '-').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').trim().replace(/[.,;:।]+$/g, '').replace(/[\p{L}\p{M}\p{N}\s]+/gu, '');
+  const sameSymbols = (a, b) => symSig(a) === symSig(b);
+  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←]+$/g, '').trim();
+  const isDrop = (b) => /^(?:drop\s*here|અહીં\s*(?:મૂકો|ડ્રોપ\s*કરો)|यहा[ँं]\s*(?:छोड़ें|डालें|रखें))$/i.test(stripIcon(b.innerText));
+  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
+  if (!card) return null;
+
+  const drops = [...card.querySelectorAll('button')].filter(
+    (b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && isDrop(b)
+  );
+  if (!drops.length) return null;
+
+  const rawRow = clean(rowText);
+  const want = norm(rawRow);
+  const sortTopLeft = (arr) => [...arr].sort((a, b) => {
+    const ar = a.getBoundingClientRect();
+    const br = b.getBoundingClientRect();
+    return (ar.top - br.top) || (ar.left - br.left);
+  });
+
+  // Tier 1: Row-wrapper ancestor owning EXACTLY 1 drop button
+  const getRowLabel = (dropBtn) => {
+    let cur = dropBtn.parentElement;
+    while (cur && cur !== card) {
+      if (drops.some((b) => b !== dropBtn && cur.contains(b))) break;
+      const out = [];
+      const walker = document.createTreeWalker(cur, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          const p = node.parentElement;
+          if (!p || p.closest('button, svg, [aria-hidden="true"]')) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      });
+      let n;
+      while ((n = walker.nextNode())) out.push(n.nodeValue);
+      const txt = clean(out.join(' '));
+      if (norm(txt)) return txt;
+      cur = cur.parentElement;
+    }
+    return '';
+  };
+
+  let match = null;
+  let tier = 0;
+  const annotated = drops.map((btn) => {
+    const rawLabel = getRowLabel(btn);
+    return { btn, rawLabel, label: norm(rawLabel) };
+  });
+
+  if (want) {
+    const exactT1 = annotated.filter((a) => a.label && a.label === want && sameSymbols(a.rawLabel, rawRow));
+    if (exactT1.length) {
+      const sorted = sortTopLeft(exactT1.map((a) => a.btn));
+      match = { btn: sorted[0] };
+      tier = 1;
+    } else {
+      const ww = new Set(want.split(' ').filter(Boolean));
+      const candidates = annotated.filter((a) => {
+        if (!a.label || !sameSymbols(a.rawLabel, rawRow)) return false;
+        const lw = new Set(a.label.split(' ').filter(Boolean));
+        const ratio = Math.min(a.label.length, want.length) / Math.max(a.label.length, want.length);
+        if (ratio < 0.55) return false;
+        return [...ww].every((w) => lw.has(w)) || [...lw].every((w) => ww.has(w));
+      });
+      if (candidates.length === 1) {
+        match = candidates[0];
+        tier = 1;
+      }
+    }
+  }
+
+  // Tier 2: Visual Y-coordinate pairing (2-column CSS Grid/Flexbox with NO shared row wrapper, e.g. quiz.g3q.ai!)
+  if (!match && want) {
+    const labelCandidates = [...card.querySelectorAll('div, span, p, label, td, th, li, dt, dd')].filter((el) => {
+      if (el.offsetParent === null || el.closest('button, h1, h2, h3, [role="status"], .feedback, [data-feedback], [aria-hidden="true"]')) return false;
+      if (el.querySelector('button')) return false;
+      const t = clean(el.innerText || el.textContent);
+      return t && norm(t) === want && sameSymbols(t, rawRow);
+    });
+    // Keep only deepest matching elements so containers aren't picked over actual label cells
+    const leafLabels = labelCandidates.filter(
+      (el) => !labelCandidates.some((other) => other !== el && el.contains(other))
+    );
+    if (leafLabels.length) {
+      let bestPair = null;
+      for (const labelEl of leafLabels) {
+        const lr = labelEl.getBoundingClientRect();
+        const labelY = lr.top + lr.height / 2;
+        for (const btn of drops) {
+          const br = btn.getBoundingClientRect();
+          if (lr.right > br.left + 8) continue;
+          const dist = Math.abs((br.top + br.height / 2) - labelY);
+          const xGap = Math.max(0, br.left - lr.right);
+          const maxDist = Math.max(52, Math.min(180, Math.max(lr.height, br.height) * 0.85));
+          if (dist <= maxDist && (!bestPair || dist < bestPair.dist - 2 || (Math.abs(dist - bestPair.dist) <= 2 && xGap < bestPair.xGap))) {
+            bestPair = { btn, dist, xGap };
+          }
+        }
+      }
+      if (bestPair) {
+        match = { btn: bestPair.btn };
+        tier = 2;
+      }
+    }
+  }
+
+  // Tier 3: Only use positional fallback when ALL rows are still empty (never silently click wrong row!)
+  if (!match) {
+    const sortedDrops = sortTopLeft(drops);
+    if (typeof totalRows === 'number' && sortedDrops.length === totalRows && typeof rowIndex === 'number' && rowIndex >= 0 && rowIndex < sortedDrops.length) {
+      match = { btn: sortedDrops[rowIndex] };
+      tier = 3;
+    }
+  }
+
+  if (!match) return null;
+
+  const el = match.btn;
+  const r0 = el.getBoundingClientRect();
+  let didScroll = false;
+  if (r0.top < 0 || r0.bottom > window.innerHeight) {
+    el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    didScroll = true;
+  }
+  const r = el.getBoundingClientRect();
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2, remainingDrops: drops.length, tier, didScroll };
+}
+
+function getMatchStepState(optionText, rowText, rowIndex, totalRows) {
+  const toAscii = (s) => String(s ?? '').replace(/[૦-૯०-९]/g, (ch) => {
+    const g = '૦૧૨૩૪૫૬૭૮૯'.indexOf(ch); if (g >= 0) return String(g);
+    const d = '०१२३४५६७८९'.indexOf(ch); return d >= 0 ? String(d) : ch;
+  });
+  const norm = (s) => toAscii(s).normalize('NFC').toLowerCase().replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+  const symSig = (s) => String(s ?? '').normalize('NFC').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\u00A0/g, ' ').replace(/[\u2212\u2013]/g, '-').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').trim().replace(/[.,;:।]+$/g, '').replace(/[\p{L}\p{M}\p{N}\s]+/gu, '');
+  const sameSymbols = (a, b) => symSig(a) === symSig(b);
+  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←]+$/g, '').trim();
+  const isSubmit = (t) => /^(?:submit(?:\s*answer)?|સબમિટ(?:\s*કરો)?|सबमिट(?:\s*करें)?|जमा\s*करें)$/i.test(stripIcon(t));
+  const isDropText = (t) => /^(?:drop\s*here|અહીં\s*(?:મૂકો|ડ્રોપ\s*કરો)|यहा[ँं]\s*(?:छोड़ें|डालें|रखें))$/i.test(stripIcon(t));
+  const isBlank = (t) => /^___\s*[\d૦-૯०-९]+$/.test(clean(t));
+  const isEnabled = (b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+  const isSelectedBtn = (b) => b.getAttribute('aria-pressed') === 'true' || b.getAttribute('data-selected') === 'true';
+
+  const cards = [...document.querySelectorAll('[data-quiz-question-card]')];
+  const card = cards.find((c) => c.offsetParent !== null) || cards[0];
+  if (!card) return { opt: null, drop: null };
+
+  const isSlotButton = (b) => {
+    if (b.classList.contains('drop-slot') || b.classList.contains('blank-btn')) return true;
+    if (b.getAttribute('data-placed') === 'true' || b.getAttribute('data-used') === 'true' || b.getAttribute('data-filled') === 'true' || b.getAttribute('data-in-slot') === 'true') return true;
+    if (b.hasAttribute('data-drop') || b.hasAttribute('data-blank')) return true;
+    const slotParent = b.closest('[data-slot], [data-blank], [data-drop-zone], [data-filled], [data-answer-slot], [data-matched], .drop-slot, .blank-btn');
+    return !!slotParent && slotParent !== card;
+  };
+
+  const enabled = [...card.querySelectorAll('button')].filter(isEnabled);
+  const nonSlot = enabled.filter((b) => {
+    if (isSlotButton(b)) return false;
+    const t = clean(b.innerText);
+    return t && !isSubmit(t) && !isDropText(t) && !isBlank(t);
+  });
+  const draggables = nonSlot.filter((b) => b.getAttribute('draggable') === 'true');
+  const pool = draggables.length ? draggables : nonSlot;
+  const wantRaw = clean(optionText);
+  const wantNorm = norm(wantRaw);
+  const findAll = (list) => {
+    const exact = list.filter((b) => clean(b.innerText) === wantRaw);
+    return exact.length ? exact : list.filter((b) => norm(b.innerText) === wantNorm && sameSymbols(b.innerText, wantRaw));
+  };
+
+  let opt = null;
+  const matches = findAll(pool);
+  if (!matches.length) {
+    const slotMatches = findAll(enabled.filter(isSlotButton));
+    if (slotMatches.length) opt = { alreadyPlacedOnly: true, text: wantRaw };
+  } else {
+    let optEl = matches[0];
+    if (matches.length > 1) {
+      const siblingScore = (b) => {
+        let p = b.parentElement;
+        if (!p) return 0;
+        if (p.querySelectorAll('button').length === 1 && p.parentElement) p = p.parentElement;
+        const draggables = [...p.querySelectorAll('button[draggable="true"]')].filter((x) => isEnabled(x) && !isSlotButton(x)).length;
+        if (draggables > 0) return draggables;
+        return [...p.querySelectorAll('button')].filter((x) => isEnabled(x) && !isSlotButton(x) && !isDropText(clean(x.innerText)) && !isBlank(clean(x.innerText)) && !isSubmit(clean(x.innerText))).length;
+      };
+      matches.sort((a, b) => {
+        const selDiff = Number(isSelectedBtn(a)) - Number(isSelectedBtn(b));
+        if (selDiff !== 0) return selDiff;
+        const sibDiff = siblingScore(b) - siblingScore(a);
+        if (sibDiff !== 0) return sibDiff;
+        return b.getBoundingClientRect().top - a.getBoundingClientRect().top;
+      });
+      optEl = matches[0];
+    }
+    const or0 = optEl.getBoundingClientRect();
+    let didScroll = false;
+    if (or0.top < 0 || or0.bottom > window.innerHeight) {
+      optEl.scrollIntoView({ block: 'center', behavior: 'instant' });
+      didScroll = true;
+    }
+    const or = optEl.getBoundingClientRect();
+    opt = {
+      x: or.left + or.width / 2,
+      y: or.top + or.height / 2,
+      text: clean(optEl.innerText),
+      isSelected: isSelectedBtn(optEl),
+      didScroll
+    };
+  }
+
+  const drops = enabled.filter((b) => isDropText(clean(b.innerText)));
+  if (!drops.length) return { opt, drop: null };
+
+  const sortTopLeft = (arr) => [...arr].sort((a, b) => {
+    const ar = a.getBoundingClientRect();
+    const br = b.getBoundingClientRect();
+    return (ar.top - br.top) || (ar.left - br.left);
+  });
+  const getRowLabel = (dropBtn) => {
+    let cur = dropBtn.parentElement;
+    while (cur && cur !== card) {
+      if (drops.some((b) => b !== dropBtn && cur.contains(b))) break;
+      const out = [];
+      const walker = document.createTreeWalker(cur, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          const p = node.parentElement;
+          if (!p || p.closest('button, svg, [aria-hidden="true"]')) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      });
+      let n;
+      while ((n = walker.nextNode())) out.push(n.nodeValue);
+      const txt = clean(out.join(' '));
+      if (norm(txt)) return txt;
+      cur = cur.parentElement;
+    }
+    return '';
+  };
+
+  const rawRow = clean(rowText);
+  const wantRow = norm(rawRow);
+  let dropBtn = null;
+  let tier = 0;
+
+  if (wantRow) {
+    const annotated = drops.map((btn) => {
+      const rawLabel = getRowLabel(btn);
+      return { btn, rawLabel, label: norm(rawLabel) };
+    });
+    const exactT1 = annotated.filter((a) => a.label && a.label === wantRow && sameSymbols(a.rawLabel, rawRow));
+    if (exactT1.length) {
+      dropBtn = sortTopLeft(exactT1.map((a) => a.btn))[0];
+      tier = 1;
+    } else {
+      const ww = new Set(wantRow.split(' ').filter(Boolean));
+      const candidates = annotated.filter((a) => {
+        if (!a.label || !sameSymbols(a.rawLabel, rawRow)) return false;
+        const lw = new Set(a.label.split(' ').filter(Boolean));
+        const ratio = Math.min(a.label.length, wantRow.length) / Math.max(a.label.length, wantRow.length);
+        if (ratio < 0.55) return false;
+        return [...ww].every((w) => lw.has(w)) || [...lw].every((w) => ww.has(w));
+      });
+      if (candidates.length === 1) {
+        dropBtn = candidates[0].btn;
+        tier = 1;
+      }
+    }
+  }
+
+  if (!dropBtn && wantRow) {
+    const labelCandidates = [...card.querySelectorAll('div, span, p, label, td, th, li, dt, dd')].filter((el) => {
+      if (el.offsetParent === null || el.closest('button, h1, h2, h3, [role="status"], .feedback, [data-feedback], [aria-hidden="true"]')) return false;
+      if (el.querySelector('button')) return false;
+      const t = clean(el.innerText || el.textContent);
+      return t && norm(t) === wantRow && sameSymbols(t, rawRow);
+    });
+    const leafLabels = labelCandidates.filter(
+      (el) => !labelCandidates.some((other) => other !== el && el.contains(other))
+    );
+    if (leafLabels.length) {
+      let bestPair = null;
+      for (const labelEl of leafLabels) {
+        const lr = labelEl.getBoundingClientRect();
+        const labelY = lr.top + lr.height / 2;
+        for (const btn of drops) {
+          const br = btn.getBoundingClientRect();
+          if (lr.right > br.left + 8) continue;
+          const dist = Math.abs((br.top + br.height / 2) - labelY);
+          const xGap = Math.max(0, br.left - lr.right);
+          const maxDist = Math.max(52, Math.min(180, Math.max(lr.height, br.height) * 0.85));
+          if (dist <= maxDist && (!bestPair || dist < bestPair.dist - 2 || (Math.abs(dist - bestPair.dist) <= 2 && xGap < bestPair.xGap))) {
+            bestPair = { btn, dist, xGap };
+          }
+        }
+      }
+      if (bestPair) {
+        dropBtn = bestPair.btn;
+        tier = 2;
+      }
+    }
+  }
+
+  if (!dropBtn) {
+    const sortedDrops = sortTopLeft(drops);
+    if (typeof totalRows === 'number' && sortedDrops.length === totalRows && typeof rowIndex === 'number' && rowIndex >= 0 && rowIndex < sortedDrops.length) {
+      dropBtn = sortedDrops[rowIndex];
+      tier = 3;
+    }
+  }
+
+  if (!dropBtn) return { opt, drop: null };
+  const dr = dropBtn.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const dropInView = dr.top >= 0 && dr.bottom <= window.innerHeight && dr.left >= 0 && dr.right <= vw;
+  return {
+    opt,
+    drop: dropInView
+      ? { x: dr.left + dr.width / 2, y: dr.top + dr.height / 2, remainingDrops: drops.length, tier, inView: true }
+      : { remainingDrops: drops.length, tier, inView: false }
+  };
+}
+
+function countEmptyMatchDrops() {
+  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←]+$/g, '').trim();
+  const isDrop = (b) => /^(?:drop\s*here|અહીં\s*(?:મૂકો|ડ્રોપ\s*કરો)|यहा[ँं]\s*(?:छोड़ें|डालें|रखें))$/i.test(stripIcon(b.innerText));
+  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
+  if (!card) return -1;
+  return [...card.querySelectorAll('button')].filter((b) => b.offsetParent !== null && isDrop(b)).length;
+}
+
+function getNextOrAdvanceState(expectedQNum) {
+  const toAscii = (s) => String(s ?? '').replace(/[૦-૯०-९]/g, (ch) => {
+    const g = '૦૧૨૩૪૫૬૭૮૯'.indexOf(ch); if (g >= 0) return String(g);
+    const d = '०१२३४५६७८९'.indexOf(ch); return d >= 0 ? String(d) : ch;
+  });
+  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←]+$/g, '').trim();
+  const nextRe = /^(?:next\s*question|view\s*result|see\s*result|આગળ(?:નો\s*પ્રશ્ન)?|પરિણામ\s*જુઓ|પરિણામ|अगला\s*प्रश्न|परिणाम\s*देखें|अगला|परिणाम)$/i;
+  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
+  const btnScope = card || document;
+  let el = [...btnScope.querySelectorAll('button')].find(
+    (b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && nextRe.test(stripIcon(b.innerText))
+  );
+  if (!el && card) {
+    el = [...document.querySelectorAll('button')].find(
+      (b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && nextRe.test(stripIcon(b.innerText))
+    );
+  }
+  if (el) {
+    const r0 = el.getBoundingClientRect();
+    if (r0.top < 0 || r0.bottom > window.innerHeight) el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const r = el.getBoundingClientRect();
+    return { state: 'next', x: r.left + r.width / 2, y: r.top + r.height / 2, label: stripIcon(el.innerText) };
+  }
+  if (/\/results?(?:\/|$)/.test(location.pathname)) {
+    return { state: 'result' };
+  }
+  if (!card && /(?:Total\s*Time|Time\s*Taken|Quiz\s*Complete|કુલ\s*સમય|कुल\s*समय)/i.test(document.body?.innerText || '')) {
+    return { state: 'result' };
+  }
+  if (expectedQNum != null) {
+    const dedicated = [...document.querySelectorAll('[data-question-progress], [data-question-counter], [data-quiz-header]')].find((el) => el.offsetParent !== null);
+    const header = dedicated || [...document.querySelectorAll('header, [role="banner"]')].find((el) => el.offsetParent !== null);
+    if (header) {
+      const ascii = toAscii(header.innerText || '');
+      const m = ascii.match(/(?:Question|Q|પ્રશ્ન|प्रश्न)\s*[:.\-]?\s*(\d+)\s*(?:\/|of)\s*(\d+)/i)
+        || (dedicated ? ascii.replace(/\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/g, '').replace(/(?:score|pts?|points?|સ્કોર|अंक)\s*[:=-]?\s*\d+\s*\/\s*\d+/gi, '').match(/\b(\d+)\s*\/\s*(\d+)\b/) : null);
+      if (m) {
+        const cur = Number(m[1]), tot = Number(m[2]);
+        if (cur >= 1 && tot >= cur && tot <= 200 && cur > expectedQNum) return { state: 'advanced' };
+      }
+    }
+  }
+  return null;
+}
+
+function getReorderIds(withPositions = false) {
+  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
+  if (!card) return null;
+  const items = [...card.querySelectorAll('li[data-item-id]')];
+  const ids = items.map(li => li.dataset.itemId);
+  if (!withPositions) return ids;
+  const boxes = items.map(li => li.getBoundingClientRect());
+  const aligned = boxes.every((box, i) => {
+    if (!i) return true;
+    const prev = boxes[i - 1];
+    const sameCol = Math.abs(box.left - prev.left) < Math.max(box.width, prev.width) * 0.5;
+    return !sameCol || box.top >= prev.bottom - 1;
+  });
+  return { ids, aligned, positions: boxes.flatMap(box => [box.top, box.bottom]) };
+}
+
+function getReorderDragCoords(itemId, targetIndex, opts = false) {
+  // Support legacy boolean third arg (isAdjacent) or options object { mode: 'edge'|'overshoot'|'handle' }
+  const mode = typeof opts === 'object' && opts && opts.mode ? opts.mode : 'edge';
+  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
+  if (!card) return null;
+  const list = [...card.querySelectorAll('li[data-item-id]')];
+  const ids = list.map((li) => li.dataset.itemId);
+  const from = list.findIndex((li) => li.dataset.itemId === itemId);
+  if (from === targetIndex && from >= 0) return { ids, atTarget: true };
+  if (from < 0 || targetIndex < 0 || targetIndex >= list.length) return { ids, invalid: true };
+  const source = list[from];
+  const target = list[targetIndex];
+  const vh = window.innerHeight;
+  const pad = mode === 'overshoot' ? 28 : 16;
+
+  // Scroll inner overflow-y container first if list lives inside one
+  let scroller = source.parentElement;
+  while (scroller && scroller !== document.body && scroller !== document.documentElement) {
+    const ov = getComputedStyle(scroller).overflowY;
+    if ((ov === 'auto' || ov === 'scroll') && scroller.scrollHeight > scroller.clientHeight + 2) {
+      break;
+    }
+    scroller = scroller.parentElement;
+  }
+  if (scroller && scroller !== document.body && scroller !== document.documentElement && scroller.contains(target)) {
+    const cr = scroller.getBoundingClientRect();
+    const sRect = source.getBoundingClientRect();
+    const tRect = target.getBoundingClientRect();
+    const top = Math.min(sRect.top, tRect.top);
+    const bot = Math.max(sRect.bottom, tRect.bottom);
+    if (top < cr.top + 8) scroller.scrollTop += (top - (cr.top + 8));
+    else if (bot > cr.bottom - 8) scroller.scrollTop += (bot - (cr.bottom - 8));
+  }
+
+  const fits = (r) => r.top >= (mode === 'overshoot' ? 14 : 4) && r.bottom <= vh - (mode === 'overshoot' ? 14 : 4);
+  let sr0 = source.getBoundingClientRect();
+  let tr0 = target.getBoundingClientRect();
+
+  if (!fits(sr0) || !fits(tr0)) {
+    const top = Math.min(sr0.top, tr0.top);
+    const bot = Math.max(sr0.bottom, tr0.bottom);
+    if (bot - top > vh - pad * 2) {
+      return { ids, tooTall: true, from, targetIndex, listLength: list.length };
+    }
+    if (top < pad) window.scrollBy({ top: top - pad, behavior: 'instant' });
+    else if (bot > vh - pad) window.scrollBy({ top: bot - (vh - pad), behavior: 'instant' });
+    sr0 = source.getBoundingClientRect();
+    tr0 = target.getBoundingClientRect();
+    if (!fits(sr0) || !fits(tr0)) {
+      source.scrollIntoView({ block: 'center', behavior: 'instant' });
+      sr0 = source.getBoundingClientRect();
+      tr0 = target.getBoundingClientRect();
+      if (!fits(tr0)) {
+        return { ids, tooTall: true, from, targetIndex, listLength: list.length };
+      }
+    }
+  }
+
+  let x0 = sr0.left + sr0.width / 2;
+  let y0 = sr0.top + sr0.height / 2;
+  if (mode === 'handle') {
+    const isVisBox = (el) => {
+      const r = el.getBoundingClientRect();
+      return r.width >= 6 && r.height >= 6 && r.top >= 0 && r.bottom <= vh;
+    };
+    const explicit = [...source.querySelectorAll('[data-handle], [data-drag-handle], [aria-label*="drag" i], [aria-label*="reorder" i], [class*="grab" i], [class*="handle" i]')].filter(isVisBox);
+    let handle = explicit[0] || null;
+    if (!handle) {
+      const glyphEls = [...source.querySelectorAll('span, div, button, em, i')].filter((el) => /^[⋮⠿☰≡⇅↕]+$/.test(String(el.textContent || '').trim()) && isVisBox(el));
+      handle = glyphEls[0] || null;
+    }
+    if (!handle) {
+      const svgs = [...source.querySelectorAll('svg')].filter(isVisBox);
+      handle = svgs[0] || null;
+    }
+    if (handle) {
+      const hr = handle.getBoundingClientRect();
+      x0 = hr.left + hr.width / 2;
+      y0 = hr.top + hr.height / 2;
+    } else {
+      x0 = Math.max(sr0.left + 8, Math.min(sr0.right - 8, sr0.left + 20));
+    }
+  }
+
+  const movingUp = from > targetIndex;
+  const listEl = source.parentElement;
+  const listRect = listEl ? listEl.getBoundingClientRect() : null;
+  const minY = listRect ? Math.max(4, listRect.top - 10) : 4;
+  const maxY = listRect ? Math.min(vh - 4, listRect.bottom + 10) : vh - 4;
+  let y1;
+  if (mode === 'overshoot') {
+    // Drag cleanly past the target card's outer edge (clamped near list bounds)
+    y1 = movingUp ? Math.max(minY, tr0.top - 10) : Math.min(maxY, tr0.bottom + 10);
+  } else {
+    // Match proven g3q-v3.js edge targeting (~10px from target's leading edge, clamped for tiny items)
+    const offset = Math.min(10, Math.max(4, tr0.height * 0.2));
+    y1 = movingUp ? tr0.top + offset : tr0.bottom - offset;
+  }
+
+  if (document.elementFromPoint(x0, y0)?.closest('li[data-item-id]') !== source) {
+    return { ids, obstructed: true };
+  }
+  return {
+    ids,
+    tooTall: false,
+    x0,
+    y0,
+    x1: mode === 'handle' ? x0 : tr0.left + tr0.width / 2,
+    y1
+  };
+}
+
+async function waitForResult(fn, timeoutMs, pollMs = 40, abortFn = null) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (abortFn && abortFn()) return null;
+    try {
+      const val = await fn();
+      if (val) return val;
+    } catch (err) {
+      const m = String(err && err.message || err || '');
+      if (debuggerCanceled || /target closed|no tab with given id|frame was detached|another debugger|control bar was closed|debugger closed|context invalidated|cannot access/i.test(m)) {
+        throw err;
+      }
+    }
+    await sleep(Date.now() - started < 240 ? Math.min(15, pollMs) : pollMs);
+  }
+  return null;
+}
+
+async function waitReorderChange(tabId, prevIds, timeoutMs, shouldStop) {
+  // Animated lists can change DOM order while the cards are still crossing.
+  // Poll from the worker so a background quiz's throttled timers don't stall a drag.
+  const start = Date.now();
+  let anchor = null;
+  let stableSince = start;
+  while (!shouldStop()) {
+    const next = await execInTab(tabId, getReorderIds, [true]);
+    if (!next || !next.ids.length) throw new Error('Question card disappeared during reorder.');
+    const now = Date.now();
+    if (!next.aligned || !anchor || !sameOrder(next.ids, anchor.ids) ||
+        next.positions.some((value, i) => Math.abs(value - anchor.positions[i]) > 1)) {
+      stableSince = now;
+      anchor = next.aligned ? next : null;
+    } else if (now - stableSince >= 55) {
+      if (!sameOrder(next.ids, prevIds)) return next.ids;
+      if (now - start >= timeoutMs) return null;
+    }
+    if (now - start > 1200) throw new Error('Cards are still moving. Wait for them to settle and retry.');
+    await sleep(28);
+  }
+  return null;
+}
+
+async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isAuto = true, runId = autoRunId) {
+  const shouldStop = () => debuggerCanceled || runId !== autoRunId || (isAuto && (!settings.enabled || !isAutoMode()));
+
+  if (parsed.type === 'pick') {
+    const pos = await execInTab(tabId, getOptionCoords, [parsed.optionText, false]);
+    if (!pos) throw new Error(`Option button not found: "${parsed.optionText}"`);
+    await cdpClick(tabId, pos.x, pos.y);
+  } else if (parsed.type === 'fill') {
+    for (const p of parsed.picks) {
+      if (shouldStop()) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+      let filled = false;
+      for (let attempt = 0; attempt < 2 && !filled; attempt++) {
+        if (attempt === 0) {
+          const step = await execInTab(tabId, getFillStepState, [p.optionText, p.blankNumber]);
+          if (!step || step.blankState === 'missing') {
+            throw new Error(`Blank slot "___ ${p.blankNumber}" not found`);
+          }
+          if (step.blankState === 'disabled') {
+            await sleep(60);
+            continue;
+          }
+          if (step.opt && step.opt.alreadyPlacedOnly) {
+            throw new Error(`Option "${p.optionText}" is already placed (refusing to yank).`);
+          }
+          if (!step.opt) throw new Error(`Word button not found: "${p.optionText}"`);
+          if (!step.opt.isSelected) {
+            await cdpClick(tabId, step.opt.x, step.opt.y);
+            await sleep(6);
+          }
+          let blankTarget = (step.opt.isSelected || !step.opt.didScroll) ? step.blankPos : null;
+          if (!blankTarget) {
+            const br = await execInTab(tabId, getExactButtonState, [`___ ${p.blankNumber}`, true]);
+            if (br && br.state === 'card-missing') throw new Error('Question card disappeared during fill.');
+            if (br && br.state === 'missing') {
+              filled = true;
+              break;
+            }
+            if (!br || br.state !== 'ready') {
+              await sleep(60);
+              continue;
+            }
+            blankTarget = br;
+          }
+          await cdpClick(tabId, blankTarget.x, blankTarget.y);
+        } else {
+          // Verify late render didn't already fill the blank before touching any chip
+          const preBlank = await execInTab(tabId, getExactButtonState, [`___ ${p.blankNumber}`, true]);
+          if (preBlank && preBlank.state === 'card-missing') throw new Error('Question card disappeared during fill.');
+          if (preBlank && preBlank.state === 'missing') {
+            filled = true;
+            break;
+          }
+          const optPos = await execInTab(tabId, getOptionCoords, [p.optionText, true]);
+          if (optPos && optPos.alreadyPlacedOnly) {
+            throw new Error(`Option "${p.optionText}" is already placed (refusing to yank).`);
+          }
+          if (!optPos) throw new Error(`Word button not found: "${p.optionText}"`);
+          if (!optPos.isSelected) {
+            await cdpClick(tabId, optPos.x, optPos.y);
+            await sleep(35);
+          }
+          const blankRes = await execInTab(tabId, getExactButtonState, [`___ ${p.blankNumber}`, true]);
+          if (blankRes && blankRes.state === 'card-missing') throw new Error('Question card disappeared during fill.');
+          if (blankRes && blankRes.state === 'missing') {
+            filled = true;
+            break;
+          }
+          if (!blankRes || blankRes.state !== 'ready') {
+            throw new Error(`Blank slot "___ ${p.blankNumber}" not ready`);
+          }
+          await cdpClick(tabId, blankRes.x, blankRes.y);
+        }
+
+        const verified = await waitForResult(async () => {
+          const afterState = await execInTab(tabId, getExactButtonState, [`___ ${p.blankNumber}`, true]);
+          if (!afterState) return null;
+          if (afterState.state === 'card-missing') return 'card-missing';
+          return afterState.state === 'missing' ? 'filled' : null;
+        }, attempt === 0 ? 420 : 500, 30, shouldStop);
+        if (verified === 'card-missing') throw new Error('Question card disappeared during fill.');
+        filled = verified === 'filled';
+      }
+      if (shouldStop()) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+      if (!filled) throw new Error(`Blank slot "___ ${p.blankNumber}" stayed empty after clicking "${p.optionText}".`);
+    }
+  } else if (parsed.type === 'match') {
+    const totalRows = Array.isArray(question?.rows) ? question.rows.length : null;
+    for (const pair of parsed.pairs) {
+      if (shouldStop()) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+      let placed = false;
+      let beforeDrops = -1;
+      for (let attempt = 0; attempt < 2 && !placed; attempt++) {
+        if (attempt === 0) {
+          const step = await execInTab(tabId, getMatchStepState, [pair.optionText, pair.rowText, pair.rowIndex, totalRows]);
+          if (step && step.opt && step.opt.alreadyPlacedOnly) {
+            throw new Error(`Match option "${pair.optionText}" is already placed (refusing to yank).`);
+          }
+          if (!step || !step.opt) throw new Error(`Match option not found: "${pair.optionText}"`);
+          if (!step.drop) throw new Error(`Drop slot not found for row "${pair.rowText}"`);
+          beforeDrops = step.drop.remainingDrops;
+          if (!step.opt.isSelected) {
+            await cdpClick(tabId, step.opt.x, step.opt.y);
+            await sleep(6);
+          }
+          let dropTarget = ((step.opt.isSelected || !step.opt.didScroll) && step.drop.inView) ? step.drop : null;
+          if (!dropTarget) {
+            const freshDrop = await execInTab(tabId, getMatchDropCoords, [pair.rowText, pair.rowIndex, totalRows]);
+            if (!freshDrop) {
+              const afterNow = await execInTab(tabId, countEmptyMatchDrops);
+              if (beforeDrops >= 0 && afterNow >= 0 && afterNow < beforeDrops) {
+                placed = true;
+                break;
+              }
+              throw new Error(`Drop slot not found for row "${pair.rowText}"`);
+            }
+            dropTarget = freshDrop;
+          }
+          await cdpClick(tabId, dropTarget.x, dropTarget.y);
+        } else {
+          // Verify late render didn't already decrement empty drops before touching any chip
+          const currentDrops = await execInTab(tabId, countEmptyMatchDrops);
+          if (beforeDrops >= 0 && currentDrops >= 0 && currentDrops < beforeDrops) {
+            placed = true;
+            break;
+          }
+          const optPos = await execInTab(tabId, getOptionCoords, [pair.optionText, true]);
+          if (optPos && optPos.alreadyPlacedOnly) {
+            throw new Error(`Match option "${pair.optionText}" is already placed (refusing to yank).`);
+          }
+          if (!optPos) throw new Error(`Match option not found: "${pair.optionText}"`);
+          if (!optPos.isSelected) {
+            await cdpClick(tabId, optPos.x, optPos.y);
+            await sleep(35);
+          }
+          const dropPos = await execInTab(tabId, getMatchDropCoords, [pair.rowText, pair.rowIndex, totalRows]);
+          if (!dropPos) {
+            const afterNow = await execInTab(tabId, countEmptyMatchDrops);
+            if (beforeDrops >= 0 && afterNow >= 0 && afterNow < beforeDrops) {
+              placed = true;
+              break;
+            }
+            throw new Error(`Drop slot not found for row "${pair.rowText}"`);
+          }
+          if (beforeDrops < 0) beforeDrops = dropPos.remainingDrops;
+          await cdpClick(tabId, dropPos.x, dropPos.y);
+        }
+
+        const verified = await waitForResult(async () => {
+          const afterDrops = await execInTab(tabId, countEmptyMatchDrops);
+          return (beforeDrops >= 0 && afterDrops >= 0 && afterDrops < beforeDrops) ? true : null;
+        }, attempt === 0 ? 420 : 500, 30, shouldStop);
+        placed = !!verified;
+      }
+      if (shouldStop()) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+      if (!placed) throw new Error(`Match row "${pair.rowText}" did not accept "${pair.optionText}".`);
+    }
+  } else if (parsed.type === 'order') {
+    const want = parsed.orderedIds;
+    let cur = await execInTab(tabId, getReorderIds);
+    if (!cur) throw new Error('Question card disappeared during reorder.');
+    if (cur.length !== want.length || want.some((id) => !cur.includes(id))) {
+      throw new Error(`Reorder items mismatch (expected ${want.length}, found ${cur.length}).`);
+    }
+
+    const idToNum = new Map(want.map((id, idx) => [id, parsed.orderNumbers[idx]]));
+    const tryDragStrategies = async (itemId, targetIdx, strategies) => {
+      let lastPrevOrder = null;
+      for (let si = 0; si < strategies.length; si++) {
+        const st = strategies[si];
+        if (shouldStop()) return { stopped: true };
+        const drag = await execInTab(tabId, getReorderDragCoords, [itemId, targetIdx, { mode: st.mode }]);
+        if (!drag) throw new Error('Question card disappeared during reorder.');
+        cur = drag.ids;
+        if (lastPrevOrder && !sameOrder(cur, lastPrevOrder)) {
+          return { moved: true, ids: cur };
+        }
+        if (sameOrder(cur, want) || drag.atTarget) {
+          return { moved: true, ids: cur };
+        }
+        if (drag.invalid) return { moved: false, tooTall: false };
+        if (drag.obstructed) continue;
+        if (drag.tooTall) {
+          if (st.mode === 'overshoot') continue;
+          return { moved: false, tooTall: true };
+        }
+        const prevOrder = cur;
+        lastPrevOrder = prevOrder;
+        await cdpDrag(tabId, drag.x0, drag.y0, drag.x1, drag.y1, st.steps, st.holdMs, st.stepMs, st.holdEndMs);
+        const nextOrder = await waitReorderChange(tabId, prevOrder, st.waitMs, shouldStop);
+        if (shouldStop()) return { stopped: true };
+        if (nextOrder) {
+          cur = nextOrder;
+          return { moved: true, ids: nextOrder };
+        }
+        if (si === strategies.length - 1) {
+          const after = await execInTab(tabId, getReorderIds);
+          if (!after) throw new Error('Question card disappeared during reorder.');
+          cur = after;
+          if (!sameOrder(cur, prevOrder)) {
+            return { moved: true, ids: cur };
+          }
+        }
+      }
+      return { moved: false, tooTall: false };
+    };
+
+    const directStrategies = [
+      // Strategy 1: fast crisp edge drag (fewer steps jump cleanly past tall/short overlap band without ping-ponging!)
+      { mode: 'edge', steps: 3, holdMs: 24, stepMs: 8, holdEndMs: 18, waitMs: 150 },
+      // Strategy 2: overshoot past outer edge (for picky sites requiring pointer past edge)
+      { mode: 'overshoot', steps: 6, holdMs: 50, stepMs: 12, holdEndMs: 36, waitMs: 220 },
+      // Strategy 3: grip handle drag (if handle/grab icon owns pointer drag)
+      { mode: 'handle', steps: 5, holdMs: 50, stepMs: 12, holdEndMs: 36, waitMs: 220 }
+    ];
+    const adjStrategies = [
+      { mode: 'edge', steps: 3, holdMs: 40, stepMs: 10, holdEndMs: 30, waitMs: 180 },
+      { mode: 'overshoot', steps: 4, holdMs: 50, stepMs: 12, holdEndMs: 36, waitMs: 220 },
+      { mode: 'handle', steps: 4, holdMs: 50, stepMs: 12, holdEndMs: 36, waitMs: 220 }
+    ];
+
+    let isOrdered = sameOrder(cur, want);
+    for (let pass = 0; pass < 4 && !isOrdered; pass++) {
+      let passMoved = false;
+      for (let i = 0; i < want.length; i++) {
+        if (shouldStop()) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+        const from = cur.indexOf(want[i]);
+        if (from < 0) throw new Error('Question card disappeared during reorder.');
+        if (from === i) continue;
+
+        const direct = await tryDragStrategies(want[i], i, pass === 0 ? directStrategies.slice(0, 1) : directStrategies);
+        if (direct.stopped) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+        let movedThisItem = false;
+        if (direct.moved) {
+          movedThisItem = true;
+          passMoved = true;
+        } else if (!direct.tooTall && pass === 0) {
+          const retryDirect = await tryDragStrategies(want[i], i, directStrategies.slice(1));
+          if (retryDirect.stopped) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+          if (retryDirect.moved) {
+            movedThisItem = true;
+            passMoved = true;
+          }
+        }
+
+        // If item moved partway (e.g. overshoot jumped 1 slot), immediately finish to target index i
+        if (movedThisItem && cur.indexOf(want[i]) !== i) {
+          const finishDirect = await tryDragStrategies(want[i], i, directStrategies.slice(1));
+          if (finishDirect.stopped) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+        }
+
+        // Fallback: adjacent-swap step-by-step with edge -> overshoot -> handle escalation
+        if (!movedThisItem) {
+          let guard = 0;
+          while (guard++ < want.length + 2) {
+            if (shouldStop()) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+            const curIdx = cur.indexOf(want[i]);
+            if (curIdx < 0) throw new Error('Question card disappeared during reorder.');
+            if (curIdx === i) break;
+            const stepIdx = curIdx > i ? curIdx - 1 : curIdx + 1;
+            const adj = await tryDragStrategies(want[i], stepIdx, adjStrategies);
+            if (adj.stopped) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+            if (!adj.moved) break;
+            passMoved = true;
+            if (sameOrder(cur, want)) break;
+          }
+        }
+
+        if (sameOrder(cur, want)) {
+          isOrdered = true;
+          break;
+        }
+      }
+      if (!isOrdered && !passMoved) break;
+    }
+
+    if (shouldStop()) return;
+    cur = await execInTab(tabId, getReorderIds);
+    if (!cur) throw new Error('Question card disappeared during reorder.');
+    if (!sameOrder(cur, want)) {
+      const gotNums = cur.map((id) => (idToNum.has(id) ? idToNum.get(id) : '?')).join(' -> ');
+      throw new Error(`Reorder did not match expected order: ${parsed.orderNumbers.join(' -> ')} (got: ${gotNums})`);
+    }
+  }
+
+  if (shouldStop()) {
+    await emitStatus({ step: 'idle', text: 'Paused before Submit', startedAt: null, frozenMs: null }, tabId);
+    return;
+  }
+
+  if (!settings.autoSubmit) {
+    await emitStatus({ step: 'done', text: 'Filled! Review & click Submit.', error: '', startedAt: null, frozenMs: Date.now() - questionStartedAt }, tabId);
+    return;
+  }
+
+  const minDelayMs = Math.max(0, Number(settings.delaySec || 0) * 1000);
+  if (minDelayMs > 0) {
+    const elapsed = Date.now() - questionStartedAt;
+    if (elapsed < minDelayMs) await sleep(minDelayMs - elapsed);
+  }
+  if (shouldStop()) {
+    await emitStatus({ step: 'idle', text: 'Paused before Submit', startedAt: null, frozenMs: null }, tabId);
+    return;
+  }
+
+  let lastSubState = 'missing';
+  const submitPos = await waitForResult(async () => {
+    const res = await execInTab(tabId, getExactButtonState, ['Submit', true]);
+    if (res && res.state === 'ready') return res;
+    lastSubState = res ? res.state : 'missing';
+    return null;
+  }, 8000, 35, shouldStop);
+
+  if (shouldStop()) {
+    await emitStatus({ step: 'idle', text: 'Paused before Submit', startedAt: null, frozenMs: null }, tabId);
+    return;
+  }
+  if (!submitPos) {
+    throw new Error(
+      lastSubState === 'disabled'
+        ? 'Submit button stayed disabled after filling answer.'
+        : 'Submit button not found.'
+    );
+  }
+  await cdpClick(tabId, submitPos.x, submitPos.y);
+  await emitStatus({ step: 'checking', text: 'Checking answer…', error: '' }, tabId);
+
+  if (!settings.autoNext) {
+    await emitStatus({ step: 'done', text: 'Submitted!', error: '', startedAt: null, frozenMs: Date.now() - questionStartedAt }, tabId);
+    return;
+  }
+  const currentQNum = question?.questionNumber?.current ?? null;
+  let submitRetried = false;
+  const submitSentAt = Date.now();
+  const nextRes = await waitForResult(async () => {
+    const nxt = await execInTab(tabId, getNextOrAdvanceState, [currentQNum]);
+    if (nxt) return nxt;
+    // Only retry Submit when we have a confirmed question number & still not advanced after 5.0s (prevents slow-server double-submit!)
+    if (!submitRetried && currentQNum != null && Date.now() - submitSentAt >= 5000) {
+      if (shouldStop()) return null;
+      const recheck = await execInTab(tabId, getNextOrAdvanceState, [currentQNum]);
+      if (recheck) return recheck;
+      const subAgain = await execInTab(tabId, getExactButtonState, ['Submit', true]);
+      if (subAgain && subAgain.state === 'ready' && !shouldStop()) {
+        submitRetried = true;
+        await cdpClick(tabId, subAgain.x, subAgain.y);
+      }
+    }
+    return null;
+  }, 20000, 40, shouldStop);
+  if (shouldStop()) {
+    await emitStatus({ step: 'idle', text: 'Paused before Next', startedAt: null, frozenMs: null }, tabId);
+    return;
+  }
+  if (!nextRes) throw new Error('Timed out waiting for Next question / View Result button.');
+  if (nextRes.state === 'result') {
+    await emitStatus({ step: 'done', text: 'Quiz complete!', error: '', startedAt: null, frozenMs: Date.now() - questionStartedAt }, tabId);
+    return;
+  }
+  if (nextRes.state === 'advanced') {
+    await emitStatus({ step: 'idle', text: 'Loading next…', error: '', startedAt: null, frozenMs: null }, tabId);
+    return;
+  }
+  await cdpClick(tabId, nextRes.x, nextRes.y);
+  await emitStatus({ step: 'checking', text: 'Loading next…', error: '' }, tabId);
+  // Confirm Next click actually took effect (retry once after 1.5s if Next button is still ready on screen)
+  const stillThere = await waitForResult(async () => {
+    const check = await execInTab(tabId, getNextOrAdvanceState, [currentQNum]);
+    return (!check || check.state !== 'next') ? true : null;
+  }, 1500, 60, shouldStop);
+  if (!stillThere && !shouldStop()) {
+    const retryNext = await execInTab(tabId, getNextOrAdvanceState, [currentQNum]);
+    if (retryNext && retryNext.state === 'next' && !shouldStop()) {
+      await cdpClick(tabId, retryNext.x, retryNext.y);
+    }
+  }
+}
+
+const hostPermCache = new Map();
+if (chrome.permissions && chrome.permissions.onAdded) {
+  chrome.permissions.onAdded.addListener(() => hostPermCache.clear());
+}
+if (chrome.permissions && chrome.permissions.onRemoved) {
+  chrome.permissions.onRemoved.addListener(() => hostPermCache.clear());
+}
+
+async function hasHostPermissionForProvider(providerId, customAiUrl) {
+  const info = getProviderInfo(providerId);
+  if (!info || info.isClipboard || info.builtIn) return true;
+  if (!chrome.permissions || typeof chrome.permissions.contains !== 'function') return true;
+  const cacheKey = `${info.id}|${info.isCustom ? (customAiUrl || '') : ''}`;
+  if (hostPermCache.has(cacheKey)) return hostPermCache.get(cacheKey);
+  const patterns = P && typeof P.getProviderMatchPatterns === 'function'
+    ? P.getProviderMatchPatterns(providerId, customAiUrl)
+    : [];
+  if (!patterns.length) return false;
+  try {
+    return await new Promise((resolve) => {
+      chrome.permissions.contains({ origins: patterns }, (granted) => {
+        const ok = !chrome.runtime.lastError && !!granted;
+        if (!chrome.runtime.lastError) hostPermCache.set(cacheKey, ok);
+        resolve(ok);
+      });
+    });
+  } catch {
+    return false;
+  }
+}
+
+async function findAiTab(providerId = getActiveProviderId(), customAiUrl = settings.customAiUrl, choices = null) {
+  const info = getProviderInfo(providerId);
+  if (!info || info.isClipboard) return null;
+
+  const matchesProvider = (url) => {
+    if (!url) return false;
+    if (P && typeof P.urlMatchesProvider === 'function') {
+      return P.urlMatchesProvider(url, info.id, customAiUrl);
+    }
+    return info.id === 'chatgpt' && isChatGptUrl(url);
+  };
+
+  const scoreTab = (tab) => {
+    let base = 0;
+    if (P && typeof P.scoreTabForProvider === 'function') {
+      base = Number(P.scoreTabForProvider(tab.url, info.id, customAiUrl)) || 0;
+    } else if (matchesProvider(tab.url)) {
+      base = 1;
+    }
+    if (base <= 0) return 0;
+    return (base * 1000) + (tab.discarded ? 0 : 100) + (tab.active ? 10 : 0);
+  };
+
+  // Fast path: check remembered/selected tab directly before full tabs.query sweep!
+  if (!choices) {
+    const sel = selectedTabs.get(info.id);
+    if (sel === MISSING_TAB) return null;
+    const fastId = sel ?? getLastAiTabId(info.id);
+    if (fastId != null && fastId >= 0) {
+      try {
+        const t = await chrome.tabs.get(fastId);
+        const u = t && (t.url || t.pendingUrl || '');
+        if (t && !t.discarded && matchesProvider(u) && scoreTab({ ...t, url: u }) > 0) {
+          setLastAiTabId(info.id, t.id);
+          return t;
+        }
+      } catch {}
+    }
+  }
+
+  const patterns = P && typeof P.getProviderMatchPatterns === 'function'
+    ? P.getProviderMatchPatterns(info.id, customAiUrl)
+    : info.matchPatterns || [];
+  let tabs = [];
+  if (patterns.length) {
+    try {
+      tabs = await chrome.tabs.query({ url: patterns });
+    } catch {
+      tabs = [];
+    }
+  }
+  if (!tabs.length) {
+    const rememberedId = getLastAiTabId(info.id);
+    if (rememberedId != null) {
+      try {
+        const t = await chrome.tabs.get(rememberedId);
+        const u = t && (t.url || t.pendingUrl || '');
+        if (t && matchesProvider(u)) tabs = [t];
+      } catch {}
+    }
+  }
+  const scored = tabs
+    .filter((t) => matchesProvider(t.url || t.pendingUrl || ''))
+    .map((t) => ({ tab: t, score: scoreTab({ ...t, url: t.url || t.pendingUrl || '' }) }))
+    .filter((entry) => entry.score > 0);
+  if (!scored.length) {
+    return null;
+  }
+  scored.sort((a, b) => Number(!!a.tab.discarded) - Number(!!b.tab.discarded) ||
+    (b.score - a.score) || ((b.tab.lastAccessed || 0) - (a.tab.lastAccessed || 0)));
+  if (choices) {
+    for (const { tab } of scored) {
+      choices.push({ id: tab.id, title: tab.title || info.short, discarded: !!tab.discarded });
+    }
+  }
+  // A closed selection must never silently redirect prompts into a different conversation.
+  const selected = selectedTabs.get(info.id);
+  const best = selected == null ? scored[0].tab : scored.find(({ tab }) => tab.id === selected)?.tab;
+  if (!best) return null;
+  if (best && !best.discarded) setLastAiTabId(info.id, best.id);
+  else setLastAiTabId(info.id, null);
+  return best;
+}
+
+async function waitForTabComplete(tabId, timeoutMs = 10000, isCancelled = null) {
+  if (isCancelled && isCancelled()) return false;
+  try {
+    const initial = await chrome.tabs.get(tabId);
+    if (!initial) return false;
+    if (initial.status === 'complete' && !initial.discarded) return true;
+  } catch {
+    return false;
+  }
+  return await new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearInterval(cancelTick);
+      chrome.tabs.onUpdated.removeListener(onUpd);
+      chrome.tabs.onRemoved.removeListener(onRem);
+      resolve(val);
+    };
+    const onUpd = (id, info, tab) => {
+      if (id !== tabId) return;
+      if (info.status === 'complete' && (!tab || !tab.discarded)) finish(true);
+    };
+    const onRem = (id) => { if (id === tabId) finish(false); };
+    const cancelTick = setInterval(() => {
+      if (isCancelled && isCancelled()) finish(false);
+    }, 100);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    chrome.tabs.onUpdated.addListener(onUpd);
+    chrome.tabs.onRemoved.addListener(onRem);
+  });
+}
+
+async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, providerId) {
+  const throwIfCancelled = () => {
+    if (isCancelled && isCancelled()) {
+      const e = new Error('Cancelled');
+      e.cancelled = true;
+      throw e;
+    }
+  };
+  const info = getProviderInfo(providerId);
+  const useLegacy = !!info.useLegacyChatGptScript;
+  const injectFiles = useLegacy ? ['chatgpt-content.js'] : ['shared/providers.js', 'ai-content.js'];
+  const askType = useLegacy ? 'ASK_CHATGPT' : 'ASK_AI';
+  const waitType = useLegacy ? 'WAIT_CHATGPT_ANSWER' : 'WAIT_AI_ANSWER';
+  const isTransientSendErr = (msg) => /receiving end does not exist|message port closed|could not establish connection|frame was removed/i.test(msg);
+
+  const sendWithInject = async (payload) => {
+    let lastErr = null;
+    for (let tryIdx = 0; tryIdx < 3; tryIdx++) {
+      throwIfCancelled();
+      try {
+        return await chrome.tabs.sendMessage(aiTabId, payload);
+      } catch (err) {
+        lastErr = err;
+        const msg = String(err && err.message || err);
+        if (!isTransientSendErr(msg) || tryIdx >= 2) throw err;
+        await waitForTabComplete(aiTabId, 6000, isCancelled);
+        throwIfCancelled();
+        const target = await chrome.tabs.get(aiTabId);
+        if (!P.urlMatchesProvider(target.url || target.pendingUrl || '', providerId, settings.customAiUrl)) {
+          throw new Error('AI tab changed. Select the tab again.');
+        }
+        await chrome.scripting.executeScript({ target: { tabId: aiTabId }, files: injectFiles }).catch(() => {});
+        if (tryIdx > 0) await sleep(tryIdx * 80);
+      }
+    }
+    throw lastErr;
+  };
+
+  throwIfCancelled();
+  let res = await sendWithInject({ type: askType, prompt, stopFirst, timeoutMs: 45000 });
+
+  if (res && !res.ok && res.needRealEnter) {
+    throwIfCancelled();
+    try {
+      await ensureDebugger(aiTabId, info.short || 'AI');
+      throwIfCancelled();
+      // Refocus composer before pressing real Enter so Enter never hits document.body
+      await chrome.tabs.sendMessage(aiTabId, { type: 'GET_ENTER_TARGET' }).catch(() => {});
+      await sleep(4);
+      await cdpEnter(aiTabId);
+    } finally {
+      await detachTab(aiTabId);
+    }
+    throwIfCancelled();
+    res = await sendWithInject({
+      type: waitType,
+      requestId: res.requestId,
+      beforeCount: res.beforeCount,
+      beforeUserCount: res.beforeUserCount,
+      timeoutMs: 45000
+    });
+  }
+  return res;
+}
+
+async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerId = getActiveProviderId(), customAiUrl = settings.customAiUrl) {
+  const info = getProviderInfo(providerId);
+  const permOk = await hasHostPermissionForProvider(info.id, customAiUrl);
+  if (!permOk) {
+    const e = new Error(`Open the popup and grant access for ${info.short || info.label} first.`);
+    e.fatal = true;
+    throw e;
+  }
+  const aiTab = await findAiTab(info.id, customAiUrl);
+  if (isCancelled && isCancelled()) {
+    const e = new Error('Cancelled');
+    e.cancelled = true;
+    throw e;
+  }
+  if (!aiTab) {
+    if (selectedTabs.has(info.id)) {
+      throw Object.assign(new Error('Selected AI tab is unavailable. Choose another tab in the popup.'), { fatal: true });
+    }
+    const hint = info.isCustom
+      ? (customAiUrl || 'your Custom AI URL')
+      : (info.launchUrl || info.label);
+    const e = new Error(`Open ${hint} in a tab (or click Open in the popup) for Full Auto mode.`);
+    e.fatal = true;
+    throw e;
+  }
+  if (aiTab.discarded) {
+    await chrome.tabs.reload(aiTab.id).catch(() => {});
+    const woke = await waitForTabComplete(aiTab.id, 10000, isCancelled);
+    if (!woke) {
+      const e = new Error(`Focus or reload your ${info.short || info.label} tab (tab was asleep).`);
+      e.fatal = true;
+      throw e;
+    }
+  } else if (aiTab.status === 'loading') {
+    await waitForTabComplete(aiTab.id, 10000, isCancelled);
+  }
+  activeAiTabId = aiTab.id;
+  try {
+    const res = await sendToAiTabWithFallback(aiTab.id, prompt, stopFirst, isCancelled, info.id);
+    if (!res || !res.ok) {
+      const errMsg = res?.error || `${info.short || info.label} returned no answer.`;
+      const e = new Error(errMsg);
+      const hardStopRe = /conversation changed|too many requests|quota exceeded|(?:usage|rate|daily|plan|free|plus|pro)\s+limit|reached your .* limit|hit .* limit/i;
+      e.retryable = (res?.retryable !== false) && !hardStopRe.test(errMsg);
+      e.cancelled = !!res?.cancelled;
+      throw e;
+    }
+    return res.answer;
+  } finally {
+    if (activeAiTabId === aiTab.id) activeAiTabId = null;
+  }
+}
+
+async function rememberTabChoice(provider, tabId) {
+  await chrome.storage.local.set({ [PIN_PREFIX + provider]: tabId != null });
+  if (tabId == null) selectedTabs.delete(provider);
+  else selectedTabs.set(provider, tabId);
+  persistSessionTabs();
+}
+
+async function selectAiTab(provider, tabId, opening = false) {
+  await stateReady;
+  if (provider !== getActiveProviderId() || provider === 'clipboard') throw new Error('Choose the AI provider again.');
+  if (tabId != null) {
+    const choices = [];
+    await findAiTab(provider, settings.customAiUrl, choices);
+    if (!choices.some(tab => tab.id === tabId)) throw new Error('That AI tab is unavailable.');
+  }
+  if (provider !== getActiveProviderId()) throw new Error('AI provider changed.');
+  if (settings.enabled) {
+    autoRunId++;
+    pendingQuestion = null;
+    stopActiveAiIfOpen();
+    await saveSettings({ enabled: false });
+    await emitStatus({ step: 'idle', text: 'Paused — check the AI tab, then start again.', error: '', startedAt: null, frozenMs: null });
+  }
+  if (opening) return;
+  await rememberTabChoice(provider, tabId);
+  return { ok: true };
+}
+
+async function openOrFocusAiTab(providerId, customAiUrlOverride, fresh = false) {
+  await stateReady;
+  const provId = providerId && P && P.getProvider(providerId) ? providerId : getActiveProviderId();
+  const info = getProviderInfo(provId);
+  if (!info || info.isClipboard) {
+    return { ok: true, isClipboard: true };
+  }
+  let targetUrl = info.launchUrl || '';
+  if (info.isCustom) {
+    const raw = (typeof customAiUrlOverride === 'string' && customAiUrlOverride.trim())
+      ? customAiUrlOverride
+      : (typeof customAiUrlOverride === 'string' ? '' : settings.customAiUrl);
+    if (!raw || !raw.trim()) {
+      return { ok: false, error: 'Enter your Custom AI URL (e.g. https://chat.deepseek.com or http://localhost:3000) first.' };
+    }
+    if (!P || typeof P.normalizeCustomUrl !== 'function') {
+      return { ok: false, error: 'Provider helper unavailable — reload the extension.' };
+    }
+    const norm = P.normalizeCustomUrl(raw);
+    if (!norm || !norm.ok) return { ok: false, error: norm?.error || 'Invalid Custom AI URL.' };
+    targetUrl = norm.url;
+  }
+
+  const permOk = await hasHostPermissionForProvider(provId, targetUrl);
+  if (!permOk) {
+    const matchPatterns = info.isCustom && P
+      ? (P.normalizeCustomUrl(targetUrl).matchPattern ? [P.normalizeCustomUrl(targetUrl).matchPattern] : [])
+      : (info.matchPatterns ? [...info.matchPatterns] : []);
+    return {
+      ok: false,
+      needPermission: true,
+      matchPattern: matchPatterns[0] || '',
+      matchPatterns,
+      provider: provId,
+      error: `Grant access to ${info.short} in the popup.`
+    };
+  }
+
+  if (fresh) await selectAiTab(provId, null, true);
+  const existing = fresh ? null : await findAiTab(provId, targetUrl);
+  if (existing) {
+    try {
+      await chrome.tabs.update(existing.id, { active: true });
+      if (existing.windowId != null && chrome.windows && typeof chrome.windows.update === 'function') {
+        await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+      }
+      if (existing.discarded) {
+        await chrome.tabs.reload(existing.id).catch(() => {});
+      }
+      return { ok: true, tabId: existing.id, reused: true };
+    } catch {}
+  }
+
+  if (!fresh && selectedTabs.has(provId)) await selectAiTab(provId, null, true);
+  const created = await chrome.tabs.create({ url: targetUrl, active: true });
+  if (created?.id != null && (fresh || selectedTabs.has(provId))) {
+    await rememberTabChoice(provId, created.id);
+  }
+  if (created && created.id != null) setLastAiTabId(provId, created.id);
+  return { ok: true, tabId: created?.id ?? null, reused: false };
+}
+
+function drainPendingQuestion(failedSig = '', failedTabId = null) {
+  if (!pendingQuestion) return;
+  const next = pendingQuestion;
+  pendingQuestion = null;
+  if (!settings.enabled || !isAutoMode() || debuggerCanceled) return;
+  if ((next.tabId !== failedTabId || next.question.signature !== failedSig) &&
+      lastHandledByTab.get(next.tabId) !== next.question.signature) {
+    handleAutoQuestion(next.tabId, next.question);
+  }
+}
+
+async function handleAutoQuestion(tabId, question) {
+  await stateReady;
+  if (tabId == null || !question) return;
+  if (!settings.enabled || !isAutoMode() || debuggerCanceled) return;
+  if (lastHandledByTab.get(tabId) === question.signature) return;
+  if (busy) {
+    pendingQuestion = { tabId, question };
+    return;
+  }
+  busy = true;
+  activeRunTabId = tabId;
+  const myRunId = ++autoRunId;
+  activeInputRun = myRunId;
+  const provId = getActiveProviderId();
+  const provInfo = getProviderInfo(provId);
+  const provShort = provInfo.short || provInfo.label || 'AI';
+  const runCustomUrl = settings.customAiUrl;
+  const isCancelled = () => !settings.enabled || !isAutoMode() || myRunId !== autoRunId || debuggerCanceled;
+  lastHandledByTab.set(tabId, question.signature);
+  const startedAt = Date.now();
+  const progress = questionProgress(question);
+  const qType = question.type;
+  let failedSig = '';
+
+  try {
+    let promptToSend = question.prompt;
+    let stopFirst = false;
+    let askRetriesLeft = 2;
+    let parseRetriesLeft = 1;
+
+    while (true) {
+      if (isCancelled()) return;
+      const isRetry = askRetriesLeft < 2 || parseRetriesLeft < 1;
+      await emitStatus({
+        step: isRetry ? 'retrying' : 'asking',
+        text: isRetry ? `Retrying ${provShort}…` : `Waiting for ${provShort}…`,
+        error: '',
+        progress,
+        qType,
+        startedAt,
+        frozenMs: null
+      }, tabId);
+
+      let rawAnswer;
+      try {
+        rawAnswer = await askAiTab(promptToSend, stopFirst, isCancelled, provId, runCustomUrl);
+      } catch (askErr) {
+        if (isCancelled()) return;
+        if (askErr.cancelled) {
+          if (askRetriesLeft <= 0) throw askErr;
+          askRetriesLeft--;
+          stopFirst = false;
+          continue;
+        }
+        if (askErr.fatal || askRetriesLeft <= 0 || !askErr.retryable) throw askErr;
+        askRetriesLeft--;
+        const errText = String(askErr.message || '');
+        // Only send buildRetryPrompt when the AI actually started answering; keep original prompt for mount/transport errors!
+        const transportErr = /input box not found|could not enter prompt|message port closed|receiving end|could not establish connection|still stopping/i.test(errText);
+        if (!transportErr) {
+          promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, errText);
+        }
+        stopFirst = /stream|timeout|timed\s*out|generating|busy|stopped|network|error/i.test(errText) && !transportErr;
+        await sleep(transportErr ? 140 : 40);
+        continue;
+      }
+
+      if (isCancelled()) return;
+
+      if (lastQuestionByTab.get(tabId)?.signature !== question.signature) {
+        if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
+        return;
+      }
+      let parsed;
+      try {
+        parsed = self.G3QBridgeParser.parseAnswer(question, rawAnswer);
+      } catch (parseErr) {
+        if (isCancelled()) return;
+        if (parseRetriesLeft <= 0) throw parseErr;
+        parseRetriesLeft--;
+        promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, parseErr.message);
+        stopFirst = false;
+        continue;
+      }
+
+      if (isCancelled()) return;
+      await emitStatus({ step: 'filling', text: `Filling ${qType}…`, error: '', progress, qType, startedAt, frozenMs: null }, tabId);
+      try {
+        await applyParsedAnswer(tabId, question, parsed, startedAt, true, myRunId);
+      } catch (applyErr) {
+        if (isCancelled()) return;
+        // One quiet retry on transient DOM/animation misses during fill
+        const em = String(applyErr && applyErr.message || applyErr);
+        if (/disappeared|stayed empty|did not accept|not ready|submit button not found/i.test(em) && !/already placed/i.test(em)) {
+          await sleep(180);
+          if (isCancelled()) return;
+          await applyParsedAnswer(tabId, question, parsed, startedAt, true, myRunId);
+        } else {
+          throw applyErr;
+        }
+      }
+      return;
+    }
+  } catch (err) {
+    console.warn('[G3Q Auto]', err);
+    if (debuggerCanceled || myRunId !== autoRunId) return;
+    failedSig = question.signature;
+    if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
+    await emitStatus({
+      step: 'error',
+      text: 'Stopped on error',
+      error: toUserError(err),
+      progress,
+      qType,
+      startedAt: null,
+      frozenMs: Date.now() - startedAt
+    }, tabId);
+  } finally {
+    // Keep quiz tab debugger attached while Auto stays enabled across Q1->Q15 (eliminates attach/detach overhead!)
+    if (!settings.enabled || !isAutoMode() || debuggerCanceled || failedSig) {
+      await detachTab(tabId);
+    }
+    if (activeRunTabId === tabId) activeRunTabId = null;
+    busy = false;
+    activeInputRun = null;
+    drainPendingQuestion(failedSig, tabId);
+  }
+}
+
+async function resolveQuizTabId(candidateTabId) {
+  await stateReady;
+  if (candidateTabId != null) {
+    try {
+      const t = await chrome.tabs.get(candidateTabId);
+      if (t && !t.discarded && isQuizUrl(t.url)) {
+        setLastQuizTabId(t.id);
+        return t.id;
+      }
+    } catch {}
+  }
+  if (lastQuizTabId != null) {
+    try {
+      const t = await chrome.tabs.get(lastQuizTabId);
+      if (t && !t.discarded && isQuizUrl(t.url)) return t.id;
+    } catch {}
+  }
+  const tabs = await chrome.tabs.query({ url: QUIZ_URLS });
+  const live = tabs.filter((t) => !t.discarded);
+  const pool = live.length ? live : tabs;
+  pool.sort((a, b) => (Number(b.active) - Number(a.active)) || ((b.lastAccessed || 0) - (a.lastAccessed || 0)));
+  if (pool[0] && !pool[0].discarded) setLastQuizTabId(pool[0].id);
+  return pool[0]?.id ?? null;
+}
+
+async function handleFillFromClipboard(candidateTabId, clipboardTextOverride) {
+  await stateReady;
+  const targetTabId = await resolveQuizTabId(candidateTabId);
+  if (!targetTabId) {
+    await emitStatus({ step: 'error', text: 'No quiz tab', error: 'Open a G3Q quiz tab first.', progress: '', qType: '', startedAt: null, frozenMs: null });
+    return;
+  }
+  if (busy) {
+    return { ok: false, busy: true, error: 'Busy — wait for the current step to finish.' };
+  }
+  try {
+    const t = await chrome.tabs.get(targetTabId);
+    if (t && t.discarded) {
+      setLastQuizTabId(null);
+      await emitStatus({ step: 'error', text: 'Quiz tab asleep', error: 'Focus or reload your G3Q quiz tab (tab was asleep).', startedAt: null, frozenMs: null }, targetTabId);
+      return;
+    }
+  } catch {
+    setLastQuizTabId(null);
+    await emitStatus({ step: 'error', text: 'No quiz tab', error: 'Open a G3Q quiz tab first.', startedAt: null, frozenMs: null });
+    return;
+  }
+
+  // Another request may have acquired the run during tabs.get().
+  if (busy) return { ok: false, busy: true, error: 'Busy — wait for the current step to finish.' };
+  debuggerCanceled = false;
+  busy = true;
+  activeRunTabId = targetTabId;
+  const myRunId = ++autoRunId;
+  activeInputRun = myRunId;
+  const startedAt = Date.now();
+  try {
+    let qRes;
+    try {
+      qRes = await chrome.tabs.sendMessage(targetTabId, { type: 'GET_CURRENT_QUESTION' });
+    } catch (err) {
+      if (/receiving end does not exist/i.test(String(err && err.message || err))) {
+        await chrome.scripting.executeScript({ target: { tabId: targetTabId }, files: ['shared/parser.js', 'quiz-content.js'] });
+        qRes = await chrome.tabs.sendMessage(targetTabId, { type: 'GET_CURRENT_QUESTION' });
+      } else {
+        throw err;
+      }
+    }
+    if (myRunId !== autoRunId || debuggerCanceled) return;
+    const question = qRes?.question;
+    if (!question) throw new Error('No active G3Q question found.');
+    lastQuestionByTab.set(targetTabId, question);
+
+    let text = clipboardTextOverride;
+    if (!text) {
+      const clipRes = await chrome.tabs.sendMessage(targetTabId, { type: 'READ_CLIPBOARD' });
+      if (!clipRes || !clipRes.ok || !clipRes.text) {
+        throw new Error('Could not read clipboard. Click the quiz page or use the popup Fill Answer button.');
+      }
+      text = clipRes.text;
+    }
+    if (myRunId !== autoRunId || debuggerCanceled) return;
+
+    const progress = questionProgress(question);
+    lastHandledByTab.set(targetTabId, question.signature);
+    await emitStatus({ step: 'filling', text: 'Filling from clipboard…', error: '', progress, qType: question.type, startedAt, frozenMs: null }, targetTabId);
+    const parsed = self.G3QBridgeParser.parseAnswer(question, text);
+    await applyParsedAnswer(targetTabId, question, parsed, startedAt, false, myRunId);
+  } catch (err) {
+    console.warn('[G3Q Fill]', err);
+    lastHandledByTab.delete(targetTabId);
+    if (debuggerCanceled || myRunId !== autoRunId) return;
+    await emitStatus({
+      step: 'error',
+      text: 'Fill failed',
+      error: toUserError(err),
+      startedAt: null,
+      frozenMs: Date.now() - startedAt
+    }, targetTabId);
+  } finally {
+    await detachTab(targetTabId);
+    if (activeRunTabId === targetTabId) activeRunTabId = null;
+    busy = false;
+    activeInputRun = null;
+    drainPendingQuestion();
+  }
+}
+
+async function handleRetryCurrentQuestion(candidateTabId, clipboardTextOverride) {
+  await stateReady;
+  const targetTabId = await resolveQuizTabId(candidateTabId);
+  if (!targetTabId) {
+    await emitStatus({ step: 'error', text: 'No quiz tab', error: 'Open a G3Q quiz tab first.', progress: '', qType: '', startedAt: null, frozenMs: null });
+    return;
+  }
+  if (!isAutoMode()) {
+    await handleFillFromClipboard(targetTabId, clipboardTextOverride);
+    return;
+  }
+  const retryRun = ++autoRunId;
+  debuggerCanceled = false;
+  lastHandledByTab.delete(targetTabId);
+  pendingQuestion = null;
+  if (busy) stopActiveAiIfOpen();
+
+  let q = null;
+  try {
+    let qRes;
+    try {
+      qRes = await chrome.tabs.sendMessage(targetTabId, { type: 'GET_CURRENT_QUESTION' });
+    } catch (err) {
+      if (/receiving end does not exist/i.test(String(err && err.message || err))) {
+        await chrome.scripting.executeScript({ target: { tabId: targetTabId }, files: ['shared/parser.js', 'quiz-content.js'] });
+        qRes = await chrome.tabs.sendMessage(targetTabId, { type: 'GET_CURRENT_QUESTION' });
+      }
+    }
+    if (qRes?.question) q = qRes.question;
+  } catch {}
+  if (retryRun !== autoRunId) return;
+  if (!q) {
+    await emitStatus({ step: 'error', text: 'No question found', error: 'Open an active quiz question (or press F5) and try again.', progress: '', qType: '', startedAt: null, frozenMs: null }, targetTabId);
+    return;
+  }
+  lastQuestionByTab.set(targetTabId, q);
+  if (!settings.enabled) {
+    // Sync HUD button/settings without firing a competing checkForNewQuestion
+    await saveSettings({ enabled: true }, { skipCheck: true });
+  }
+  // Wait briefly for any previous cancelled run's finally block to clear busy
+  const waitBusy = Date.now();
+  while (busy && Date.now() - waitBusy < 1200) {
+    if (retryRun !== autoRunId) return;
+    await sleep(40);
+  }
+  if (retryRun !== autoRunId) return;
+  await handleAutoQuestion(targetTabId, q);
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (sender.id !== chrome.runtime.id) return;
+  const senderUrl = String(sender.url || sender.tab?.url || '');
+  const isPopup = !sender.tab || senderUrl.startsWith(`chrome-extension://${chrome.runtime.id}/`);
+  const senderTabId = sender.tab?.id;
+  const isQuizSender = !isPopup && isQuizUrl(sender.tab?.url);
+
+  if (msg.type === 'NEW_QUESTION') {
+    if (!isQuizSender) return;
+    if (senderTabId != null) {
+      setLastQuizTabId(senderTabId);
+      if (sender.tab?.url) lastQuizPathByTab.set(senderTabId, getUrlPathname(sender.tab.url));
+      if (msg.question) lastQuestionByTab.set(senderTabId, msg.question);
+    }
+    stateReady.then(() => {
+      if (senderTabId != null && settings.enabled && isAutoMode()) {
+        handleAutoQuestion(senderTabId, msg.question);
+      }
+    }).catch(() => {});
+    sendResponse({ ok: true });
+    return;
+  }
+
+  if (msg.type === 'MANUAL_COPY') {
+    if (!isQuizSender) return;
+    if (senderTabId != null) {
+      setLastQuizTabId(senderTabId);
+      if (msg.question) lastQuestionByTab.set(senderTabId, msg.question);
+    }
+    if (msg.copied) {
+      emitStatus({ step: 'done', text: `Copied ${msg.question?.type || 'prompt'}`, error: '', progress: questionProgress(msg.question), qType: msg.question?.type || '', startedAt: null, frozenMs: null }, senderTabId);
+    } else {
+      emitStatus({ step: 'error', text: 'Copy failed', error: 'Click the quiz page and try Copy again.', progress: questionProgress(msg.question), qType: msg.question?.type || '', startedAt: null, frozenMs: null }, senderTabId);
+    }
+    sendResponse({ ok: true });
+    return;
+  }
+
+  if (msg.type === 'QUIZ_RESULT_PAGE') {
+    if (!isQuizSender) return;
+    if (senderTabId === activeRunTabId && activeAiTabId != null) {
+      autoRunId++;
+      stopActiveAiIfOpen();
+    }
+    if (senderTabId != null) {
+      lastHandledByTab.delete(senderTabId);
+      lastQuestionByTab.delete(senderTabId);
+      detachTab(senderTabId);
+    }
+    if (!pendingQuestion || pendingQuestion.tabId === senderTabId) pendingQuestion = null;
+    const frozenMs = typeof msg.frozenMs === 'number'
+      ? msg.frozenMs
+      : (lastStatusObj.startedAt ? Date.now() - lastStatusObj.startedAt : lastStatusObj.frozenMs);
+    emitStatus({ step: 'done', text: 'Quiz complete!', error: '', startedAt: null, frozenMs }, senderTabId);
+    sendResponse({ ok: true });
+    return;
+  }
+
+  if (msg.type === 'SET_ENABLED') {
+    if (!isPopup && !isQuizSender) return;
+    pendingQuestion = null;
+    if (msg.enabled) {
+      debuggerCanceled = false;
+      lastHandledByTab.clear();
+      if (!busy) {
+        emitStatus({ step: 'idle', text: 'Watching questions…', error: '', startedAt: null, frozenMs: null });
+      }
+    } else {
+      autoRunId++;
+      stopActiveAiIfOpen();
+      const detachId = activeRunTabId ?? lastQuizTabId;
+      if (detachId != null) detachTab(detachId);
+    }
+    saveSettings({ enabled: !!msg.enabled })
+      .then((s) => {
+        if (!settings.enabled) {
+          emitStatus({ step: 'idle', text: 'Paused', error: '', startedAt: null, frozenMs: null });
+        }
+        sendResponse({ ok: true, settings: s });
+      })
+      .catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
+    return true;
+  }
+
+  if (msg.type === 'UPDATE_SETTINGS') {
+    if (!isPopup && !isQuizSender) return;
+    const patch = msg.patch || {};
+    const prevProv = getActiveProviderId();
+    const prevCustom = settings.customAiUrl || '';
+    const nextSettings = sanitizeSettings(patch, settings);
+    const nextProv = getActiveProviderId(nextSettings);
+    const nextCustom = nextSettings.customAiUrl || '';
+    const providerChanged = prevProv !== nextProv || (nextProv === 'custom' && prevCustom !== nextCustom);
+    const switchingOffAuto = nextProv === 'clipboard';
+    if (providerChanged || switchingOffAuto) {
+      autoRunId++;
+      pendingQuestion = null;
+      lastHandledByTab.clear();
+      stopActiveAiIfOpen();
+      if (prevProv !== nextProv && prevProv === 'custom') {
+        setLastAiTabId('custom', null);
+      } else if (nextProv === 'custom' && prevCustom !== nextCustom) {
+        setLastAiTabId('custom', null);
+      }
+      if (activeAiTabId != null) activeAiTabId = null;
+    }
+    saveSettings(patch)
+      .then((s) => {
+        if (switchingOffAuto) {
+          emitStatus({ step: 'idle', text: 'Clipboard mode ready', error: '', startedAt: null, frozenMs: null });
+        } else if (providerChanged) {
+          const info = getProviderInfo(getActiveProviderId(s));
+          const text = s.enabled ? `${info.short || info.label} ready` : `${info.short || info.label} selected — click Start Auto.`;
+          emitStatus({ step: 'idle', text, error: '', startedAt: null, frozenMs: null });
+        }
+        sendResponse({ ok: true, settings: s });
+      })
+      .catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
+    return true;
+  }
+
+  if (msg.type === 'GET_STATE') {
+    if (!isPopup && !isQuizSender) return;
+    stateReady.then(async () => {
+      const provId = getActiveProviderId();
+      const info = getProviderInfo(provId);
+      const permOk = await hasHostPermissionForProvider(provId, settings.customAiUrl);
+      const aiTabs = isPopup ? [] : null;
+      const aiTab = (!info.isClipboard && permOk) ? await findAiTab(provId, settings.customAiUrl, aiTabs) : null;
+      const aiTabOpen = !!(aiTab && !aiTab.discarded);
+      const aiTabDiscarded = !!(aiTab && aiTab.discarded);
+      sendResponse({
+        settings,
+        status: lastStatusObj,
+        lastStatus: lastStatusObj.text,
+        lastQuizTabId,
+        lastQuestionType: (lastQuizTabId != null ? lastQuestionByTab.get(lastQuizTabId)?.type : null) || null,
+        aiProvider: provId,
+        aiTabs,
+        selectedAiTabId: selectedTabs.get(provId) ?? null,
+        aiTabId: aiTab?.id ?? null,
+        aiProviderLabel: info.short || info.label,
+        aiPermissionGranted: permOk,
+        aiTabOpen,
+        aiTabDiscarded,
+        chatGptTabOpen: aiTabOpen,
+        chatGptTabDiscarded: aiTabDiscarded
+      });
+    }).catch(() => sendResponse({
+      settings,
+      status: lastStatusObj,
+      aiProvider: getActiveProviderId(),
+      aiProviderLabel: getProviderInfo().short,
+      aiPermissionGranted: false,
+      aiTabOpen: false,
+      aiTabDiscarded: false,
+      chatGptTabOpen: false,
+      chatGptTabDiscarded: false
+    }));
+    return true;
+  }
+
+  if (msg.type === 'SELECT_AI_TAB' && isPopup) {
+    selectAiTab(msg.provider, msg.tabId).then(sendResponse)
+      .catch(err => sendResponse({ ok: false, error: toUserError(err) }));
+    return true;
+  }
+
+  if (msg.type === 'OPEN_AI_TAB') {
+    if (!isPopup && !isQuizSender) return;
+    openOrFocusAiTab(msg.provider, msg.customAiUrl, isPopup && msg.fresh === true)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
+    return true;
+  }
+
+  if (msg.type === 'FILL_FROM_CLIPBOARD') {
+    if (!isPopup && !isQuizSender) return;
+    const targetId = isPopup ? msg.tabId : senderTabId;
+    const overrideText = (isPopup && typeof msg.text === 'string') ? msg.text : undefined;
+    handleFillFromClipboard(targetId, overrideText)
+      .then((res) => sendResponse(res && res.ok === false ? res : { ok: true }))
+      .catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
+    return true;
+  }
+
+  if (msg.type === 'RETRY_CURRENT_QUESTION') {
+    if (!isPopup && !isQuizSender) return;
+    const targetId = isPopup ? msg.tabId : senderTabId;
+    const overrideText = (isPopup && typeof msg.text === 'string') ? msg.text : undefined;
+    handleRetryCurrentQuestion(targetId, overrideText)
+      .then(() => sendResponse({ ok: true }))
+      .catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
+    return true;
+  }
+});
+
+chrome.commands.onCommand.addListener(async (command) => {
+  try {
+    await stateReady;
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const quizTabId = await resolveQuizTabId(activeTab?.id);
+    if (!quizTabId) return;
+
+    if (command === 'fill-from-clipboard') {
+      await handleFillFromClipboard(quizTabId);
+    } else if (command === 'copy-current-question') {
+      chrome.tabs.sendMessage(quizTabId, { type: 'COPY_CURRENT_QUESTION' }).catch(() => {});
+    }
+  } catch (err) {
+    emitStatus({ step: 'error', text: 'Shortcut failed', error: toUserError(err), startedAt: null, frozenMs: null });
+  }
+});
