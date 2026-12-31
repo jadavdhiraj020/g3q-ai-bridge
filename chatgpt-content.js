@@ -1172,8 +1172,15 @@
     }
 
     if (msg.type === 'GET_ENTER_TARGET') {
+      const pending = pendingRequestState;
+      if (!pending || (msg.requestId != null && msg.requestId !== activeRequestId) ||
+          (msg.requestId != null && msg.requestId !== pending.requestId)) {
+        return sendResponse({ ok: false, error: 'The AI input changed before sending. Check the draft and retry.' });
+      }
       const composer = getComposer();
-      if (!composer) return sendResponse({ ok: false });
+      if (!composer || !composer.isConnected || !pending.composerText.trim() || getComposerText(composer) !== pending.composerText) {
+        return sendResponse({ ok: false, error: 'The AI input changed before sending. Check the draft and retry.' });
+      }
       composer.focus();
       const r = composer.getBoundingClientRect();
       sendResponse({ ok: true, x: r.left + r.width / 2, y: r.top + r.height / 2 });
@@ -1218,11 +1225,12 @@
         const sendBtn = await waitForSendButton(activeComposer, composerScope, 1200, requestId);
         checkNotCancelled(requestId);
 
+        const composerText = getComposerText(activeComposer);
         if (sendBtn) {
           sendBtn.click();
         } else {
           activeComposer.focus();
-          pendingRequestState = { requestId, snap };
+          pendingRequestState = { requestId, snap, composerText };
           sendResponse({
             ok: false,
             needRealEnter: true,
@@ -1236,16 +1244,7 @@
         const didSend = await confirmSent(activeComposer, snap, 1200, requestId);
         checkNotCancelled(requestId);
         if (!didSend) {
-          activeComposer.focus();
-          pendingRequestState = { requestId, snap };
-          sendResponse({
-            ok: false,
-            needRealEnter: true,
-            requestId,
-            beforeCount: snap.beforeCount,
-            beforeUserCount: snap.beforeUserCount
-          });
-          return;
+          throw makeError('Could not confirm the AI prompt was sent. Check the AI chat before retrying.', { retryable: false });
         }
 
         const answer = await waitForNewAnswer(snap, requestId, msg.timeoutMs || 45000);

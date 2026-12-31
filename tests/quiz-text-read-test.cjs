@@ -1,0 +1,15 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const source = fs.readFileSync(require('node:path').join(__dirname, '../quiz-content.js'), 'utf8');
+const match = source.match(/const getText = \(el\) => \{[\s\S]*?\n  \};/);
+assert(match, 'getText helper exists');
+const getText = vm.runInNewContext(`${match[0]} getText`);
+let reads = 0;
+const nested = { firstElementChild: {}, textContent: 'fallback', get innerText() { reads++; return 'visible'; } };
+assert.equal(getText(nested), 'visible');
+assert.equal(reads, 1, 'visible text is read once');
+assert.equal(getText({ firstElementChild: {}, textContent: 'fallback' }), 'fallback');
+assert.equal(getText({ firstElementChild: null, textContent: 'leaf' }), 'leaf');
+assert.equal(getText(null), '');
+console.log('Quiz text reads: 4 passed');

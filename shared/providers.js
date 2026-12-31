@@ -324,8 +324,9 @@
       if (hasAimParam) {
         return hasQuery ? 95 : 85;
       }
-      // Regular Google web search tab — low fallback only when no AI Mode tab exists
-      return hasQuery ? 20 : 10;
+      // A regular search page has a composer too, but it does not produce an AI
+      // answer. Never send quiz prompts there when AI Mode is selected.
+      return 0;
     }
 
     if (provider.id === 'chatgpt') {

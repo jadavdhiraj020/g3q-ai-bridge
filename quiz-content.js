@@ -123,7 +123,8 @@
   const getText = (el) => {
     if (!el) return '';
     if (!el.firstElementChild) return el.textContent || '';
-    return typeof el.innerText === 'string' ? el.innerText : (el.textContent || '');
+    const visibleText = el.innerText;
+    return typeof visibleText === 'string' ? visibleText : (el.textContent || '');
   };
   const getHeaderTextFast = (el) => {
     if (!el) return '';
@@ -1234,7 +1235,9 @@
     const curFillKey = getFillStabilityKey(q);
     if (!forceNotify) {
       if (q.signature === lastSignature) return;
-      if (curQKey && curQKey === lastQKey && card === lastCardEl) return;
+      // Some pages replace the entire card after each partial fill. The
+      // question counter remains authoritative through those replacements.
+      if (curQKey && curQKey === lastQKey) return;
       // Mid-fill stability guard when no header counter is present (only when stem matches!)
       if (!curQKey && curFillKey && curFillKey === lastFillKey) return;
       const sameStem = currentQuestion && getStemKey(q) === getStemKey(currentQuestion);

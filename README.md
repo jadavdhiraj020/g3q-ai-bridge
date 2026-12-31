@@ -59,7 +59,7 @@ background.js (trusted CDP mouse/drag events + post-action verification + Next)
 | `shared/parser.js` | Loaded in quiz content script and via `importScripts` in `background.js` (also works in Node `vm` with `{ self: {} }` or `{ window: {} }`). Builds concise prompts, strips fences/citations/URLs/sources/superscripts, preserves negations (`non`, `without`, Gujarati/Hindi) & symbols (`:`, `°`, `-5`, commas), two-pass exact-then-fuzzy matching |
 | `shared/providers.js` | Provider registry (`G3QProviders`), safe URL normalization (rejects `javascript:`, `ftp:`, `data:`, embedded creds, MV3-unsupported IPv6 `[::1]`, `0.0.0.0`), match patterns, and tab scoring (`udm=50` AI Mode = 80–100, Images/Shopping/Login/Share/`/sorry/` = 0) |
 | `popup.html` / `popup.js` | Compact 3-step popup (`Pick AI → Open → Start`), synchronous `chrome.permissions.request()` inside user gestures, Custom AI URL presets & validation, live status card mirroring the HUD, collapsible `More options` |
-| `tests/` | 10 automated verification suites (4 Node VM unit suites + 6 real-Chromium Playwright E2E suites) + portable `tests/_playwright.cjs` loader |
+| `tests/` | Node and Playwright verification suites plus the `tests/_playwright.cjs` loader |
 
 ---
 
@@ -89,7 +89,7 @@ Follow these invariants on every change so you never break live accuracy or safe
 
 ## 4. Running the Tests
 
-All 10 test suites live in `tests/` and use portable relative paths.
+The test suites live in `tests/`.
 
 ### Syntax & Manifest Check (No Dependencies)
 ```bash
@@ -104,6 +104,14 @@ node -e "JSON.parse(require('fs').readFileSync('manifest.json','utf8')); console
 node tests/stress-test-parser.cjs      # 104 parser & prompt stress tests
 node tests/r3-repro-verify.cjs         # 15 edge-case regressions (Indic, bold, arrows, versions)
 node tests/live-parser-bugs-test.cjs   # 12 live AI noise/citation/URL/reorder cases
+node tests/provider-selection-test.cjs  # provider tab scoring
+node tests/provider-conversation-test.cjs # conversation changes while waiting
+node tests/submit-safety-test.cjs      # changed questions and slow submission responses
+node tests/cancellation-safety-test.cjs # input cancellation and uncertain submissions
+node tests/enter-draft-safety-test.cjs # AI draft and send confirmation checks
+node tests/transport-safety-test.cjs   # ambiguous AI request delivery
+node tests/delay-cancellation-test.cjs # prompt cancellation during submit delay
+node tests/quiz-text-read-test.cjs    # quiz text extraction
 ```
 
 ### Real-Browser E2E Suites (Requires Playwright Chromium)
@@ -112,7 +120,7 @@ Install Playwright once if not already available:
 npm install --no-save playwright-core
 npx playwright-core install chromium
 ```
-*(You can also point `PLAYWRIGHT_CORE` or `CHROME_PATH` to an existing install via environment variables.)*
+`PLAYWRIGHT_CORE` can point to an existing Playwright installation. Some suites use `CHROME_PATH` through the shared loader. Several older browser suites instead search a Windows-style `AppData/Local/ms-playwright` directory directly, so `CHROME_PATH` alone does not configure those suites on Linux. They also launch a headed browser and need a display or a suitable headless test launcher. Browser installation and operating-system dependencies may need additional setup.
 
 ```bash
 node tests/r3-multi-ai-checks.cjs      # 20 provider URL + real-DOM AI adapter checks
@@ -122,6 +130,8 @@ node tests/sim-e2e-test.cjs            # 10-Q full quiz simulation (MCQ, TF, Fil
 node tests/regression-e2e-test.cjs     # 6-Q regression (2-col Match, 3-blank Indian numbers, 10-item Reorder, GU, Pause, HUD Retry)
 node tests/reorder-edge-test.cjs       # 4 variable-height drag edge tests
 node tests/clip-mode-test.cjs          # Clipboard / AI Sidebar mode E2E
+node tests/r2-hardening-checks.cjs    # parser, HUD, and quiz detection checks
+node tests/popup-provider-pending-test.cjs # provider selection and Start control
 ```
 
 ### Latest Verified Baseline
@@ -169,5 +179,6 @@ Paste this into any coding AI working inside this repository:
 | *"Extension reloaded — press F5!"* | Reload the quiz tab (and AI tab) after clicking Reload on `chrome://extensions` |
 | *`AI input box not found`* on Google AI Mode Q2+ | Make sure the AI tab is signed in, not showing a CAPTCHA (`/sorry/`), and updated to `v1.1.0` |
 | *Custom AI URL won't connect* | Use `https://` or `http://127.0.0.1` / `http://localhost` (IPv6 `[::1]` is rejected by Chrome MV3 match patterns), then click **Save & Connect** |
+| *Submission status is uncertain* | Check the quiz before retrying. If the answer was submitted, advance manually. The extension avoids submitting the same question again when the previous result is unclear. |
 | *Chrome refuses live remote debugging* | Newer Chrome requires WebSocket consent (`Allow` prompt) on port `9222`; for automated testing, use the built-in `tests/` Playwright suites |
 | *Matches or Reorder feels stuck* | Check DevTools isn't open on the quiz tab (Chrome allows only one debugger per tab) and keep the browser control bar open |

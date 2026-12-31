@@ -1316,6 +1316,23 @@
     }
   };
 
+  // Some providers replace the conversation in place without reloading the
+  // content script. Do not mistake a different conversation for a reply.
+  const conversationPatterns = {
+    deepseek: /^\/a\/chat\/s\/([^/]+)/i,
+    claude: /^\/chat\/([^/]+)/i,
+    gemini: /^\/app\/([^/]+)/i,
+    perplexity: /^\/search\/([^/]+)/i
+  };
+  const getConversationKey = (href, kind) => {
+    const pattern = conversationPatterns[kind];
+    if (!pattern) return null;
+    let pathname;
+    try { pathname = new URL(href).pathname; } catch { return null; }
+    const match = pattern.exec(pathname);
+    return match ? `${kind}:${match[1]}` : null;
+  };
+
   const captureSnapshot = () => {
     const beforeMsgs = getAssistantMessages();
     const beforeLastEl = beforeMsgs[beforeMsgs.length - 1] || null;
@@ -1446,6 +1463,7 @@
   const waitForNewAnswer = async (snap, requestId, timeoutMs = 45000) => {
     const adapter = getAdapter();
     const hostKind = getHostKind();
+    let conversationKey = getConversationKey(snap.beforeUrl, hostKind);
     const started = Date.now();
     let candidate = '';
     let stableSince = 0;
@@ -1468,6 +1486,15 @@
         if (timedOut && finalPassDone) break;
         if (timedOut) finalPassDone = true;
         checkNotCancelled(requestId);
+
+        const currentKey = getConversationKey(location.href, hostKind);
+        if (conversationKey && currentKey !== conversationKey) {
+          const e = new Error(`${adapter.name} conversation changed while waiting. Choose the correct chat and retry.`);
+          e.retryable = false;
+          throw e;
+        }
+        // Opening a new chat can create its first conversation URL after send.
+        if (!conversationKey && currentKey) conversationKey = currentKey;
 
         const hasStopNow = !!getStopButton();
         const nowCheck = Date.now();
@@ -1676,6 +1703,10 @@
       const pending = pendingRequestState && (msg.requestId == null || pendingRequestState.requestId === msg.requestId)
         ? pendingRequestState
         : null;
+      if (!pending) {
+        sendResponse({ ok: false, error: 'The AI input changed before sending. Check the draft and retry.' });
+        return;
+      }
       let composer = pending?.composer?.isConnected ? pending.composer : null;
       if (!composer || !isVisible(composer)) {
         const fallback = getComposer();
@@ -1684,6 +1715,10 @@
           return;
         }
         composer = fallback;
+      }
+      if (getComposerText(composer) !== pending.composerText || !pending.composerText.trim()) {
+        sendResponse({ ok: false, error: 'The AI input changed before sending. Check the draft and retry.' });
+        return;
       }
       composer.focus();
       ownsActiveStream = true;
@@ -1763,12 +1798,13 @@
           throw new Error(`${getAdapter().name} is already replying. Wait for it to finish, then click Retry.`);
         }
 
+        const composerText = getComposerText(activeComposer);
         if (sendBtn) {
           ownsActiveStream = true;
           sendBtn.click();
         } else {
           activeComposer.focus();
-          pendingRequestState = { requestId, snap, composer: activeComposer };
+          pendingRequestState = { requestId, snap, composer: activeComposer, composerText };
           sendResponse({
             ok: false,
             needRealEnter: true,
@@ -1783,16 +1819,7 @@
         checkNotCancelled(requestId);
         if (!didSend) {
           ownsActiveStream = false;
-          activeComposer.focus();
-          pendingRequestState = { requestId, snap, composer: activeComposer };
-          sendResponse({
-            ok: false,
-            needRealEnter: true,
-            requestId,
-            beforeCount: snap.beforeCount,
-            beforeUserCount: snap.beforeUserCount
-          });
-          return;
+          throw new Error('Could not confirm the AI prompt was sent. Check the AI chat before retrying.');
         }
 
         const answer = await waitForNewAnswer(snap, requestId, msg.timeoutMs || 45000);

@@ -329,6 +329,37 @@ function mustThrow(fn) {
     check('quiz-content does not overwrite Waiting for… with Sending to… on same Q',
       /Waiting for/i.test(qCheck.subAfter),
       JSON.stringify(qCheck.subAfter));
+
+    // Feedback appended to the current card must not start another AI request.
+    const reusePage = await browser.newPage();
+    await reusePage.setContent('<header>Question 1/5</header><div data-quiz-question-card><p>Capital of Gujarat?</p><button>A</button><button>B</button><button>Submit</button></div>');
+    const reuse = await reusePage.evaluate(async ({ pCode, qCode }) => {
+      const sent = [];
+      window.chrome = {
+        runtime: { id: 'ext1', lastError: null,
+          sendMessage: (msg) => { if (msg.type === 'NEW_QUESTION') sent.push(msg.question); return Promise.resolve({ ok: true }); },
+          onMessage: { addListener() {} } },
+        storage: { local: { get: (_k, cb) => cb({ g3qBridgeSettings: { enabled: true, mode: 'auto-chatgpt', provider: 'chatgpt' } }), set() {} } }
+      };
+      (0, eval)(pCode);
+      (0, eval)(qCode);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      const feedback = document.createElement('p');
+      feedback.textContent = 'Correct! Great work.';
+      document.querySelector('[data-quiz-question-card]').appendChild(feedback);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      document.querySelector('button').className = 'selected';
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      const card = document.querySelector('[data-quiz-question-card]');
+      const replacement = card.cloneNode(true);
+      replacement.querySelector('p').textContent = 'Capital of Gujarat? Correct! Great work.';
+      card.replaceWith(replacement);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      return sent.map((q) => ({ question: q.question, signature: q.signature }));
+    }, { pCode: parserSrc, qCode: quizSrc });
+    check('quiz-content ignores feedback, selection, and card replacement on the current question',
+      reuse.length === 1 && reuse[0].question === 'Capital of Gujarat?',
+      JSON.stringify(reuse));
   } finally {
     await browser.close();
   }

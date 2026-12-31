@@ -13,6 +13,7 @@ const DEFAULT_SETTINGS = {
 
 const SESSION_KEY_STATUS = 'g3qBridgeStatus';
 const SESSION_KEY_TABS = 'g3qBridgeTabs';
+const SESSION_KEY_SUBMISSIONS = 'g3qBridgeSubmissions';
 const PIN_PREFIX = 'g3qRequireTab.';
 const MISSING_TAB = -1;
 const QUIZ_URLS = ['https://quiz.g3q.ai/practice-quiz*', 'https://quiz.g3q.ai/quiz/*'];
@@ -27,6 +28,8 @@ let activeRunSig = null;
 let activeInputRun = null;
 let activeAiTabId = null;
 const lastQuestionByTab = new Map();
+// A submitted question stays protected across retries, including ambiguous CDP errors.
+const submittedQuestionByTab = new Map();
 const lastHandledByTab = new Map();
 const attachedTabs = new Set();
 const attachPromises = new Map();
@@ -91,6 +94,17 @@ let lastStatusObj = {
 
 const P = self.G3QProviders;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function sleepUntilCancelled(ms) {
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      stopWaiters.delete(finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    stopWaiters.add(finish);
+  });
+}
 const isQuizUrl = (url) => /^https:\/\/quiz\.g3q\.ai\/(?:practice-quiz|quiz\/)/.test(String(url || ''));
 const isChatGptUrl = (url) => /^https:\/\/(?:chatgpt\.com|chat\.openai\.com)\//.test(String(url || ''));
 const getActiveProviderId = (s = settings) => {
@@ -213,8 +227,11 @@ const sessionReady = new Promise((resolve) => {
     return;
   }
   try {
-    chrome.storage.session.get([SESSION_KEY_STATUS, SESSION_KEY_TABS], (res) => {
+    chrome.storage.session.get([SESSION_KEY_STATUS, SESSION_KEY_TABS, SESSION_KEY_SUBMISSIONS], (res) => {
       if (!chrome.runtime.lastError && res) {
+        for (const [id, sig] of Object.entries(res[SESSION_KEY_SUBMISSIONS] || {})) {
+          if (Number.isInteger(Number(id)) && typeof sig === 'string' && !submittedQuestionByTab.has(Number(id))) submittedQuestionByTab.set(Number(id), sig);
+        }
         if (!statusMutated && res[SESSION_KEY_STATUS] && typeof res[SESSION_KEY_STATUS] === 'object') {
           lastStatusObj = { ...lastStatusObj, ...res[SESSION_KEY_STATUS] };
           // Reset stale in-progress status left behind by a killed MV3 service worker
@@ -282,6 +299,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  if (submittedQuestionByTab.delete(tabId) && hasSessionStorage()) chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) }).catch(() => {});
   attachedTabs.delete(tabId);
   attachPromises.delete(tabId);
   detachPromises.delete(tabId);
@@ -585,6 +603,7 @@ async function ensureDebugger(tabId, tabLabel = 'quiz') {
 async function sendCdpCommand(tabId, method, params) {
   function checkRun() {
     if (activeInputRun != null && activeInputRun !== autoRunId) throw new Error('Cancelled');
+    if (tabId === activeRunTabId && activeRunSig && lastQuestionByTab.get(tabId)?.signature !== activeRunSig) throw new Error('Cancelled');
   }
   checkRun();
   if (debuggerCanceled) throw new Error('Stopped (debugger closed)');
@@ -625,7 +644,8 @@ function safeReleaseMouse(tabId, x, y) {
 
 async function cdpClick(tabId, x, y) {
   await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
-  if (debuggerCanceled || (activeInputRun != null && activeInputRun !== autoRunId)) {
+  if (debuggerCanceled || (activeInputRun != null && activeInputRun !== autoRunId) ||
+      (tabId === activeRunTabId && activeRunSig && lastQuestionByTab.get(tabId)?.signature !== activeRunSig)) {
     throw new Error(debuggerCanceled ? 'Stopped (debugger closed)' : 'Cancelled');
   }
   const p = chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1, buttons: 1 });
@@ -1488,6 +1508,9 @@ async function waitReorderChange(tabId, prevIds, timeoutMs, shouldStop) {
 }
 
 async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isAuto = true, runId = autoRunId, aiMs = null, progressState = null) {
+  if (submittedQuestionByTab.get(tabId) === question.signature) {
+    throw new Error('This question may already have been submitted. Check the quiz and advance manually before retrying.');
+  }
   const fillStartedAt = Date.now();
   const state = progressState || {
     completedFills: new Set(),
@@ -1497,7 +1520,9 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     pickClicked: false,
     submitted: false
   };
-  const shouldStop = () => debuggerCanceled || runId !== autoRunId || (isAuto && (!settings.enabled || !isAutoMode()));
+  const shouldStop = () => debuggerCanceled || runId !== autoRunId ||
+    (isAuto && (!settings.enabled || !isAutoMode())) ||
+    (lastQuestionByTab.has(tabId) && lastQuestionByTab.get(tabId)?.signature !== question.signature);
   const stopBail = async (text) => {
     if (!settings.enabled && runId === autoRunId) {
       await emitStatus({ step: 'idle', text, startedAt: null, frozenMs: null }, tabId);
@@ -1505,9 +1530,11 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   };
 
   let preSubmitWatchHandle = null;
+  if (shouldStop()) return;
   if (parsed.type === 'pick') {
     if (!state.pickClicked) {
       const pos = await execInTab(tabId, getOptionCoords, [parsed.optionText, false]);
+      if (shouldStop()) return;
       if (!pos) throw new Error(`Option button not found: "${parsed.optionText}"`);
       if (!pos.isSelected) {
         if (settings.autoSubmit && !(Number(settings.delaySec || 0) > 0) && pos.submitState === 'disabled') {
@@ -1835,7 +1862,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   const minDelayMs = Math.max(0, Number(settings.delaySec || 0) * 1000);
   if (minDelayMs > 0) {
     const elapsed = Date.now() - questionStartedAt;
-    if (elapsed < minDelayMs) await sleep(minDelayMs - elapsed);
+    if (elapsed < minDelayMs) await sleepUntilCancelled(minDelayMs - elapsed);
   }
   if (shouldStop()) {
     preSubmitWatchHandle?.cancel();
@@ -1866,6 +1893,9 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       preNextWatchHandle.promise.catch(() => {});
     }
     try {
+      submittedQuestionByTab.set(tabId, question.signature);
+      if (hasSessionStorage()) await chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) });
+      if (shouldStop()) { preNextWatchHandle?.cancel(); return; }
       await cdpClick(tabId, submitPos.x, submitPos.y);
     } catch (err) {
       preNextWatchHandle?.cancel();
@@ -1883,10 +1913,8 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   }
   let nextRes = preNextWatchHandle ? await preNextWatchHandle.promise : await watchInTab(tabId, 'next', currentQNum, currentQNum != null ? 7500 : 20000, shouldStop);
   if (!nextRes && currentQNum != null && !shouldStop()) {
-    const subAgain = await execInTab(tabId, getExactButtonState, ['Submit', true]);
-    if (subAgain && subAgain.state === 'ready' && !shouldStop()) {
-      await cdpClick(tabId, subAgain.x, subAgain.y);
-    }
+    // A slow response does not prove the first submit failed. Wait for the
+    // result rather than sending a second, potentially duplicate submission.
     if (!shouldStop()) {
       nextRes = await watchInTab(tabId, 'next', currentQNum, 12500, shouldStop);
     }
@@ -2245,6 +2273,11 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
       } catch (err) {
         lastErr = err;
         const msg = String(err && err.message || err);
+        if (/message port closed|frame was removed/i.test(msg)) {
+          const uncertain = new Error('AI connection closed after the request. Check the AI chat before retrying.');
+          uncertain.retryable = false;
+          throw uncertain;
+        }
         if (!isTransientSendErr(msg) || tryIdx >= 2) throw err;
         await waitForTabComplete(aiTabId, 6000, isCancelled);
         throwIfCancelled();
@@ -2470,6 +2503,10 @@ async function handleAutoQuestion(tabId, question) {
   await stateReady;
   if (tabId == null || !question) return;
   if (!settings.enabled || !isAutoMode() || debuggerCanceled) return;
+  if (submittedQuestionByTab.get(tabId) === question.signature) {
+    await emitStatus({ step: 'error', text: 'Check submission', error: 'This question may already have been submitted. Check the quiz and advance manually before retrying.', startedAt: null, frozenMs: null }, tabId);
+    return;
+  }
   if (lastHandledByTab.get(tabId) === question.signature) return;
   if (busy) {
     pendingByTab.set(tabId, question);
@@ -2753,6 +2790,11 @@ async function handleRetryCurrentQuestion(candidateTabId, clipboardTextOverride)
     await emitStatus({ step: 'error', text: 'No question found', error: 'Open an active quiz question (or press F5) and try again.', progress: '', qType: '', startedAt: null, frozenMs: null }, targetTabId);
     return { ok: false, error: 'Open an active quiz question (or press F5) and try again.' };
   }
+  if (submittedQuestionByTab.get(targetTabId) === q.signature) {
+    const error = 'This question may already have been submitted. Check the quiz and advance manually before retrying.';
+    await emitStatus({ step: 'error', text: 'Check submission', error, startedAt: null, frozenMs: null }, targetTabId);
+    return { ok: false, error };
+  }
   lastQuestionByTab.set(targetTabId, q);
   if (!settings.enabled) {
     // Sync HUD button/settings without firing a competing checkForNewQuestion
@@ -2778,6 +2820,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       setLastQuizTabId(senderTabId);
       if (sender.tab?.url) lastQuizPathByTab.set(senderTabId, getUrlPathname(sender.tab.url));
       if (msg.question) lastQuestionByTab.set(senderTabId, msg.question);
+      if (msg.question?.signature && submittedQuestionByTab.has(senderTabId) && submittedQuestionByTab.get(senderTabId) !== msg.question.signature) {
+        submittedQuestionByTab.delete(senderTabId);
+        if (hasSessionStorage()) chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) }).catch(() => {});
+      }
       if (msg.question?.signature && senderTabId === activeRunTabId && msg.question.signature !== activeRunSig) {
         nextGoneCancel?.();
       }

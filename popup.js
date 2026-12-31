@@ -239,7 +239,12 @@ function updateDraftControls() {
   document.querySelectorAll('.preset-chip[data-url]').forEach((chip) => {
     chip.disabled = connectPending;
   });
-  toggleAuto.disabled = togglePending || (dirty && !currentSettings?.enabled);
+  // Starting while a provider change is being saved can start with the previous
+  // provider and bypass its access and tab checks. Pausing must remain available.
+  const providerSettled = lastState && currentSettings && !pendingWrites && !choosingProvider
+    && getEffectiveProvider(currentSettings) === providerEl.value
+    && (!lastState.aiProvider || lastState.aiProvider === providerEl.value);
+  toggleAuto.disabled = togglePending || (!currentSettings?.enabled && (dirty || !providerSettled));
   toggleAuto.setAttribute('aria-busy', String(togglePending));
 }
 
@@ -495,6 +500,7 @@ function refresh(onState) {
 function sendChange(payload, cb, onError, opts = {}) {
   revision++;
   pendingWrites++;
+  updateDraftControls();
   safeMsg(payload, (res) => {
     pendingWrites--;
     revision++;
@@ -510,6 +516,7 @@ function sendChange(payload, cb, onError, opts = {}) {
     }
     if (!opts.skipRefresh || !res?.ok) refresh();
     if (cb && res?.ok) cb(res);
+    updateDraftControls();
   });
 }
 
@@ -618,6 +625,7 @@ providerEl.addEventListener('change', () => {
     if (!permDone || !saveDone) return;
     if (switchToken !== providerSwitchSeq || providerEl.value !== nextProvider) return;
     choosingProvider = false;
+    updateDraftControls();
     if (!saveOk) return;
     lastKnownPermission = permGranted;
     permissionCheckKey = `${nextProvider}|`;
@@ -779,6 +787,7 @@ toggleAuto.addEventListener('click', () => {
   const settledSameProvider = lastState && !pendingWrites && !choosingProvider
     && getEffectiveProvider(currentSettings) === providerEl.value
     && (!lastState.aiProvider || lastState.aiProvider === providerEl.value);
+  if (next && !settledSameProvider) return;
   if (next && settledSameProvider && currentSettings.mode !== 'clipboard-only') {
     const provId = getEffectiveProvider(currentSettings);
     const meta = getProviderMeta(provId);
