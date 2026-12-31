@@ -742,7 +742,8 @@ async function cdpDrag(tabId, x0, y0, x1, y1, steps = 5, holdMs = 20, stepMs = 8
   let lastX = x0;
   let lastY = y0;
   try {
-    await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x0, y: y0, button: 'none' });
+    await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x0, y: y0, button: 'none', buttons: 0 });
+    await sleep(8);
     await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: x0, y: y0, button: 'left', clickCount: 1, buttons: 1 });
     pressed = true;
     await sleep(holdMs);
@@ -755,9 +756,70 @@ async function cdpDrag(tabId, x0, y0, x1, y1, steps = 5, holdMs = 20, stepMs = 8
     await sleep(holdEndMs);
     await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: lastX, y: lastY, button: 'left', clickCount: 1, buttons: 0 });
     pressed = false;
+    await sleep(8);
   } finally {
     if (pressed) safeReleaseMouse(tabId, lastX, lastY);
   }
+}
+
+async function cdpResetPointer(tabId) {
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: 2, y: 2, button: 'left', clickCount: 1, buttons: 0 }).catch(() => {});
+    await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2, button: 'none', buttons: 0 }).catch(() => {});
+  } catch {}
+}
+
+function tryHtml5ReorderDrag(itemId, targetIndex) {
+  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
+  if (!card) return { supported: false };
+  const list = [...card.querySelectorAll('li[data-item-id]')];
+  const from = list.findIndex((li) => li.dataset.itemId === itemId);
+  if (from < 0 || targetIndex < 0 || targetIndex >= list.length || from === targetIndex) return { supported: false };
+  const source = list[from];
+  const target = list[targetIndex];
+  const dragEl = source.draggable ? source : (source.querySelector('[draggable="true"]') || source.closest('[draggable="true"]'));
+  if (!dragEl || !dragEl.draggable) return { supported: false };
+  const sr = source.getBoundingClientRect();
+  const tr = target.getBoundingClientRect();
+  const movingUp = from > targetIndex;
+  const tx = tr.left + tr.width / 2;
+  const ty = movingUp ? tr.top + Math.min(12, tr.height * 0.25) : tr.bottom - Math.min(12, tr.height * 0.25);
+  let dt;
+  try { dt = new DataTransfer(); } catch { return { supported: false }; }
+  try {
+    dt.effectAllowed = 'move';
+    dt.dropEffect = 'move';
+    dt.setData('text/plain', itemId);
+  } catch {}
+  const makeEv = (type, x, y, related = null) => new DragEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    clientX: x,
+    clientY: y,
+    dataTransfer: dt,
+    relatedTarget: related
+  });
+  dragEl.dispatchEvent(makeEv('dragstart', sr.left + sr.width / 2, sr.top + sr.height / 2));
+  target.dispatchEvent(makeEv('dragenter', tx, ty, dragEl));
+  target.dispatchEvent(makeEv('dragover', tx, ty, dragEl));
+  target.dispatchEvent(makeEv('drop', tx, ty, dragEl));
+  dragEl.dispatchEvent(makeEv('dragend', tx, ty, target));
+  return { supported: true, ids: [...card.querySelectorAll('li[data-item-id]')].map((li) => li.dataset.itemId) };
+}
+
+function getReorderKeyboardTarget(itemId) {
+  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
+  if (!card) return null;
+  const list = [...card.querySelectorAll('li[data-item-id]')];
+  const li = list.find((el) => el.dataset.itemId === itemId);
+  if (!li) return null;
+  const candidate = li.matches('[aria-roledescription="sortable"]')
+    ? li
+    : li.querySelector('[aria-roledescription="sortable"], [role="button"][tabindex="0"]');
+  if (!candidate) return null;
+  candidate.focus();
+  return { ok: true, focused: document.activeElement === candidate };
 }
 
 async function execInTab(tabId, func, args = []) {
@@ -2176,6 +2238,57 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       { mode: 'center', steps: 8, holdMs: 40, stepMs: 12, holdEndMs: 28, waitMs: 220 },
       { mode: 'handle', steps: 6, holdMs: 36, stepMs: 10, holdEndMs: 26, waitMs: 190 }
     ];
+    const tryHtml5AndKeyboardFallback = async (itemId, targetIdx) => {
+      if (shouldStop()) return { stopped: true };
+      const prevOrder = cur;
+      const html5 = await execInTab(tabId, tryHtml5ReorderDrag, [itemId, targetIdx]).catch(() => null);
+      if (html5?.supported) {
+        const nextOrder = await waitReorderChange(tabId, prevOrder, 260, shouldStop);
+        if (shouldStop()) return { stopped: true };
+        if (nextOrder) {
+          cur = nextOrder;
+          return { moved: true, ids: nextOrder };
+        }
+        const after = await execInTab(tabId, getReorderIds).catch(() => null);
+        if (after && !sameOrder(after, prevOrder)) {
+          cur = after;
+          return { moved: true, ids: after };
+        }
+      }
+      // Keyboard fallback for @dnd-kit / ARIA-sortable items (Space -> ArrowUp/Down -> Space)
+      const curIdx = cur.indexOf(itemId);
+      const delta = targetIdx - curIdx;
+      if (curIdx >= 0 && delta !== 0 && !shouldStop()) {
+        const kb = await execInTab(tabId, getReorderKeyboardTarget, [itemId]).catch(() => null);
+        if (kb?.ok && kb.focused) {
+          const sendKey = async (key, code, vk) => {
+            await sendCdpCommand(tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
+            await sleep(16);
+            await sendCdpCommand(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
+            await sleep(24);
+          };
+          await sendKey(' ', 'Space', 32);
+          const up = delta < 0;
+          const steps = Math.abs(delta);
+          for (let k = 0; k < steps && !shouldStop(); k++) {
+            await sendKey(up ? 'ArrowUp' : 'ArrowDown', up ? 'ArrowUp' : 'ArrowDown', up ? 38 : 40);
+          }
+          await sendKey(' ', 'Space', 32);
+          const nextOrder = await waitReorderChange(tabId, prevOrder, 260, shouldStop);
+          if (shouldStop()) return { stopped: true };
+          if (nextOrder) {
+            cur = nextOrder;
+            return { moved: true, ids: nextOrder };
+          }
+          const after = await execInTab(tabId, getReorderIds).catch(() => null);
+          if (after && !sameOrder(after, prevOrder)) {
+            cur = after;
+            return { moved: true, ids: after };
+          }
+        }
+      }
+      return { moved: false };
+    };
 
     let isOrdered = sameOrder(cur, want);
     for (let pass = 0; pass < 4 && !isOrdered; pass++) {
@@ -2201,11 +2314,21 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           movedThisItem = true;
           passMoved = true;
         } else if (!direct.tooTall && pass === 0) {
+          // Clear any stuck Blink drag/hover state from the previous reorder drop before retrying strategies.
+          await cdpResetPointer(tabId);
+          await sleep(60);
           const retryDirect = await tryDragStrategies(itemId, targetIdx, firstTry.slice(1));
           if (retryDirect.stopped) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
           if (retryDirect.moved) {
             movedThisItem = true;
             passMoved = true;
+          } else {
+            const fb = await tryHtml5AndKeyboardFallback(itemId, targetIdx);
+            if (fb.stopped) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+            if (fb.moved) {
+              movedThisItem = true;
+              passMoved = true;
+            }
           }
         }
 
@@ -2248,7 +2371,12 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           // A long row can refuse an upward drag in a narrow viewport. The
           // opposite adjacent drag performs the same swap. Re-read after each.
           if (!adj.moved && !adj.stopped && cur[curIdx] === itemId && cur[stepIdx]) {
+            await cdpResetPointer(tabId);
+            await sleep(50);
             adj = await tryDragStrategies(cur[stepIdx], curIdx, orderedAdj);
+          }
+          if (!adj.moved && !adj.stopped && cur[curIdx] === itemId) {
+            adj = await tryHtml5AndKeyboardFallback(itemId, stepIdx);
           }
           if (adj.stopped) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
           if (!adj.moved) break;
