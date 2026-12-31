@@ -23,6 +23,7 @@ const liveStep = document.getElementById('liveStep');
 const liveProgress = document.getElementById('liveProgress');
 const liveType = document.getElementById('liveType');
 const liveResult = document.getElementById('liveResult');
+const liveScore = document.getElementById('liveScore');
 const liveTimer = document.getElementById('liveTimer');
 const liveDetail = document.getElementById('liveDetail');
 const liveSpeed = document.getElementById('liveSpeed');
@@ -180,6 +181,7 @@ function showLocalError(detailText, opts = {}) {
   liveType.textContent = '';
   liveResult.textContent = '';
   liveResult.className = 'chip result';
+  liveScore.textContent = '';
   liveTimer.textContent = '';
   setTextIfChanged(liveSpeed, '');
   liveDetail.textContent = detailText;
@@ -394,6 +396,9 @@ function render(state) {
   setTextIfChanged(liveResult, resultText);
   liveResult.classList.toggle('is-correct', s.result === 'correct');
   liveResult.classList.toggle('is-incorrect', s.result === 'incorrect');
+  const sc = Number.isFinite(s.scoreCorrect) ? s.scoreCorrect : 0;
+  const si = Number.isFinite(s.scoreIncorrect) ? s.scoreIncorrect : 0;
+  setTextIfChanged(liveScore, (sc + si) > 0 ? `✓ ${sc} · ✗ ${si}` : '');
   setTextIfChanged(liveDetail, s.text || 'Ready');
 
   let timerText = '';

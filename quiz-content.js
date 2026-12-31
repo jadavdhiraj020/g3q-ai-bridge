@@ -51,9 +51,14 @@
   };
   let settingsLoadedFromMessage = false;
   let hudCollapsed = false;
+  let hudPos = null;
   let errorDismissed = false;
   let lastErrorText = '';
   let lastFillKey = '';
+  let scoreCorrect = 0;
+  let scoreIncorrect = 0;
+  const scoredKeys = new Set();
+  let maxSeenQNum = 0;
 
   let statusObj = {
     step: 'idle',
@@ -62,6 +67,8 @@
     progress: '',
     qType: '',
     result: '',
+    scoreCorrect: 0,
+    scoreIncorrect: 0,
     startedAt: null,
     frozenMs: null,
     aiMs: null,
@@ -775,6 +782,7 @@
     try { observer.disconnect(); } catch {}
     try { chrome.runtime.onMessage.removeListener(onMessage); } catch {}
     try { window.removeEventListener('keydown', onShortcutKeyDown, true); } catch {}
+    try { window.removeEventListener('resize', onHudResize); } catch {}
     if (hudHost && hudHost.isConnected) {
       updateStatus({ step: 'error', text: 'Extension reloaded', error: 'Extension reloaded — press F5!' });
     }
@@ -792,11 +800,38 @@
     try { observer.disconnect(); } catch {}
     try { chrome.runtime.onMessage.removeListener(onMessage); } catch {}
     try { window.removeEventListener('keydown', onShortcutKeyDown, true); } catch {}
+    try { window.removeEventListener('resize', onHudResize); } catch {}
     try { hudHost?.remove(); } catch {}
     hudHost = null;
     hudRefs = null;
   };
   connectBridgePort();
+
+  const applyHudPos = (pos) => {
+    if (!hudHost) return;
+    if (!pos || !Number.isFinite(pos.left) || !Number.isFinite(pos.top)) {
+      hudHost.style.left = '';
+      hudHost.style.top = '';
+      hudHost.style.right = '';
+      hudHost.style.bottom = '';
+      return;
+    }
+    const rect = hudHost.getBoundingClientRect();
+    const maxLeft = Math.max(8, window.innerWidth - (rect.width || 352) - 8);
+    const maxTop = Math.max(8, window.innerHeight - (rect.height || 140) - 8);
+    const clampedLeft = Math.min(maxLeft, Math.max(8, Math.round(pos.left)));
+    const clampedTop = Math.min(maxTop, Math.max(8, Math.round(pos.top)));
+    hudPos = { left: clampedLeft, top: clampedTop };
+    hudHost.style.left = `${clampedLeft}px`;
+    hudHost.style.top = `${clampedTop}px`;
+    hudHost.style.right = 'auto';
+    hudHost.style.bottom = 'auto';
+  };
+  const onHudResize = () => {
+    if (tornDown || !hudPos || !hudHost || !hudHost.isConnected) return;
+    applyHudPos(hudPos);
+  };
+  window.addEventListener('resize', onHudResize);
 
   // Simple 2-key shortcuts that override page keyboard handlers on the quiz tab.
   const onShortcutKeyDown = (e) => {
@@ -870,7 +905,8 @@
     .hud[data-collapsed="true"] .hud-body { display: none; }
     .hud[data-collapsed="true"] .chevron { transform: rotate(-90deg); }
     .hud[data-collapsed="false"] .pill-meta { display: none; }
-    .hud-header { display: flex; align-items: center; gap: 8px; padding: 9px 12px; cursor: pointer; user-select: none; }
+    .hud-header { display: flex; align-items: center; gap: 8px; padding: 9px 12px; cursor: grab; user-select: none; touch-action: none; }
+    .hud-header.is-dragging { cursor: grabbing; }
     .hud-header:hover { background: rgba(255,255,255,0.05); }
     .hud-header:focus-visible, .btn:focus-visible { outline: 2px solid #93c5fd; outline-offset: -2px; }
     .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); flex: 0 0 auto; transform: scale(0.82); contain: paint; }
@@ -891,6 +927,7 @@
     .chip.result { font-weight: 700; }
     .chip.result.is-correct { background: rgba(22, 163, 74, 0.28); color: #86efac; border: 1px solid rgba(74, 222, 128, 0.35); }
     .chip.result.is-incorrect { background: rgba(220, 38, 38, 0.28); color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.35); }
+    .chip.score { margin-left: auto; background: rgba(255,255,255,0.08); color: #e2e8f0; border: 1px solid rgba(148,163,184,0.22); font-variant-numeric: tabular-nums; }
     .subtext { font-size: 11.5px; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
     .subtext:empty { display: none; }
     .timing-row { font-size: 10.5px; color: #94a3b8; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -955,7 +992,7 @@
       tabindex: '0',
       'aria-expanded': String(!hudCollapsed),
       'aria-controls': 'hudBody',
-      title: 'Expand/collapse HUD'
+      title: 'Click to expand/collapse · Drag to move · Double-click to reset position'
     });
     const dot = makeEl('span', { class: 'dot', 'aria-hidden': 'true' });
     const step = makeEl('span', { class: 'step-label', id: 'hudStep', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, 'Idle');
@@ -969,7 +1006,8 @@
     const progress = makeEl('span', { class: 'chip progress', id: 'hudProgress' });
     const qType = makeEl('span', { class: 'chip qtype', id: 'hudQType' });
     const resultBadge = makeEl('span', { class: 'chip result', id: 'hudResult' });
-    metaRow.append(progress, qType, resultBadge);
+    const scoreChip = makeEl('span', { class: 'chip score', id: 'hudScore' });
+    metaRow.append(progress, qType, resultBadge, scoreChip);
 
     const subtext = makeEl('div', { class: 'subtext', id: 'hudSubtext' });
     const timing = makeEl('div', { class: 'timing-row', id: 'hudTiming' });
@@ -999,6 +1037,7 @@
       progress,
       qType,
       resultBadge,
+      scoreChip,
       subtext,
       timing,
       errorBox,
@@ -1008,6 +1047,8 @@
       restartBtn
     };
 
+    let dragState = null;
+    let suppressNextClick = false;
     const toggleCollapse = () => {
       const hasError = statusObj.step === 'error';
       if (hasError) {
@@ -1015,20 +1056,75 @@
         errorDismissed = !errorDismissed;
         hudRefs.root.dataset.collapsed = String(errorDismissed);
         hudRefs.toggle.setAttribute('aria-expanded', String(!errorDismissed));
+        if (hudPos) requestAnimationFrame(() => applyHudPos(hudPos));
         return;
       }
       errorDismissed = false;
       hudCollapsed = !hudCollapsed;
       hudRefs.root.dataset.collapsed = String(hudCollapsed);
       hudRefs.toggle.setAttribute('aria-expanded', String(!hudCollapsed));
+      if (hudPos) requestAnimationFrame(() => applyHudPos(hudPos));
       if (!tornDown) {
         try { chrome.storage.local.set({ g3qHudCollapsed: hudCollapsed }); } catch {}
       }
     };
-    hudRefs.toggle.addEventListener('click', toggleCollapse);
+    hudRefs.toggle.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || !hudHost) return;
+      const rect = hudHost.getBoundingClientRect();
+      dragState = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        originLeft: rect.left,
+        originTop: rect.top,
+        moved: false
+      };
+      try { hudRefs.toggle.setPointerCapture(e.pointerId); } catch {}
+    });
+    hudRefs.toggle.addEventListener('pointermove', (e) => {
+      if (!dragState || e.pointerId !== dragState.pointerId) return;
+      const dx = e.clientX - dragState.startX;
+      const dy = e.clientY - dragState.startY;
+      if (!dragState.moved && Math.hypot(dx, dy) < 4) return;
+      if (!dragState.moved) {
+        dragState.moved = true;
+        hudRefs.toggle.classList.add('is-dragging');
+      }
+      applyHudPos({ left: dragState.originLeft + dx, top: dragState.originTop + dy });
+    });
+    const endDrag = (e) => {
+      if (!dragState || (e && e.pointerId !== dragState.pointerId)) return;
+      try { hudRefs.toggle.releasePointerCapture(dragState.pointerId); } catch {}
+      hudRefs.toggle.classList.remove('is-dragging');
+      if (dragState.moved) {
+        suppressNextClick = true;
+        if (!tornDown && hudPos) {
+          try { chrome.storage.local.set({ g3qHudPos: hudPos }); } catch {}
+        }
+      }
+      dragState = null;
+    };
+    hudRefs.toggle.addEventListener('pointerup', endDrag);
+    hudRefs.toggle.addEventListener('pointercancel', endDrag);
+    hudRefs.toggle.addEventListener('click', () => {
+      if (suppressNextClick) {
+        suppressNextClick = false;
+        return;
+      }
+      toggleCollapse();
+    });
+    hudRefs.toggle.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      hudPos = null;
+      applyHudPos(null);
+      if (!tornDown) {
+        try { chrome.storage.local.remove('g3qHudPos'); } catch {}
+      }
+    });
     hudRefs.toggle.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleCollapse(); }
     });
+    if (hudPos) requestAnimationFrame(() => applyHudPos(hudPos));
     hudRefs.startBtn.addEventListener('click', () => {
       if (!settings.enabled) safeSend({ type: 'SET_ENABLED', enabled: true });
     });
@@ -1083,14 +1179,18 @@
     if (prevStep !== s.step) hudRefs.root.dataset.step = s.step;
     setHudText(hudRefs.step, label);
     const resultText = s.result === 'correct' ? '✓ Correct' : (s.result === 'incorrect' ? '✗ Incorrect' : '');
+    const sc = Number.isFinite(s.scoreCorrect) ? s.scoreCorrect : 0;
+    const si = Number.isFinite(s.scoreIncorrect) ? s.scoreIncorrect : 0;
+    const scoreText = (sc + si) > 0 ? `✓ ${sc} · ✗ ${si}` : '';
     setHudText(hudRefs.pillMeta, s.step === 'error'
       ? [s.progress, 'View error'].filter(Boolean).join(' · ')
-      : [s.progress, resultText || shortType].filter(Boolean).join(' · '));
+      : [s.progress, resultText || shortType, scoreText].filter(Boolean).join(' · '));
     setHudText(hudRefs.progress, s.progress || '');
     setHudText(hudRefs.qType, shortType);
     setHudText(hudRefs.resultBadge, resultText);
     hudRefs.resultBadge.classList.toggle('is-correct', s.result === 'correct');
     hudRefs.resultBadge.classList.toggle('is-incorrect', s.result === 'incorrect');
+    setHudText(hudRefs.scoreChip, scoreText);
     setHudText(hudRefs.subtext, s.text || '');
     if (hudRefs.subtext.title !== (s.text || '')) hudRefs.subtext.title = s.text || '';
     if (hudRefs.timing) {
@@ -1127,6 +1227,7 @@
     hudRefs.stopBtn.disabled = !isOn;
     hudRefs.restartBtn.disabled = false;
     syncTimer();
+    if (hudPos) applyHudPos(hudPos);
   };
 
   const updateStatus = (patch) => {
@@ -1279,14 +1380,53 @@
     return { result, hasResultBtn };
   };
 
+  const resetQuizScore = (notify = false) => {
+    scoreCorrect = 0;
+    scoreIncorrect = 0;
+    scoredKeys.clear();
+    maxSeenQNum = 0;
+    statusObj = { ...statusObj, scoreCorrect: 0, scoreIncorrect: 0 };
+    if (notify) {
+      safeSend({ type: 'QUIZ_SCORE_UPDATE', scoreCorrect: 0, scoreIncorrect: 0 });
+    }
+  };
+
+  const recordQuizScore = (result) => {
+    if (result !== 'correct' && result !== 'incorrect') return;
+    const hdr = getQuestionNumber();
+    if (hdr && hdr.current > maxSeenQNum) maxSeenQNum = hdr.current;
+    let key = lastQKey || statusObj.progress || lastSignature || '';
+    if (!key && hdr) key = `${hdr.current}/${hdr.total}`;
+    if (!key) {
+      const card = getVisibleCard();
+      if (card) key = cleanText(getText(card)).slice(0, 80);
+    }
+    if (!key || scoredKeys.has(key)) return;
+    scoredKeys.add(key);
+    if (result === 'correct') scoreCorrect++;
+    else scoreIncorrect++;
+    statusObj = { ...statusObj, scoreCorrect, scoreIncorrect };
+    safeSend({ type: 'QUIZ_SCORE_UPDATE', scoreCorrect, scoreIncorrect });
+  };
+
   const checkForNewQuestion = (forceNotify = false) => {
     if (tornDown) return;
     if (!forceNotify && !settingsReady) return;
+    const liveHdr = getQuestionNumber();
+    if (liveHdr?.current === 1 && maxSeenQNum > 1) {
+      resetQuizScore(true);
+      updateStatus({ result: '', scoreCorrect: 0, scoreIncorrect: 0 });
+    } else if (liveHdr && liveHdr.current > maxSeenQNum) {
+      maxSeenQNum = liveHdr.current;
+    }
     // Detect visible Correct/Incorrect feedback modal and recover if View Result gets stuck on Checking.
     if (lastSignature !== 'RESULT_PAGE') {
       const fb = detectQuestionFeedback();
-      if (fb.result && statusObj.result !== fb.result) {
-        updateStatus({ result: fb.result });
+      if (fb.result) {
+        recordQuizScore(fb.result);
+        if (statusObj.result !== fb.result || statusObj.scoreCorrect !== scoreCorrect || statusObj.scoreIncorrect !== scoreIncorrect) {
+          updateStatus({ result: fb.result, scoreCorrect, scoreIncorrect });
+        }
       }
       if (fb.hasResultBtn && statusObj.step === 'checking' && /Loading next|Opening result/i.test(statusObj.text || '')) {
         if (!resultModalSeenAt) {
@@ -1294,7 +1434,7 @@
         } else if (Date.now() - resultModalSeenAt >= 2500) {
           resultModalSeenAt = 0;
           const frozenMs = statusObj.startedAt ? Date.now() - statusObj.startedAt : statusObj.frozenMs;
-          updateStatus({ step: 'done', text: 'Click View Result', error: '', startedAt: null, frozenMs, result: fb.result || statusObj.result });
+          updateStatus({ step: 'done', text: 'Click View Result', error: '', startedAt: null, frozenMs, result: fb.result || statusObj.result, scoreCorrect, scoreIncorrect });
         }
       } else {
         resultModalSeenAt = 0;
@@ -1307,7 +1447,8 @@
           lastSignature = '';
           lastResultPath = '';
           cachedHeaderEl = null;
-          updateStatus({ step: 'idle', text: settings.enabled ? 'Watching questions…' : 'Ready (Alt+Z to Start)', error: '', progress: '', qType: '', result: '', startedAt: null, frozenMs: null });
+          resetQuizScore(true);
+          updateStatus({ step: 'idle', text: settings.enabled ? 'Watching questions…' : 'Ready (Alt+Z to Start)', error: '', progress: '', qType: '', result: '', scoreCorrect: 0, scoreIncorrect: 0, startedAt: null, frozenMs: null });
         }
         return;
       }
@@ -1387,6 +1528,12 @@
       }
     }
 
+    if (q.questionNumber?.current === 1 && maxSeenQNum > 1) {
+      resetQuizScore(true);
+    }
+    if (q.questionNumber?.current > maxSeenQNum) {
+      maxSeenQNum = q.questionNumber.current;
+    }
     lastSignature = q.signature;
     lastResultPath = '';
     lastQKey = curQKey;
@@ -1505,6 +1652,8 @@
             patch.result = '';
           }
         }
+        if (patch.scoreCorrect === undefined) patch.scoreCorrect = scoreCorrect;
+        if (patch.scoreIncorrect === undefined) patch.scoreIncorrect = scoreIncorrect;
         updateStatus(patch);
       } else {
         setStatus(msg.text || '');
@@ -1570,7 +1719,7 @@
   };
   chrome.runtime.onMessage.addListener(onMessage);
 
-  chrome.storage.local.get(['g3qBridgeSettings', 'g3qHudCollapsed'], (res) => {
+  chrome.storage.local.get(['g3qBridgeSettings', 'g3qHudCollapsed', 'g3qHudPos'], (res) => {
     if (tornDown) return;
     settingsReady = true;
     if (chrome.runtime?.lastError) {
@@ -1583,6 +1732,9 @@
     }
     if (res && typeof res.g3qHudCollapsed === 'boolean') {
       hudCollapsed = res.g3qHudCollapsed;
+    }
+    if (res && res.g3qHudPos && Number.isFinite(res.g3qHudPos.left) && Number.isFinite(res.g3qHudPos.top)) {
+      hudPos = { left: res.g3qHudPos.left, top: res.g3qHudPos.top };
     }
     ensureWidget();
     if (!settingsLoadedFromMessage && statusObj.step === 'idle') {

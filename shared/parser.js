@@ -287,6 +287,78 @@
     return lines.join('\n');
   }
 
+  function formatFollowUpPrompt(q) {
+    const lines = [
+      'New question only. Think silently, reply in ONE plain-text code block only (no explanation, no added [1]/URL/Source:, keep literal option text & punctuation).',
+      `Format: ${buildFormatSpec(q)}`,
+      `Type: ${q.type}`,
+      `Q: ${q.question}`
+    ];
+    appendPromptLists(lines, q);
+    if (hasIndicScript(q)) lines.push(buildScriptRule(q));
+    return lines.join('\n');
+  }
+
+  function formatParsedForVerify(q, parsed) {
+    if (!q || !parsed) return '';
+    if (q.type === 'Fill in the blank' && Array.isArray(parsed.picks)) {
+      return parsed.picks
+        .map((p, i) => `Blank ${p.blankNumber || i + 1}: ${p.optionText}`)
+        .join('\n');
+    }
+    if (q.type === 'Match' && Array.isArray(parsed.pairs)) {
+      return parsed.pairs.map((p) => `${p.rowText} -> ${p.optionText}`).join('\n');
+    }
+    if (q.type === 'Reorder' && Array.isArray(parsed.orderNumbers)) {
+      return parsed.orderNumbers.join(' -> ');
+    }
+    return String(parsed.optionText || parsed.answer || '');
+  }
+
+  function buildVerifyPrompt(q, parsed) {
+    const candidate = formatParsedForVerify(q, parsed);
+    const lines = [
+      'Quick double-check: verify every blank, pair, or order below against the question and options (check facts, negations, units, and exact direction). If completely right, repeat it verbatim. If anything is wrong, fix it. Reply with ONE plain-text code block only (no explanation).',
+      `Format: ${buildFormatSpec(q)}`,
+      `Type: ${q.type}`,
+      `Q: ${q.question}`
+    ];
+    appendPromptLists(lines, q);
+    lines.push('Candidate answer:');
+    lines.push(candidate);
+    if (hasIndicScript(q)) lines.push(buildScriptRule(q));
+    return lines.join('\n');
+  }
+
+  function isSameParsedAnswer(q, a, b) {
+    if (!q || !a || !b) return false;
+    if (q.type === 'Fill in the blank') {
+      const pa = a.picks || [];
+      const pb = b.picks || [];
+      if (pa.length !== pb.length) return false;
+      return pa.every((x, i) =>
+        (x.blankNumber || i + 1) === (pb[i].blankNumber || i + 1) &&
+        norm(x.optionText) === norm(pb[i].optionText)
+      );
+    }
+    if (q.type === 'Match') {
+      const pa = a.pairs || [];
+      const pb = b.pairs || [];
+      if (pa.length !== pb.length) return false;
+      return pa.every((x, i) =>
+        norm(x.rowText) === norm(pb[i].rowText) &&
+        norm(x.optionText) === norm(pb[i].optionText)
+      );
+    }
+    if (q.type === 'Reorder') {
+      const oa = a.orderNumbers || [];
+      const ob = b.orderNumbers || [];
+      if (oa.length !== ob.length) return false;
+      return oa.every((v, i) => v === ob[i]);
+    }
+    return norm(a.optionText || a.answer || '') === norm(b.optionText || b.answer || '');
+  }
+
   function buildRetryPrompt(q, reason) {
     const raw = String(reason || '').trim();
     const isNoAnswer = /empty\s+answer|no\s+answer|timed?\s*out|timeout|aborted|no\s+response/i.test(raw);
@@ -1802,6 +1874,10 @@
     sameSymbols,
     countBlanksInQuestion,
     formatPrompt,
+    formatFollowUpPrompt,
+    formatParsedForVerify,
+    buildVerifyPrompt,
+    isSameParsedAnswer,
     buildRetryPrompt,
     buildMasterPrompt,
     stripCodeFence,

@@ -515,15 +515,15 @@ function toUserError(err) {
   if (/grant access|permission/i.test(m)) return 'Site access is missing — open the popup and click Grant Access for your AI.';
   if (/invalid custom ai url|invalid url|valid domain|enter your custom ai url|url scheme is not allowed|only http/i.test(m)) return 'Check your Custom AI URL for typos (example: https://grok.com or http://localhost:3000), then click Save & Connect.';
   if (/rate limit|too many requests|quota exceeded|(?:usage|rate|daily|plan|free|plus|pro)\s+limit|reached your .* limit|hit .* limit/i.test(m)) return 'AI limit reached — wait a moment or switch to another AI in the popup.';
-  if (/input box not found|log in|sign in|session expired|unauthorized/i.test(m)) return 'AI chat box not found — open the AI tab, sign in if needed, start a chat, then press Restart (Alt+Shift+R).';
-  if (/could not (?:enter|paste) prompt/i.test(m)) return 'Could not type into the AI box — click inside the AI chat box once, then press Restart (Alt+Shift+R).';
-  if (/conversation changed|conversation cleared|ai tab changed/i.test(m)) return 'The AI tab switched chats or reloaded — keep it on one chat, then press Restart (Alt+Shift+R).';
-  if (/target closed|no tab with given id|frame was detached/i.test(m)) return 'The quiz or AI tab closed — reopen it, then press Restart (Alt+Shift+R).';
-  if (/message port closed|receiving end does not exist|context invalidated|could not establish connection/i.test(m)) return 'Tab lost connection — reload the quiz/AI tab (F5), then press Restart (Alt+Shift+R).';
+  if (/input box not found|log in|sign in|session expired|unauthorized/i.test(m)) return 'AI chat box not found — open the AI tab, sign in if needed, start a chat, then press Restart (Alt+C).';
+  if (/could not (?:enter|paste) prompt/i.test(m)) return 'Could not type into the AI box — click inside the AI chat box once, then press Restart (Alt+C).';
+  if (/conversation changed|conversation cleared|ai tab changed/i.test(m)) return 'The AI tab switched chats or reloaded — keep it on one chat, then press Restart (Alt+C).';
+  if (/target closed|no tab with given id|frame was detached/i.test(m)) return 'The quiz or AI tab closed — reopen it, then press Restart (Alt+C).';
+  if (/message port closed|receiving end does not exist|context invalidated|could not establish connection/i.test(m)) return 'Tab lost connection — reload the quiz/AI tab (F5), then press Restart (Alt+C).';
   if (/cannot access contents|debugger attach failed|cannot attach to this target/i.test(m)) return 'Cannot connect to that tab — reload it (F5) and avoid chrome:// pages.';
-  if (/still stopping/i.test(m)) return 'AI is still finishing the last reply — wait 2 seconds, then press Restart (Alt+Shift+R).';
+  if (/still stopping/i.test(m)) return 'AI is still finishing the last reply — wait 2 seconds, then press Restart (Alt+C).';
   if (/timed out waiting for .* answer/i.test(m)) return 'AI took too long to reply — check the chat before restarting Auto.';
-  return m.replace(/\b(?:click|tap|press)\s+Retry\b/gi, 'press Restart (Alt+Shift+R)') || 'Check the chat and quiz before restarting Auto.';
+  return m.replace(/\b(?:click|tap|press)\s+Retry\b/gi, 'press Restart (Alt+C)') || 'Check the chat and quiz before restarting Auto.';
 }
 
 const detachPromises = new Map();
@@ -2222,6 +2222,8 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     }
     state.submitted = true;
     emitStatus({ step: 'checking', text: 'Checking answer…', error: '', aiMs, fillMs }, tabId);
+    // Pre-warm the AI tab while the quiz grades the current answer so the next question starts immediately.
+    if (typeof prewarmAiTab === 'function') prewarmAiTab(getActiveProviderId(), settings.customAiUrl).catch(() => {});
   }
 
   if (!settings.autoNext) {
@@ -2261,6 +2263,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   const totalMs = Date.now() - questionStartedAt;
   logTiming(totalMs);
   emitStatus({ step: 'checking', text: isResultBtn ? 'Opening result…' : 'Loading next…', error: '', aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
+  if (!isResultBtn && typeof prewarmAiTab === 'function') prewarmAiTab(getActiveProviderId(), settings.customAiUrl).catch(() => {});
   // Confirm Next / View Result click actually took effect (cancelled immediately if NEW_QUESTION arrives!)
   if (shouldStop() || lastQuestionByTab.get(tabId)?.signature !== question.signature) return;
   let superseded = false;
@@ -2776,7 +2779,7 @@ function primeAiTabIfNeeded(aiTab, info, customAiUrl, isCancelled = null) {
   return p;
 }
 
-async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerId = getActiveProviderId(), customAiUrl = settings.customAiUrl) {
+async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerId = getActiveProviderId(), customAiUrl = settings.customAiUrl, opts = {}) {
   const info = getProviderInfo(providerId);
   const permOk = await hasHostPermissionForProvider(info.id, customAiUrl);
   if (!permOk) {
@@ -2821,15 +2824,20 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
   activeAiTabId = aiTab.id;
   try {
     const primeKey = getMasterPromptKey(currentTab.url);
+    const wasAlreadyPrimed = masterPromptSentByTab.get(aiTab.id) === primeKey;
     if (typeof self.G3QBridgeParser?.buildMasterPrompt === 'function' &&
-        masterPromptSentByTab.get(aiTab.id) !== primeKey &&
+        !wasAlreadyPrimed &&
         !(info.id === 'google-ai' && googleFallbackPrimes.get(aiTab.id) === primeKey)) {
       emitStatus({ step: 'asking', text: `Priming ${info.short || info.label}…` });
       await primeAiTabIfNeeded(currentTab, info, customAiUrl, isCancelled);
     }
+    const effectivePrompt = (wasAlreadyPrimed && opts?.preferShortFollowUp && opts?.question &&
+      typeof self.G3QBridgeParser?.formatFollowUpPrompt === 'function')
+      ? self.G3QBridgeParser.formatFollowUpPrompt(opts.question)
+      : prompt;
     const res = await withAiTabLock(aiTab.id, () => {
       if (isCancelled?.()) throw Object.assign(new Error('Cancelled'), { cancelled: true });
-      return sendToAiTabWithFallback(aiTab.id, prompt, stopFirst, isCancelled, info.id, customAiUrl);
+      return sendToAiTabWithFallback(aiTab.id, effectivePrompt, stopFirst, isCancelled, info.id, customAiUrl);
     });
     if (!res || !res.ok) {
       const errMsg = res?.error || `${info.short || info.label} returned no answer.`;
@@ -3116,7 +3124,10 @@ async function handleAutoQuestion(tabId, question) {
       let rawAnswer;
       const askStartedAt = Date.now();
       try {
-        rawAnswer = await askAiTab(promptToSend, stopFirst, isCancelled, provId, runCustomUrl);
+        rawAnswer = await askAiTab(promptToSend, stopFirst, isCancelled, provId, runCustomUrl, {
+          preferShortFollowUp: !isRetry && promptToSend === question.prompt,
+          question
+        });
         lastAiMs = Date.now() - askStartedAt;
       } catch (askErr) {
         lastAiMs = Date.now() - askStartedAt;
@@ -3157,6 +3168,41 @@ async function handleAutoQuestion(tabId, question) {
         promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, parseErr.message);
         stopFirst = false;
         continue;
+      }
+
+      if (isCancelled()) return;
+      adoptSameQuestionReload();
+
+      // Quick second-pass verification only on tricky question types (Fill, Match, Reorder).
+      const isTrickyType = qType === 'Fill in the blank' || qType === 'Match' || qType === 'Reorder';
+      if (isTrickyType && typeof self.G3QBridgeParser?.buildVerifyPrompt === 'function' && settings.doubleCheck !== false) {
+        if (lastQuestionByTab.get(tabId)?.signature !== question.signature) {
+          if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
+          return;
+        }
+        await emitStatus({ step: 'checking', text: `Double-checking ${qType}…`, error: '', progress, qType, startedAt, frozenMs: null, aiMs: lastAiMs, fillMs: null }, tabId);
+        const verifyStartedAt = Date.now();
+        try {
+          const verifyPrompt = self.G3QBridgeParser.buildVerifyPrompt(question, parsed);
+          const verifyRaw = await askAiTab(verifyPrompt, false, isCancelled, provId, runCustomUrl);
+          lastAiMs = (lastAiMs || 0) + (Date.now() - verifyStartedAt);
+          if (isCancelled()) return;
+          adoptSameQuestionReload();
+          if (lastQuestionByTab.get(tabId)?.signature !== question.signature) {
+            if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
+            return;
+          }
+          const verified = self.G3QBridgeParser.parseAnswer(question, verifyRaw);
+          if (verified && typeof self.G3QBridgeParser?.isSameParsedAnswer === 'function' &&
+              !self.G3QBridgeParser.isSameParsedAnswer(question, parsed, verified)) {
+            parsed = verified;
+          }
+        } catch (verifyErr) {
+          if (isCancelled()) return;
+          lastAiMs = (lastAiMs || 0) + (Date.now() - verifyStartedAt);
+          // Safe fallback: if double-check fails/times out/is unparseable, keep Pass 1's valid answer.
+          console.warn('[G3Q Verify] Keeping initial answer:', verifyErr?.message || verifyErr);
+        }
       }
 
       if (isCancelled()) return;
@@ -3541,6 +3587,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     } else {
       emitStatus({ step: 'error', text: 'Copy failed', error: 'Click the quiz page and try Copy again.', progress: questionProgress(msg.question), qType: msg.question?.type || '', startedAt: null, frozenMs: null }, senderTabId);
     }
+    sendResponse({ ok: true });
+    return;
+  }
+
+  if (msg.type === 'QUIZ_SCORE_UPDATE') {
+    if (!isQuizSender) return;
+    const sc = Number.isFinite(msg.scoreCorrect) && msg.scoreCorrect >= 0 ? Math.floor(msg.scoreCorrect) : 0;
+    const si = Number.isFinite(msg.scoreIncorrect) && msg.scoreIncorrect >= 0 ? Math.floor(msg.scoreIncorrect) : 0;
+    emitStatus({ scoreCorrect: sc, scoreIncorrect: si }, senderTabId);
     sendResponse({ ok: true });
     return;
   }
