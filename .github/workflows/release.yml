@@ -28,6 +28,7 @@ jobs:
           node tests/multiple-answer-safety-test.cjs
           node tests/negation-accuracy-test.cjs
           node tests/parser-speed-safety-test.cjs
+          node tests/pipeline-metrics-test.cjs
           node tests/prewarm-ai-tab-test.cjs
           node tests/prime-failure-test.cjs
           node tests/prompt-literal-accuracy-test.cjs

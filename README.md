@@ -115,6 +115,7 @@ node tests/live-parser-bugs-test.cjs   # 28 simulated AI noise/citation/URL/reor
 node tests/multiple-answer-safety-test.cjs # conflicting blocks and search-only replies
 node tests/negation-accuracy-test.cjs  # ambiguous double negatives
 node tests/parser-speed-safety-test.cjs # Match table and duplicate-option checks
+node tests/pipeline-metrics-test.cjs  # benchmark summary calculations
 node tests/prompt-literal-accuracy-test.cjs # preserve literal answer text in prompts
 node tests/prime-failure-test.cjs      # unrecoverable AI priming errors
 node tests/provider-selection-test.cjs  # provider tab scoring
@@ -177,7 +178,20 @@ The ten-question Chromium simulation used the same quiz and scripted ChatGPT rep
 
 To reproduce the isolated reorder comparison from a Git checkout with history, run `node tests/benchmark-reorder.cjs --baseline`. The test simulates a visible tab and checks the returned order. Timing and polling counts vary with the machine. Run `node tests/browser-bridge-test.cjs` for end-to-end timing and set `TRACE_QUIZ=1` to trace the simulated questions.
 
-The release workflow runs 23 Node suites and controlled browser checks before packaging. A failed check blocks that release. Live provider logins and the live G3Q site are outside this test coverage.
+For repeated controlled timing, run `CHROME_PATH=/usr/bin/chromium node tests/benchmark-pipeline.cjs 3` on Linux, or set `CHROME_PATH` to your Chromium executable. It checks ten correct answers per run and reports median, p95 and maximum total, AI, fill and submit times by question type. Total includes submission. These scripted simulations do not measure live AI latency or accuracy.
+
+One local comparison used three runs per revision on the same machine. The two sets were run sequentially, so normal timing variation is possible. AI time includes priming when needed.
+
+| Controlled measurement | `4637274` | `03bd62b` |
+| --- | --- | --- |
+| Correct answers | 30/30 | 30/30 |
+| Median total per question | 1,320 ms | 1,330 ms |
+| p95 total per question | 2,408 ms | 2,419 ms |
+| Questions submitted within 2 seconds | 27/30 | 27/30 |
+
+These runs establish no overall speed improvement. They do not establish a worst-case 2-second limit or live-provider accuracy.
+
+The release workflow runs 24 Node suites and controlled browser checks before packaging. A failed check blocks that release. Live provider logins and the live G3Q site are outside this test coverage.
 
 ### Historical baseline
 | Suite | Score | Speed | Errors |

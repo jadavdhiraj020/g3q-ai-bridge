@@ -1,0 +1,11 @@
+const assert = require('node:assert/strict');
+const { parseTimings, percentile, summarize } = require('./benchmark-pipeline.cjs');
+const rows = parseTimings('[G3Q Timing] Multiple choice total=1200ms ai=900ms fill=50ms submit=20ms\n[G3Q Timing] Match total=2400ms ai=1000ms fill=800ms submit=100ms\n');
+assert.equal(rows.length, 2);
+assert.equal(percentile([5, 1, 3, 2, 4], 0.5), 3);
+assert.equal(percentile([5, 1, 3, 2, 4], 0.95), 5);
+const summary = summarize(rows);
+assert.equal(summary.totalAtMost2Seconds, 1);
+assert.deepEqual(summary.stages.total, { medianMs: 1200, p95Ms: 2400, maxMs: 2400 });
+assert.throws(() => summarize([]), /No timings/);
+console.log('Pipeline metrics: 6 passed');
