@@ -145,6 +145,43 @@ const notify = (pageId, signature) => receive({ type: 'NEW_QUESTION', question: 
     assert(!/detectDeepSeekInlineRateLimit\(/.test(body), `${file} readRecoveredAnswer must not call detectDeepSeekInlineRateLimit`);
   }
 
+  // The reload fallback receives a message envelope, not a question.
+  // A newer event, Stop, a failed load or an existing submission wins.
+  const previous = { signature: 'resume-1', pageId: 40, prompt: 'Q1' };
+  const fresh = { ...previous, pageId: 50, practiceQuiz: true };
+  const resumed = [];
+  const live = vm.runInContext('lastQuestionByTab', worker);
+  const sent = vm.runInContext('submittedQuestionByTab', worker);
+  live.set(12, previous);
+  vm.runInContext("busy = false; settings.enabled = true; debuggerCanceled = false;", worker);
+  const recover = () => worker.resumeQuizAfterReload(12, previous, vm.runInContext('autoRunId', worker), true);
+  const originalWait = worker.waitForTabComplete;
+  worker.handleAutoQuestion = async (id, question) => resumed.push(question);
+  chrome.tabs.get = async id => ({ id, url: 'https://quiz.g3q.ai/practice-quiz', incognito: false, status: 'complete' });
+  worker.waitForTabComplete = async () => false;
+  chrome.tabs.sendMessage = async () => ({ question: fresh });
+  await recover();
+  worker.waitForTabComplete = async () => true;
+  sent.set(12, previous.signature);
+  await recover();
+  sent.delete(12);
+  chrome.tabs.sendMessage = async () => ({ question: { ...fresh, pageId: 30 } });
+  await recover();
+  chrome.tabs.sendMessage = async () => { worker.cancelRuns(); return { question: fresh }; };
+  await recover();
+  chrome.tabs.sendMessage = async () => { live.set(12, { ...fresh, pageId: 60 }); return { question: fresh }; };
+  await recover();
+  assert.equal(live.get(12).pageId, 60);
+  assert.equal(resumed.length, 0);
+  live.set(12, previous);
+  chrome.tabs.sendMessage = async () => ({ question: fresh });
+  await recover();
+  assert.equal(resumed.length, 1);
+  assert.equal(resumed[0], fresh);
+  assert.equal(fresh.sharePractice, true);
+  worker.waitForTabComplete = originalWait;
+  console.log('Reload fallback envelope and stale response checks passed');
+
   // R4: restartAutoOnTab never erases submittedQuestionByTab when signature matches the live question
   const r4Q = { pageId: 50, signature: 'r4-sig', type: 'Multiple choice', question: 'Q?', options: ['A', 'B'] };
   let r4Handled = 0;

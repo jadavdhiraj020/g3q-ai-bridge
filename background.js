@@ -4093,6 +4093,36 @@ function readPracticeKey(tabId, q) {
   return { type: 'pick', optionText: labels[0], optionIndex: q.options.indexOf(labels[0]) };
 }
 
+function setPracticeScope(tab, question) {
+  // Extension storage is shared with incognito in spanning mode.
+  question.sharePractice = tab.incognito === false && question.practiceQuiz === true &&
+    /^https:\/\/quiz\.g3q\.ai\/practice-quiz\/?(?:[?#]|$)/.test(tab.url) && !question.hasMedia;
+}
+
+// A fresh content script normally announces the new card. Only poll as a
+// fallback if the original run still owns this recovery and nobody resumed.
+async function resumeQuizAfterReload(tabId, previous, runId, loading) {
+  const stale = () => runId !== autoRunId || !settings.enabled || !isAutoMode() || debuggerCanceled;
+  const superseded = () => stale() || busy || pendingByTab.has(tabId) || lastHandledByTab.has(tabId) ||
+    lastQuestionByTab.get(tabId) !== previous || submittedQuestionByTab.get(tabId) === previous.signature;
+
+  if (loading) {
+    if (!await waitForTabComplete(tabId, 4000, stale)) return;
+  } else {
+    await sleep(350);
+  }
+  if (superseded()) return;
+  const tab = await chrome.tabs.get(tabId);
+  if (superseded() || tab.discarded || tab.pendingUrl || tab.status === 'loading' || !isQuizUrl(tab.url)) return;
+  const response = await getCurrentQuestionWithInject(tabId);
+  const fresh = response?.question;
+  if (superseded() || !fresh?.signature || !fresh.prompt || !Number.isFinite(fresh.pageId) ||
+      fresh.pageId < previous.pageId || submittedQuestionByTab.get(tabId) === fresh.signature) return;
+  setPracticeScope(tab, fresh);
+  lastQuestionByTab.set(tabId, fresh);
+  await handleAutoQuestion(tabId, fresh);
+}
+
 const quizReloadRecoverMap = new Map();
 
 // Keep transport failures distinct from invalid answers. The first usable
@@ -4474,6 +4504,7 @@ async function handleAutoQuestion(tabId, question) {
       (!!err?.quizReloaded || (inQuizStep && /receiving end does not exist|message port closed|could not establish connection|frame was detached/i.test(String(err?.message || err))));
     if (isQuizReloadErr) {
       const liveTab = await chrome.tabs.get(tabId).catch(() => null);
+      if (isCancelled() || lastQuestionByTab.get(tabId) !== question) return;
       const now = Date.now();
       for (const [k, rec] of quizReloadRecoverMap.entries()) {
         if (now - rec.at > 15000) quizReloadRecoverMap.delete(k);
@@ -4481,31 +4512,12 @@ async function handleAutoQuestion(tabId, question) {
       const rKey = `${tabId}|${question.signature}`;
       const prevRec = quizReloadRecoverMap.get(rKey);
       const count = prevRec && (now - prevRec.at <= 15000) ? prevRec.count : 0;
-      if (liveTab && !liveTab.discarded && count < 3) {
+      if (liveTab && isQuizUrl(liveTab.url) && !liveTab.discarded && count < 3) {
         quizReloadRecoverMap.set(rKey, { count: count + 1, at: now });
         if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
         await emitStatus({ step: 'idle', text: 'Quiz refreshed — resuming…', error: '', progress, qType, startedAt: null, frozenMs: null }, tabId);
-        const expectSig = question.signature;
-        const tabIsLoading = liveTab.status === 'loading' || !!liveTab.pendingUrl;
-        const selfCheckRun = autoRunId;
-        (async () => {
-          try {
-            const isStale = () => selfCheckRun !== autoRunId || !settings.enabled || !isAutoMode() || debuggerCanceled;
-            if (tabIsLoading) {
-              await waitForTabComplete(tabId, 4000, isStale);
-            } else {
-              await sleep(350);
-            }
-            if (isStale() || busy || pendingByTab.has(tabId)) return;
-            if (lastHandledByTab.get(tabId) || submittedQuestionByTab.get(tabId) === expectSig) return;
-            const q = await getCurrentQuestionWithInject(tabId).catch(() => null);
-            if (isStale() || busy || pendingByTab.has(tabId)) return;
-            if (lastHandledByTab.get(tabId) || submittedQuestionByTab.get(tabId) === expectSig) return;
-            if (!q || submittedQuestionByTab.get(tabId) === q.signature) return;
-            lastQuestionByTab.set(tabId, q);
-            handleAutoQuestion(tabId, q);
-          } catch {}
-        })();
+        resumeQuizAfterReload(tabId, question, myRunId, liveTab.status === 'loading' || !!liveTab.pendingUrl)
+          .catch(err => console.warn('[G3Q] Quiz recovery interrupted', err));
         return;
       }
     }
@@ -4567,6 +4579,8 @@ async function getCurrentQuestionWithInject(tabId) {
     return await chrome.tabs.sendMessage(tabId, request);
   } catch (err) {
     if (/receiving end does not exist/i.test(String(err && err.message || err))) {
+      const tab = await chrome.tabs.get(tabId);
+      if (tab.discarded || tab.pendingUrl || !isQuizUrl(tab.url)) throw err;
       await chrome.scripting.executeScript({ target: { tabId }, files: ['shared/parser.js', 'quiz-content.js'] });
       return await chrome.tabs.sendMessage(tabId, request);
     }
@@ -4829,9 +4843,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'NEW_QUESTION') {
     if (!isQuizSender) return;
     if (senderTabId == null || !msg.question?.signature) return;
-    // Extension storage is shared with incognito in spanning mode.
-    msg.question.sharePractice = sender.tab.incognito === false && msg.question.practiceQuiz === true &&
-      /^https:\/\/quiz\.g3q\.ai\/practice-quiz\/?(?:[?#]|$)/.test(sender.tab.url) && !msg.question.hasMedia;
+    setPracticeScope(sender.tab, msg.question);
     const previous = lastQuestionByTab.get(senderTabId);
     if (previous && previous.pageId > msg.question.pageId) return;
     if (previous && previous.pageId < msg.question.pageId) {
