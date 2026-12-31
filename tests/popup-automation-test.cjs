@@ -51,7 +51,7 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
     await page.evaluate(() => change({ g3qBridgeStatus: { newValue: {
       step: 'error', manualReview: false, error: 'AI is unavailable'
     } } }, 'session'));
-    assert(await page.isVisible('#retryBtn'));
+    assert.equal(await page.locator('#retryBtn').count(), 0);
     console.log('PASS: automation summary, unpinned start, immediate pause and manual clipboard');
   } finally {
     await browser.close();

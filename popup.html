@@ -55,8 +55,6 @@
     .live-speed:empty { display: none; }
     .live-err { margin-top: 6px; padding: 6px 8px; border-radius: 7px; background: rgba(127,29,29,.48); border: 1px solid rgba(248,113,113,.45); color: #fee2e2; font-size: 11px; overflow-wrap: anywhere; }
     .live-err[hidden] { display: none; }
-    .retry-btn { margin-top: 6px; min-height: 28px; background: #b91c1c; color: #fff; border: 0; border-radius: 6px; padding: 5px 10px; font: 600 11px system-ui, sans-serif; cursor: pointer; }
-    .retry-btn:hover { background: #991b1b; }
     @keyframes pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.85); } }
     @keyframes spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) { .dot { animation: none !important; } *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; } }
@@ -246,7 +244,6 @@
     <div id="liveSpeed" class="live-speed" aria-hidden="true"></div>
     <div id="liveErrBox" class="live-err" hidden>
       <div id="liveErrText" role="alert"></div>
-      <button id="retryBtn" class="retry-btn" type="button">↻ Retry</button>
     </div>
   </div>
 

@@ -836,8 +836,6 @@
     .btn-copy:hover { background: #475569; }
     .btn-fill { background: #1d4ed8; }
     .btn-fill:hover { background: #1e40af; }
-    .btn-retry { align-self: flex-start; background: #b91c1c; padding: 5px 10px; }
-    .btn-retry:hover { background: #991b1b; }
     @keyframes pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.85); } }
     @keyframes spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) {
@@ -850,7 +848,7 @@
   const ensureWidget = () => {
     if (tornDown) return;
     if (hudHost && hudHost.isConnected) return;
-    if (!document.body) return;
+    if (!document.body || !document.querySelector('[data-quiz-question-card]')) return;
     // Remove any orphaned HUD left behind by a reloaded extension world before re-injecting
     const existing = document.getElementById('g3q-ai-bridge-widget');
     if (existing) existing.remove();
@@ -905,8 +903,7 @@
 
     const errorBox = makeEl('div', { class: 'error-box', id: 'hudErrorBox', hidden: '' });
     const errorText = makeEl('p', { class: 'error-text', id: 'hudErrorText', role: 'alert', 'aria-atomic': 'true' });
-    const retryBtn = makeEl('button', { class: 'btn btn-retry', id: 'hudRetryBtn', type: 'button', 'aria-label': 'Retry current question' }, '↻ Retry');
-    errorBox.append(errorText, retryBtn);
+    errorBox.append(errorText);
 
     const controls = makeEl('div', { class: 'controls' });
     const autoBtn = makeEl('button', { class: 'btn btn-toggle', id: 'hudAutoBtn', type: 'button', 'aria-label': 'Start or pause G3Q Auto', 'aria-pressed': String(!!settings.enabled) }, 'Start');
@@ -932,7 +929,6 @@
       timing,
       errorBox,
       errorText,
-      retryBtn,
       autoBtn,
       copyBtn,
       fillBtn
@@ -962,14 +958,6 @@
     hudRefs.autoBtn.addEventListener('click', () => safeSend({ type: 'SET_ENABLED', enabled: !settings.enabled }));
     hudRefs.copyBtn.addEventListener('click', () => { if (!tornDown) copyCurrentPrompt(true); });
     hudRefs.fillBtn.addEventListener('click', () => safeSend({ type: 'FILL_FROM_CLIPBOARD' }));
-    hudRefs.retryBtn.addEventListener('click', () => {
-      if (statusObj.step === 'error' && isCopyError(statusObj)) {
-        copyCurrentPrompt(true);
-        return;
-      }
-      safeSend({ type: 'RETRY_CURRENT_QUESTION' });
-    });
-
     lastTimerKey = '';
     renderHud();
   };
@@ -977,7 +965,6 @@
   const setHudText = (el, val) => { if (el.textContent !== val) el.textContent = val; };
   let lastTimerKey = '';
 
-  const isCopyError = (s) => /copy failed|copy prompt|click.*copy again/i.test(`${s?.text || ''} ${s?.error || ''}`);
   const syncTimer = () => {
     const isWorking = !!(statusObj.startedAt && !['idle', 'done', 'error'].includes(statusObj.step));
     const key = `${statusObj.step}|${statusObj.frozenMs ?? ''}|${statusObj.lastTotalMs ?? ''}|${isWorking ? statusObj.startedAt : ''}`;
@@ -1049,13 +1036,6 @@
     }
     if (hudRefs.errorBox.hidden !== !hasError) hudRefs.errorBox.hidden = !hasError;
     setHudText(hudRefs.errorText, errDisplay);
-    if (hasError) {
-      hudRefs.retryBtn.hidden = !!s.manualReview;
-      const isCopyErr = isCopyError(s);
-      setHudText(hudRefs.retryBtn, isCopyErr ? '↻ Copy Again' : '↻ Retry');
-      const nextRetryAria = isCopyErr ? 'Copy quiz prompt again' : 'Retry current question';
-      if (hudRefs.retryBtn.getAttribute('aria-label') !== nextRetryAria) hudRefs.retryBtn.setAttribute('aria-label', nextRetryAria);
-    }
     const collapsedNow = hasError ? errorDismissed : hudCollapsed;
     if (hudRefs.root.dataset.collapsed !== String(collapsedNow)) hudRefs.root.dataset.collapsed = String(collapsedNow);
     if (hudRefs.toggle.getAttribute('aria-expanded') !== String(!collapsedNow)) hudRefs.toggle.setAttribute('aria-expanded', String(!collapsedNow));

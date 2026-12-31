@@ -21,7 +21,6 @@ const autoNextEl = document.getElementById('autoNext');
 const delaySecEl = document.getElementById('delaySec');
 const copyBtn = document.getElementById('copyBtn');
 const fillBtn = document.getElementById('fillBtn');
-const retryBtn = document.getElementById('retryBtn');
 const chatBadge = document.getElementById('chatBadge');
 
 const liveCard = document.getElementById('liveCard');
@@ -58,12 +57,10 @@ let lastState = null;
 let localNoticeUntil = 0;
 let customDraftDirty = false;
 let togglePending = false;
-let retryPending = false;
 let connectPending = false;
 let connectSeq = 0;
 let lastKnownPermission = null;
 let permissionCheckKey = '';
-let lastLocalErrorKind = '';
 const ACTIVE_STEPS = new Set(['copying', 'asking', 'retrying', 'filling', 'checking']);
 
 function populateProviders() {
@@ -180,7 +177,6 @@ function requestOriginPermission(providerId, customAiUrl, cb) {
 
 function showLocalError(detailText, opts = {}) {
   localNoticeUntil = Date.now() + 3500;
-  lastLocalErrorKind = opts.kind || '';
   liveCard.dataset.step = 'error';
   liveStep.textContent = 'Error';
   liveProgress.textContent = '';
@@ -190,9 +186,6 @@ function showLocalError(detailText, opts = {}) {
   liveDetail.textContent = detailText;
   liveErrBox.hidden = false;
   liveErrText.textContent = detailText;
-  const showRetryCopy = lastLocalErrorKind === 'copy';
-  retryBtn.hidden = !showRetryCopy;
-  setTextIfChanged(retryBtn, showRetryCopy ? '↻ Copy Again' : '↻ Retry');
 }
 
 function renderTabChoices(state, available) {
@@ -233,8 +226,6 @@ function updateDraftControls() {
   openAiBtn.disabled = dirty;
   aiTabSelect.disabled = dirty;
   newAiTab.disabled = dirty;
-  retryBtn.disabled = dirty || retryPending;
-  retryBtn.setAttribute('aria-busy', String(retryPending));
   connectAiBtn.disabled = connectPending;
   connectAiBtn.setAttribute('aria-busy', String(connectPending));
   document.querySelectorAll('.preset-chip[data-url]').forEach((chip) => {
@@ -399,7 +390,6 @@ function render(state) {
   if (Date.now() < localNoticeUntil && !ACTIVE_STEPS.has(stepVal)) return;
   if (ACTIVE_STEPS.has(stepVal)) {
     localNoticeUntil = 0;
-    lastLocalErrorKind = '';
   }
 
   const label = stepVal === 'idle' && !state.settings.enabled && /Paused/i.test(s.text || '')
@@ -431,11 +421,7 @@ function render(state) {
   setTextIfChanged(liveSpeed, speedParts.join(' · '));
 
   const hasErr = stepVal === 'error' || (label === 'Paused' && !!s.error);
-  const isCopyErr = hasErr && /copy failed|copy prompt|click.*copy again/i.test(`${s.text || ''} ${s.error || ''}`);
-  if (!hasErr) lastLocalErrorKind = '';
   if (liveErrBox.hidden !== !hasErr) liveErrBox.hidden = !hasErr;
-  retryBtn.hidden = !hasErr || !!s.manualReview;
-  setTextIfChanged(retryBtn, isCopyErr ? '↻ Copy Again' : '↻ Retry');
   setTextIfChanged(liveErrText, hasErr ? (s.error || s.text || 'Something went wrong') : '');
 }
 
@@ -635,16 +621,6 @@ providerEl.addEventListener('change', () => {
     if (!saveOk) return;
     lastKnownPermission = permGranted;
     permissionCheckKey = `${nextProvider}|`;
-    if (permGranted) {
-      refresh((st) => {
-        if (switchToken !== providerSwitchSeq || providerEl.value !== nextProvider) return;
-        if (st && st.aiProvider === nextProvider) {
-          const isOpen = typeof st.aiTabOpen === 'boolean' ? st.aiTabOpen : !!st.chatGptTabOpen;
-          if (!isOpen && st.selectedAiTabId == null) openAiTab(nextProvider, '');
-        }
-      });
-      return;
-    }
     refresh();
   };
   requestOriginPermission(nextProvider, '', (granted) => {
@@ -833,41 +809,6 @@ toggleAuto.addEventListener('click', () => {
   });
 });
 
-retryBtn.addEventListener('click', async () => {
-  if (retryPending) return;
-  const isCopyRetry = lastLocalErrorKind === 'copy'
-    || /copy failed|copy prompt|click.*copy again/i.test(`${liveDetail.textContent || ''} ${liveErrText.textContent || ''}`);
-  localNoticeUntil = 0;
-  lastLocalErrorKind = '';
-  if (isCopyRetry) {
-    copyBtn.click();
-    return;
-  }
-  retryPending = true;
-  updateDraftControls();
-  const doneRetry = () => {
-    retryPending = false;
-    updateDraftControls();
-  };
-  let clipText = '';
-  if (currentSettings && currentSettings.mode === 'clipboard-only') {
-    try { clipText = await navigator.clipboard.readText(); } catch {}
-  }
-  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    if (chrome.runtime.lastError) {
-      doneRetry();
-      showLocalError('Could not access active tab');
-      return;
-    }
-    const tab = tabs && tabs[0];
-    safeMsg({ type: 'RETRY_CURRENT_QUESTION', tabId: tab?.id, text: clipText || undefined }, (res) => {
-      doneRetry();
-      if (res && res.ok === false) showLocalError(res.error || 'Could not retry question');
-      schedulePoll(150, true);
-    });
-  });
-});
-
 modeEl.addEventListener('change', () => {
   if (modeEl.value === 'clipboard-only') {
     update({ mode: 'clipboard-only', provider: 'clipboard' });
@@ -893,7 +834,7 @@ copyBtn.addEventListener('click', () => {
       showLocalError('Open a G3Q quiz tab first');
       return;
     }
-    const isQuiz = /^https:\/\/quiz\.g3q\.ai\/(?:practice-quiz|quiz\/)/.test(String(tabs[0].url || ''));
+    const isQuiz = /^https:\/\/quiz\.g3q\.ai\//.test(String(tabs[0].url || ''));
     chrome.tabs.sendMessage(tabs[0].id, { type: 'COPY_CURRENT_QUESTION' }, (res) => {
       if (chrome.runtime.lastError || !res) {
         showLocalError(isQuiz ? 'Reload the G3Q quiz tab (F5) and try again' : 'Open a G3Q quiz tab first');
@@ -907,7 +848,6 @@ copyBtn.addEventListener('click', () => {
         return;
       }
       localNoticeUntil = 0;
-      lastLocalErrorKind = '';
       schedulePoll(150);
     });
   });
@@ -915,14 +855,13 @@ copyBtn.addEventListener('click', () => {
 
 fillBtn.addEventListener('click', () => {
   localNoticeUntil = 0;
-  lastLocalErrorKind = '';
   chrome.tabs.query({ active: true, currentWindow: true }, async (tabs) => {
     if (chrome.runtime.lastError || !tabs || !tabs[0]) {
       showLocalError('Open a G3Q quiz tab first');
       return;
     }
     const tab = tabs[0];
-    const isQuiz = /^https:\/\/quiz\.g3q\.ai\/(?:practice-quiz|quiz\/)/.test(String(tab.url || ''));
+    const isQuiz = /^https:\/\/quiz\.g3q\.ai\//.test(String(tab.url || ''));
     if (!isQuiz) {
       showLocalError('Open your G3Q quiz tab first, then click Fill Answer');
       return;

@@ -296,7 +296,7 @@ function mustThrow(fn) {
       await new Promise((r) => setTimeout(r, 120));
       const host = document.getElementById('g3q-ai-bridge-widget');
       const sr = host && host.shadowRoot;
-      const reqIds = ['hudToggle', 'hudStep', 'hudPillMeta', 'hudTimer', 'hudProgress', 'hudQType', 'hudSubtext', 'hudErrorBox', 'hudErrorText', 'hudRetryBtn', 'hudAutoBtn', 'hudCopyBtn', 'hudFillBtn'];
+      const reqIds = ['hudToggle', 'hudStep', 'hudPillMeta', 'hudTimer', 'hudProgress', 'hudQType', 'hudSubtext', 'hudErrorBox', 'hudErrorText', 'hudAutoBtn', 'hudCopyBtn', 'hudFillBtn'];
       const missingIds = sr ? reqIds.filter((id) => !sr.getElementById(id)) : reqIds;
 
       const gotQ = await new Promise((res) => window.__qh[0]({ type: 'GET_CURRENT_QUESTION' }, { id: 'ext1' }, res));
@@ -320,7 +320,7 @@ function mustThrow(fn) {
       };
     }, { pCode: parserSrc, qCode: quizSrc });
 
-    check('quiz-content HUD renders all 14 IDs cleanly without innerHTML',
+    check('quiz-content HUD renders required IDs cleanly without innerHTML',
       qCheck.hasHost && qCheck.missingIds.length === 0,
       `missing=${JSON.stringify(qCheck.missingIds)}`);
     check('quiz-content Reorder preserves Phase 1/2/3 & strips trailing <em>1..3</em>',

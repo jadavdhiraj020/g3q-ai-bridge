@@ -83,11 +83,11 @@ const QUESTIONS = [
   {
     id: 'r6',
     type: 'mcq',
-    label: 'HUD Error/Retry flow + 2026 ChatGPT sibling <h4> DOM',
+    label: 'Automatic retry flow + 2026 ChatGPT sibling <h4> DOM',
     question: 'Which answer format uses a 2026 ChatGPT code-block source div?',
     options: ['Old pre block', 'Sibling code-block-source', 'Footer button', 'Heading h4'],
     correct: 'Sibling code-block-source',
-    // First 2 replies fail (exhausting auto-retry -> HUD error state), then manual Retry succeeds!
+    // First 2 replies fail (automatic retries), then the third response succeeds!
     replies: [
       'Unparseable garbage response without any valid choice.',
       'Still completely unrelated prose with zero valid match.',
@@ -630,58 +630,11 @@ async function readHud(page) {
     await popupPage.click('#toggleAuto');
     await quizPage.bringToFront();
 
-    // Wait for Q6 to hit error state after 2 malformed replies (auto-retry exhausted)
-    await quizPage.waitForFunction(() => {
-      const h = document.getElementById('g3q-ai-bridge-widget')?.shadowRoot;
-      const errBox = h?.getElementById('hudErrorBox');
-      return window.__currentQId === 'r6' && errBox && !errBox.hidden;
-    }, null, { timeout: 25000, polling: 150 });
-
-    const hudErr = await readHud(quizPage);
-    record('HUD error state visible on exhausted retry', hudErr?.step === 'error' && !hudErr.errorHidden && !!hudErr.errorText, `step=${hudErr?.step}, err="${hudErr?.errorText?.slice(0, 60)}"`);
-
-    // Screenshot of HUD error/Retry drawer
-    await quizPage.screenshot({ path: path.join(ARTIFACT_DIR, 'hud-error-retry.png') });
-
-    // Check error-dismiss behavior: first click collapses temporarily without persisting
-    await quizPage.evaluate(() => document.getElementById('g3q-ai-bridge-widget').shadowRoot.getElementById('hudToggle').click());
-    await quizPage.waitForTimeout(150);
-    const afterDismiss = await readHud(quizPage);
-    const persistedCollapsed = await popupPage.evaluate(() => new Promise((r) => chrome.storage.local.get('g3qHudCollapsed', (x) => r(x.g3qHudCollapsed))));
-    record('HUD temporary error dismiss preserves collapse pref', afterDismiss?.collapsed === 'true' && afterDismiss?.ariaExpanded === 'false' && persistedCollapsed !== true, `collapsed=${afterDismiss?.collapsed}, aria=${afterDismiss?.ariaExpanded}, persisted=${persistedCollapsed}`);
-
-    // Re-expand HUD so error box & Retry button are visible
-    await quizPage.evaluate(() => document.getElementById('g3q-ai-bridge-widget').shadowRoot.getElementById('hudToggle').click());
-    await quizPage.waitForTimeout(150);
-    const reExpanded = await readHud(quizPage);
-    record('HUD re-expands with Retry drawer intact', reExpanded?.collapsed === 'false' && !reExpanded?.errorHidden, `collapsed=${reExpanded?.collapsed}`);
-
-    // Check Popup Live Status Card reflects error state cleanly!
-    await popupPage.bringToFront();
-    await popupPage.waitForFunction(() => {
-      const card = document.getElementById('liveCard');
-      const errBox = document.getElementById('liveErrBox');
-      return card && card.dataset.step === 'error' && errBox && !errBox.hidden;
-    }, null, { timeout: 5000, polling: 150 });
-    const popupLive = await popupPage.evaluate(() => ({
-      step: document.getElementById('liveCard')?.dataset.step || '',
-      stepText: document.getElementById('liveStep')?.textContent || '',
-      progress: document.getElementById('liveProgress')?.textContent || '',
-      type: document.getElementById('liveType')?.textContent || '',
-      errText: document.getElementById('liveErrText')?.textContent || '',
-      retryVisible: !document.getElementById('liveErrBox')?.hidden
-    }));
-    record('Popup Live Status Card shows error & Retry', popupLive.step === 'error' && popupLive.retryVisible && !!popupLive.errText, JSON.stringify(popupLive));
-    await popupPage.screenshot({ path: path.join(ARTIFACT_DIR, 'popup-live-status.png') });
-
-    // Click Retry directly inside the quiz HUD (1-click HUD Retry flow) — Q6 attempt #2 returns the real answer!
-    await quizPage.bringToFront();
-    await quizPage.evaluate(() => document.getElementById('g3q-ai-bridge-widget').shadowRoot.getElementById('hudRetryBtn').click());
     await quizPage.waitForFunction(() => /Total Time/i.test(document.body.innerText), null, { timeout: 20000, polling: 150 });
 
     const finalChatLog = await chatPage.evaluate(() => window.__chatLog);
     const r6Attempts = finalChatLog.filter((x) => x.qId === 'r6').length;
-    record('HUD/Popup Retry resolved Q6 on 2026 sibling h4 DOM', r6Attempts === 3, `r6Attempts=${r6Attempts}`);
+    record('Auto recovery resolved Q6 on 2026 sibling h4 DOM', r6Attempts === 3, `r6Attempts=${r6Attempts}`);
 
     const sim = await quizPage.evaluate(() => window.__regResults);
     for (const r of sim.results) {
@@ -704,8 +657,6 @@ async function readHud(page) {
       pageErrors,
       screenshots: [
         path.join(ARTIFACT_DIR, 'hud-live-running.png'),
-        path.join(ARTIFACT_DIR, 'hud-error-retry.png'),
-        path.join(ARTIFACT_DIR, 'popup-live-status.png'),
         path.join(ARTIFACT_DIR, 'regression-result.png')
       ]
     };

@@ -35,8 +35,7 @@
   "content_scripts": [
     {
       "matches": [
-        "https://quiz.g3q.ai/practice-quiz*",
-        "https://quiz.g3q.ai/quiz/*"
+        "https://quiz.g3q.ai/*"
       ],
       "js": ["shared/parser.js", "quiz-content.js"],
       "run_at": "document_idle"

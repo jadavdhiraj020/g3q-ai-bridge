@@ -16,7 +16,7 @@ const SESSION_KEY_TABS = 'g3qBridgeTabs';
 const SESSION_KEY_SUBMISSIONS = 'g3qBridgeSubmissions';
 const PIN_PREFIX = 'g3qRequireTab.';
 const MISSING_TAB = -1;
-const QUIZ_URLS = ['https://quiz.g3q.ai/practice-quiz*', 'https://quiz.g3q.ai/quiz/*'];
+const QUIZ_URLS = ['https://quiz.g3q.ai/*'];
 
 let settings = { ...DEFAULT_SETTINGS };
 let lastQuizTabId = null;
@@ -105,7 +105,7 @@ function sleepUntilCancelled(ms) {
     stopWaiters.add(finish);
   });
 }
-const isQuizUrl = (url) => /^https:\/\/quiz\.g3q\.ai\/(?:practice-quiz|quiz\/)/.test(String(url || ''));
+const isQuizUrl = (url) => /^https:\/\/quiz\.g3q\.ai\//.test(String(url || ''));
 const isChatGptUrl = (url) => /^https:\/\/(?:chatgpt\.com|chat\.openai\.com)\//.test(String(url || ''));
 const getActiveProviderId = (s = settings) => {
   if (s.mode === 'clipboard-only' || s.provider === 'clipboard') return 'clipboard';
@@ -490,22 +490,22 @@ function saveSettings(patch, opts = {}) {
 
 function toUserError(err) {
   const m = String(err && err.message || err || '');
-  if (/another debugger/i.test(m)) return 'DevTools is open on that tab — close it, then click Retry.';
-  if (/debugger closed|canceled_by_user/i.test(m)) return 'Stopped — the browser control bar was closed. Click Start or Retry to resume.';
-  if (/captcha|human verification|\/sorry\//i.test(m)) return 'The AI asked for a human check (CAPTCHA) — solve it in the AI tab, then click Retry.';
-  if (/tab was asleep|discarded/i.test(m)) return 'That tab went to sleep — click Focus (or reload it with F5), then click Retry.';
+  if (/another debugger/i.test(m)) return 'DevTools is open on that tab — close it, then pause and restart Auto.';
+  if (/debugger closed|canceled_by_user/i.test(m)) return 'Stopped — the browser control bar was closed. Click Start to resume.';
+  if (/captcha|human verification|\/sorry\//i.test(m)) return 'The AI asked for a human check (CAPTCHA) — solve it in the AI tab, then pause and restart Auto.';
+  if (/tab was asleep|discarded/i.test(m)) return 'That tab went to sleep — click Focus (or reload it with F5), then pause and restart Auto.';
   if (/grant access|permission/i.test(m)) return 'Site access is missing — open the popup and click Grant Access for your AI.';
   if (/invalid custom ai url|invalid url|valid domain|enter your custom ai url|url scheme is not allowed|only http/i.test(m)) return 'Check your Custom AI URL for typos (example: https://grok.com or http://localhost:3000), then click Save & Connect.';
   if (/rate limit|too many requests|quota exceeded|(?:usage|rate|daily|plan|free|plus|pro)\s+limit|reached your .* limit|hit .* limit/i.test(m)) return 'AI limit reached — wait a moment or switch to another AI in the popup.';
-  if (/input box not found|log in|sign in|session expired|unauthorized/i.test(m)) return 'AI chat box not found — open the AI tab, sign in if needed, start a chat, then click Retry.';
-  if (/could not (?:enter|paste) prompt/i.test(m)) return 'Could not type into the AI box — click inside the AI chat box once, then click Retry.';
-  if (/conversation changed|conversation cleared|ai tab changed/i.test(m)) return 'The AI tab switched chats or reloaded — keep it on one chat, then click Retry.';
-  if (/target closed|no tab with given id|frame was detached/i.test(m)) return 'The quiz or AI tab closed — reopen it, then click Retry.';
-  if (/message port closed|receiving end does not exist|context invalidated|could not establish connection/i.test(m)) return 'Tab lost connection — reload the quiz/AI tab (F5), then click Retry.';
+  if (/input box not found|log in|sign in|session expired|unauthorized/i.test(m)) return 'AI chat box not found — open the AI tab, sign in if needed, start a chat, then pause and restart Auto.';
+  if (/could not (?:enter|paste) prompt/i.test(m)) return 'Could not type into the AI box — click inside the AI chat box once, then pause and restart Auto.';
+  if (/conversation changed|conversation cleared|ai tab changed/i.test(m)) return 'The AI tab switched chats or reloaded — keep it on one chat, then pause and restart Auto.';
+  if (/target closed|no tab with given id|frame was detached/i.test(m)) return 'The quiz or AI tab closed — reopen it, then pause and restart Auto.';
+  if (/message port closed|receiving end does not exist|context invalidated|could not establish connection/i.test(m)) return 'Tab lost connection — reload the quiz/AI tab (F5), then pause and restart Auto.';
   if (/cannot access contents|debugger attach failed|cannot attach to this target/i.test(m)) return 'Cannot connect to that tab — reload it (F5) and avoid chrome:// pages.';
-  if (/still stopping/i.test(m)) return 'AI is still finishing the last reply — wait 2 seconds, then click Retry.';
-  if (/timed out waiting for .* answer/i.test(m)) return 'AI took too long to reply — click Retry (or switch to Google AI Mode for faster answers).';
-  return m || 'Something went wrong — click Retry to try again.';
+  if (/still stopping/i.test(m)) return 'AI is still finishing the last reply — wait 2 seconds, then pause and restart Auto.';
+  if (/timed out waiting for .* answer/i.test(m)) return 'AI took too long to reply — check the chat before restarting Auto.';
+  return m.replace(/pause and restart Auto/gi, 'pause and restart Auto') || 'Check the chat and quiz before restarting Auto.';
 }
 
 const detachPromises = new Map();
@@ -2323,7 +2323,7 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
         throwIfCancelled();
         const target = await chrome.tabs.get(aiTabId);
         if (target.discarded) {
-          const e = new Error('That tab went to sleep — reload it or click Retry.');
+          const e = new Error('That tab went to sleep — open the tab to wake it.');
           e.retryable = false;
           throw e;
         }
@@ -2578,7 +2578,7 @@ async function handleAutoQuestion(tabId, question) {
     let promptToSend = question.prompt;
     let stopFirst = false;
     let askRetriesLeft = 2;
-    let parseRetriesLeft = 1;
+    let parseRetriesLeft = 2;
     let retryReason = '';
 
     let lastAiMs = null;
@@ -2588,10 +2588,10 @@ async function handleAutoQuestion(tabId, question) {
         if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
         return;
       }
-      const isRetry = askRetriesLeft < 2 || parseRetriesLeft < 1;
+      const isRetry = askRetriesLeft < 2 || parseRetriesLeft < 2;
       await emitStatus({
         step: isRetry ? 'retrying' : 'asking',
-        text: isRetry ? `${retryReason} · Retry ${3 - askRetriesLeft - parseRetriesLeft}/3 with ${provShort}…` : `Waiting for ${provShort}…`,
+        text: isRetry ? `${retryReason} · Retry ${4 - askRetriesLeft - parseRetriesLeft}/4 with ${provShort}…` : `Waiting for ${provShort}…`,
         error: '',
         progress,
         qType,
@@ -2616,13 +2616,13 @@ async function handleAutoQuestion(tabId, question) {
         askRetriesLeft--;
         const errText = String(askErr.message || '');
         // Only send buildRetryPrompt when the AI actually started answering; keep original prompt for mount/transport errors!
-        const transportErr = /input box not found|input changed before sending|could not enter prompt|message port closed|receiving end|could not establish connection|still stopping/i.test(errText);
+        const transportErr = /input box not found|input box refreshed|could not (?:enter|paste) prompt|message port closed|receiving end|could not establish connection|still stopping/i.test(errText);
         retryReason = transportErr ? 'Waiting for the input box' : 'AI response interrupted';
         if (!transportErr) {
           promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, errText);
         }
         stopFirst = /stream|timeout|timed\s*out|generating|busy|stopped|network|error/i.test(errText) && !transportErr;
-        await sleepUntilCancelled(transportErr ? 140 : 40);
+        await sleepUntilCancelled(transportErr ? (askRetriesLeft ? 300 : 1200) : 150);
         continue;
       }
 
@@ -2639,6 +2639,7 @@ async function handleAutoQuestion(tabId, question) {
         if (isCancelled()) return;
         if (parseRetriesLeft <= 0) throw parseErr;
         parseRetriesLeft--;
+        if (parseRetriesLeft === 0) await sleepUntilCancelled(500);
         retryReason = parseErr.conflicting ? 'Conflicting answers' : 'Answer format unclear';
         promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, parseErr.message);
         stopFirst = false;
