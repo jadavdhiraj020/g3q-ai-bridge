@@ -41,7 +41,7 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
       function check(submitPos) {
         let blocked;
         receive({ type: 'GET_CURRENT_QUESTION', expectedChoice: 'Mumbai', submitPos },
-          { id: 'test' }, reply => { blocked = reply.unsafeSubmit; });
+          { id: 'test' }, reply => { blocked = Boolean(reply.unsafeSubmit || reply.unsafeChoice || reply.submitMoved); });
         return blocked;
       }
       first.classList.add('selected');
