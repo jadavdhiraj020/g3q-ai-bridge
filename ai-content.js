@@ -1755,7 +1755,7 @@
       if (Date.now() < deadline) return false;
       if (!getStopButton()) return true;
       if (extended || Date.now() >= deadline + Math.min(timeoutMs, 30000)) {
-        throw Object.assign(new Error('AI is still replying. Check the chat before retrying.'), { retryable: false });
+        throw Object.assign(new Error('AI is still replying.'), { retryable: false, awaitingReply: true });
       }
       extended = true;
       deadline += Math.min(timeoutMs, 30000);
@@ -1998,8 +1998,31 @@
     }
 
     const e = new Error(`Timed out waiting for ${adapter.name} answer.`);
-    e.retryable = true;
+    e.retryable = false;
+    e.awaitingReply = true;
     throw e;
+  };
+
+  // Recovery never sends input. The worker compares consecutive snapshots
+  // for stability and allows a longer wait once the tagged prompt appears.
+  const readRecoveredAnswer = (prompt) => {
+    const bubble = getUserMessages().at(-1);
+    const expected = normCompact(prompt);
+    if (!expected || !bubble?.isConnected || normCompact(bubble.innerText || bubble.textContent) !== expected) {
+      return { matched: false, answer: '' };
+    }
+    const pending = { matched: true, answer: '' };
+    const reply = getAssistantMessages().at(-1);
+    if (!reply?.isConnected || bubble.compareDocumentPosition(reply) !== Node.DOCUMENT_POSITION_FOLLOWING) return pending;
+    const state = reply.closest('[data-talvt-turn-state]')?.getAttribute('data-talvt-turn-state')?.toLowerCase();
+    if (FAILURE_TURN_STATES.has(state) || isTurnStillStreaming(reply)) return pending;
+    const extracted = extractAnswerFromMessage(reply);
+    const { text, fromCodeBlock } = extracted;
+    if (!text || hasUnclosedCodeFence(text, fromCodeBlock) ||
+        isPlaceholderOnly(text, fromCodeBlock) ||
+        (getHostKind() === 'google-ai' && isGoogleWebResultsFallback(reply, extracted)) ||
+        detectErrorBanner(reply, fromCodeBlock, new Map(), text)) return pending;
+    return { matched: true, answer: text };
   };
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -2034,6 +2057,11 @@
           sendResponse({ ok: false, error: 'Could not stop AI response.' });
         });
       return true;
+    }
+
+    if (msg.type === 'READ_RECOVERED_ANSWER') {
+      sendResponse(readRecoveredAnswer(msg.prompt));
+      return;
     }
 
     if (msg.type === 'GET_ENTER_TARGET') {
@@ -2196,6 +2224,7 @@
           ok: false,
           error: String((err && err.message) || err),
           retryable: !!err?.retryable,
+          awaitingReply: !!err?.awaitingReply,
           rateLimited: !!err?.rateLimited,
           cancelled: !!err?.cancelled
         });
@@ -2211,9 +2240,11 @@
       const requestId = msg.requestId != null ? msg.requestId : activeRequestId;
       let snap;
       let pendingComposer = null;
+      let pendingText = '';
       if (pendingRequestState && pendingRequestState.requestId === requestId) {
         snap = pendingRequestState.snap;
         pendingComposer = pendingRequestState.composer || null;
+        pendingText = pendingRequestState.composerText;
         pendingRequestState = null;
       } else {
         const beforeCount = Number(msg.beforeCount || 0);
@@ -2240,6 +2271,9 @@
           const alreadySent = await confirmSent(comp, snap, 450, requestId);
           checkNotCancelled(requestId);
           if (!alreadySent && !isComposerEmpty(comp)) {
+            if (comp !== pendingComposer || !comp.isConnected || getComposerText(comp) !== pendingText) {
+              throw Object.assign(new Error('AI draft changed after Enter.'), { awaitingReply: true });
+            }
             const btn = getSendButton(comp);
             if (btn) {
               ownsActiveStream = true;
@@ -2262,6 +2296,7 @@
             ok: false,
             error: String((err && err.message) || err),
             retryable: !!err?.retryable,
+            awaitingReply: !!err?.awaitingReply,
             rateLimited: !!err?.rateLimited,
             cancelled: !!err?.cancelled
           });

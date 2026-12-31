@@ -3191,7 +3191,7 @@ async function waitForTabComplete(tabId, timeoutMs = 10000, isCancelled = null) 
   });
 }
 
-async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, providerId, customAiUrl = settings.customAiUrl) {
+async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, providerId, customAiUrl = settings.customAiUrl, trackReply = false) {
   const throwIfCancelled = () => {
     if (isCancelled && isCancelled()) {
       const e = new Error('Cancelled');
@@ -3206,6 +3206,49 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
   const waitType = useLegacy ? 'WAIT_CHATGPT_ANSWER' : 'WAIT_AI_ANSWER';
   const isTransientSendErr = (msg) => /receiving end does not exist|message port closed|could not establish connection|frame was removed/i.test(msg);
 
+  // Only tag quiz requests, after priming and short-prompt selection.
+  if (trackReply) {
+    const id = globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2);
+    prompt += '\nRequest ID (omit from answer): ' + id;
+  }
+
+  const recover = async () => {
+    throwIfCancelled();
+    emitStatus({ step: 'retrying', text: 'Reconnecting to the AI answer…' }, activeRunTabId);
+    const start = Date.now();
+    let matched = false;
+    let candidate = '';
+    let injected = false;
+    while (Date.now() - start < (matched ? 75000 : 15000)) {
+      await sleepUntilCancelled(candidate ? 600 : 350);
+      throwIfCancelled();
+      const tab = await chrome.tabs.get(aiTabId).catch(() => null);
+      if (!tab || tab.discarded) break;
+      if (tab.pendingUrl || tab.status === 'loading') { candidate = ''; continue; }
+      if (!P.scoreTabForProvider(tab.url, providerId, customAiUrl)) break;
+      throwIfCancelled();
+      let read;
+      try {
+        read = await chrome.tabs.sendMessage(aiTabId, { type: 'READ_RECOVERED_ANSWER', prompt });
+      } catch (err) {
+        candidate = '';
+        if (!injected && /receiving end does not exist/i.test(String(err))) {
+          throwIfCancelled();
+          injected = true;
+          await chrome.scripting.executeScript({ target: { tabId: aiTabId }, files: injectFiles }).catch(() => {});
+        }
+        continue;
+      }
+      throwIfCancelled();
+      if (!read?.matched) { candidate = ''; continue; }
+      matched = true;
+      if (read.answer && read.answer === candidate) return { ok: true, answer: read.answer };
+      candidate = read.answer || '';
+    }
+    throw Object.assign(new Error('Could not verify the reply. Check the AI chat before restarting Auto.'),
+      { awaitingReply: true, retryable: false });
+  };
+
   const sendWithInject = async (payload) => {
     let lastErr = null;
     for (let tryIdx = 0; tryIdx < 3; tryIdx++) {
@@ -3215,7 +3258,8 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
       } catch (err) {
         lastErr = err;
         const msg = String(err && err.message || err);
-        if (/message port closed|frame was removed/i.test(msg)) {
+        if (payload.type === waitType || /message (?:port|channel) closed|frame was removed|context invalidated/i.test(msg)) {
+          if (trackReply) return recover();
           const uncertain = new Error('AI connection closed after the request. Check the AI chat before retrying.');
           uncertain.retryable = false;
           throw uncertain;
@@ -3244,6 +3288,14 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
   };
 
   throwIfCancelled();
+  if (trackReply) {
+    const target = await chrome.tabs.get(aiTabId);
+    throwIfCancelled();
+    if (target.discarded || target.pendingUrl || target.status === 'loading' ||
+        !P.scoreTabForProvider(target.url, providerId, customAiUrl)) {
+      throw new Error('AI tab changed before sending. Check the selected tab.');
+    }
+  }
   let res = await sendWithInject({ type: askType, prompt, stopFirst, timeoutMs: 45000 });
 
   if (res && !res.ok && res.needRealEnter) {
@@ -3280,6 +3332,7 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
       timeoutMs: 45000
     });
   }
+  if (trackReply && (!res || res.awaitingReply || res.cancelled)) return recover();
   return res;
 }
 
@@ -3430,7 +3483,7 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
       : prompt;
     const res = await withAiTabLock(aiTab.id, () => {
       if (isCancelled?.()) throw Object.assign(new Error('Cancelled'), { cancelled: true });
-      return sendToAiTabWithFallback(aiTab.id, effectivePrompt, stopFirst, isCancelled, info.id, customAiUrl);
+      return sendToAiTabWithFallback(aiTab.id, effectivePrompt, stopFirst, isCancelled, info.id, customAiUrl, true);
     });
     if (!res || !res.ok) {
       const errMsg = res?.error || `${info.short || info.label} returned no answer.`;
@@ -3891,10 +3944,12 @@ async function handleAutoQuestion(tabId, question) {
 
           const pOpts = { preferShortFollowUp: promptToSend === question.prompt, question, forcedTab: tabA, quietStatus: true };
           const sOpts = tabB ? { preferShortFollowUp: promptToSend === question.prompt, question, forcedTab: tabB, role: 'secondary', quietStatus: true } : null;
-          const runPrimary = askAiTab(promptToSend, stopFirst, isCancelled, provId, runCustomUrl, pOpts)
+          let pairFinished = false;
+          const pairCancelled = () => pairFinished || isCancelled();
+          const runPrimary = askAiTab(promptToSend, stopFirst, pairCancelled, provId, runCustomUrl, pOpts)
             .then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason }));
           const runSecondary = tabB
-            ? askAiTab(promptToSend, false, isCancelled, secInfo.id, secCustomUrl, sOpts)
+            ? askAiTab(promptToSend, false, pairCancelled, secInfo.id, secCustomUrl, sOpts)
               .then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason }))
             : Promise.resolve({ status: 'rejected', reason: new Error('Secondary tab unavailable') });
           // Straggler guard: once one AI returns a parseable answer, give the other max 6.5s.
@@ -3922,6 +3977,7 @@ async function handleAutoQuestion(tabId, question) {
             const finish = () => {
               if (done) return;
               done = true;
+              pairFinished = true;
               if (stragglerTimer) clearTimeout(stragglerTimer);
               stopWaiters.delete(onStop);
               if (!res1 && tabA?.id != null) chrome.tabs.sendMessage(tabA.id, { type: 'STOP_CHATGPT' }).catch(() => {});
@@ -3987,6 +4043,7 @@ async function handleAutoQuestion(tabId, question) {
                 parsed = self.G3QBridgeParser.parseAnswer(question, fbRaw, { strictAuto: true });
               } catch (fbErr) {
                 if (isCancelled()) return;
+                if (fbErr.awaitingReply) throw fbErr;
                 if (fbErr.conflicting) {
                   if (parseRetriesLeft <= 0) throw fbErr;
                   parseRetriesLeft--;
@@ -4006,6 +4063,8 @@ async function handleAutoQuestion(tabId, question) {
           } else if (p2) {
             parsed = p2;
           } else {
+            const unresolved = [r1, r2].find(r => r.reason?.awaitingReply);
+            if (unresolved) throw unresolved.reason;
             const firstErr = r1.status === 'rejected' ? r1.reason : (p1ParseErr || p2ParseErr || (r2.status === 'rejected' ? r2.reason : new Error('No usable answer')));
             if (firstErr?.cancelled) throw new Error('AI request interrupted. Check the chat before retrying.');
             if (firstErr && (r1.status === 'rejected' && (firstErr.fatal || !firstErr.retryable))) throw firstErr;

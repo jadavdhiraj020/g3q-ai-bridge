@@ -1032,7 +1032,7 @@
       if (Date.now() < deadline) return false;
       if (!getStopButton()) return true;
       if (extended || Date.now() >= deadline + Math.min(timeoutMs, 30000)) {
-        throw Object.assign(new Error('AI is still replying. Check the chat before retrying.'), { retryable: false });
+        throw Object.assign(new Error('AI is still replying.'), { retryable: false, awaitingReply: true });
       }
       extended = true;
       deadline += Math.min(timeoutMs, 30000);
@@ -1210,7 +1210,32 @@
       wake.disconnect();
     }
 
-    throw makeError('Timed out waiting for ChatGPT answer.', { retryable: true });
+    throw Object.assign(makeError('Timed out waiting for ChatGPT answer.'), { awaitingReply: true });
+  };
+
+  // Recovery never sends input. The worker compares consecutive snapshots
+  // for stability and allows a longer wait once the tagged prompt appears.
+  const readRecoveredAnswer = (prompt) => {
+    const user = getUserMessages().at(-1);
+    // The role marker may be a heading adjacent to the actual user bubble.
+    const turn = user?.closest('article, [data-testid^="conversation-turn-"]');
+    const bubble = turn?.querySelector('[data-user-message-bubble="true"]') || user;
+    const normalize = value => stripInvisible(value).replace(/\s+/g, ' ').trim();
+    const expected = normalize(prompt);
+    if (!expected || !bubble?.isConnected || normalize(bubble.innerText || bubble.textContent) !== expected) {
+      return { matched: false, answer: '' };
+    }
+    const pending = { matched: true, answer: '' };
+    const reply = getAssistantMessages().at(-1);
+    if (!reply?.isConnected || bubble.compareDocumentPosition(reply) !== Node.DOCUMENT_POSITION_FOLLOWING) return pending;
+    const state = getTurnState(reply);
+    if (FAILURE_TURN_STATES.has(state) || isTurnStillStreaming(reply)) return pending;
+    const extracted = extractAnswerFromMessage(reply);
+    const { text, fromCodeBlock } = extracted;
+    if (!text || hasUnclosedCodeFence(text, fromCodeBlock) ||
+        isPlaceholderOnly(text, fromCodeBlock, TERMINAL_TURN_STATES.has(state)) ||
+        detectErrorBanner(reply, fromCodeBlock, new Map(), text)) return pending;
+    return { matched: true, answer: text };
   };
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -1230,6 +1255,11 @@
         .then(() => sendResponse({ ok: true }))
         .catch(() => sendResponse({ ok: false, error: 'Could not stop ChatGPT response.' }));
       return true;
+    }
+
+    if (msg.type === 'READ_RECOVERED_ANSWER') {
+      sendResponse(readRecoveredAnswer(msg.prompt));
+      return;
     }
 
     if (msg.type === 'GET_ENTER_TARGET') {
@@ -1337,6 +1367,7 @@
           ok: false,
           error: String((err && err.message) || err),
           retryable: !!err?.retryable,
+          awaitingReply: !!err?.awaitingReply,
           cancelled: !!err?.cancelled
         });
       });
@@ -1351,9 +1382,11 @@
       const requestId = msg.requestId != null ? msg.requestId : activeRequestId;
       let snap;
       let pendingComposer = null;
+      let pendingText = '';
       if (pendingRequestState && pendingRequestState.requestId === requestId) {
         snap = pendingRequestState.snap;
         pendingComposer = pendingRequestState.composer || null;
+        pendingText = pendingRequestState.composerText;
         pendingRequestState = null;
       } else {
         const beforeCount = Number(msg.beforeCount || 0);
@@ -1378,6 +1411,9 @@
           const alreadySent = await confirmSent(comp, snap, 450, requestId);
           checkNotCancelled(requestId);
           if (!alreadySent && !isComposerEmpty(comp)) {
+            if (comp !== pendingComposer || !comp.isConnected || getComposerText(comp) !== pendingText) {
+              throw Object.assign(new Error('AI draft changed after Enter.'), { awaitingReply: true });
+            }
             const btn = getSendButton(comp, getComposerScope(comp));
             if (btn) {
               btn.click();
@@ -1393,6 +1429,7 @@
           ok: false,
           error: String((err && err.message) || err),
           retryable: !!err?.retryable,
+          awaitingReply: !!err?.awaitingReply,
           cancelled: !!err?.cancelled
         }));
       return true;
