@@ -4692,6 +4692,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const senderTabId = sender.tab?.id;
   const isQuizSender = !isPopup && isQuizUrl(sender.tab?.url);
 
+  // Hidden tabs can batch short timers. Schedule a single recheck from
+  // the worker while an AI request holds the tab lock, including priming.
+  if (msg.type === 'AI_RECHECK') {
+    if (!aiTabQueues.has(senderTabId) || !Number.isFinite(msg.delayMs)) return;
+    const delay = Math.max(4, Math.min(500, Math.ceil(msg.delayMs)));
+    setTimeout(() => sendResponse({ wake: true }), delay);
+    return true;
+  }
+
   if (msg.type === 'NEW_QUESTION') {
     if (!isQuizSender) return;
     if (senderTabId == null || !msg.question?.signature) return;

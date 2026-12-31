@@ -161,6 +161,25 @@
       }
     };
 
+    // One worker timer per observer, only for a pending stability check.
+    // DOM changes still wake immediately. A wake only rechecks the original
+    // conditions, never accepts an answer or confirms a send on its own.
+    let workerPending = false;
+    let needsRecheck = false;
+    const armRecheck = (delayMs) => {
+      needsRecheck = delayMs > 0 && document.hidden;
+      if (!needsRecheck || workerPending) return;
+      workerPending = true;
+      try {
+        chrome.runtime.sendMessage({ type: 'AI_RECHECK', delayMs }, reply => {
+          workerPending = false;
+          if (!chrome.runtime.lastError && reply?.wake && needsRecheck && wakeFn) flushWake();
+        });
+      } catch {
+        workerPending = false; // Page timer remains armed during extension reload.
+      }
+    };
+
     const mo = new MutationObserver((muts) => {
       if (!wakeFn) return;
       let isInstant = false;
@@ -209,10 +228,11 @@
     }
 
     return {
-      wait(ms) {
+      wait(ms, recheckMs = 0) {
         return new Promise((resolve) => {
           const t = setTimeout(() => { wakeFn = null; resolve(); }, ms);
           wakeFn = () => { clearTimeout(t); resolve(); };
+          armRecheck(recheckMs);
         });
       },
       disconnect() {
@@ -975,7 +995,7 @@
         }
         const remaining = timeoutMs - (Date.now() - started);
         if (remaining <= 0) break;
-        await wake.wait(Math.min(emptySince ? 10 : 15, remaining));
+        await wake.wait(Math.min(emptySince ? 10 : 15, remaining), emptySince ? 15 : 0);
       }
       // Final check after timeout wake (handles background-tab timer throttling!)
       if (requestId != null) checkNotCancelled(requestId);
@@ -1090,6 +1110,7 @@
         );
 
         let nextSleepMs = 50;
+        let recheckMs = 0;
         if (hasNewNode) {
           let userAdvanced = verifiedUserForEl === last;
           if (!userAdvanced) {
@@ -1187,11 +1208,11 @@
                     if (finalErr) throw makeChatGptError(finalErr);
                     return lastExtracted.text;
                   }
-                  nextSleepMs = Math.max(4, Math.min(requiredStableMs, requiredStableMs - elapsed));
+                  recheckMs = nextSleepMs = Math.max(4, requiredStableMs - elapsed);
                 } else {
                   candidate = lastExtracted.text;
                   stableSince = Date.now();
-                  nextSleepMs = requiredStableMs;
+                  recheckMs = nextSleepMs = requiredStableMs;
                 }
               } else {
                 // A closed block can be followed by a correction during streaming.
@@ -1204,7 +1225,7 @@
           verifiedUserForEl = null;
         }
 
-        await wake.wait(nextSleepMs);
+        await wake.wait(nextSleepMs, recheckMs);
       }
     } finally {
       wake.disconnect();

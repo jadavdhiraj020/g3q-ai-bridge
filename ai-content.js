@@ -1659,7 +1659,7 @@
           emptySince = 0;
         }
         if (Date.now() - started >= timeoutMs) break;
-        await wake.wait(Math.min(20, Math.max(8, timeoutMs - (Date.now() - started))));
+        await wake.wait(Math.min(20, Math.max(8, timeoutMs - (Date.now() - started))), emptySince ? 40 : 0);
       } while (true);
       return false;
     } finally {
@@ -1681,6 +1681,25 @@
         fn();
       }
     };
+    // One worker timer per observer, only for a pending stability check.
+    // DOM changes still wake immediately. A wake only rechecks the original
+    // conditions, never accepts an answer or confirms a send on its own.
+    let workerPending = false;
+    let needsRecheck = false;
+    const armRecheck = (delayMs) => {
+      needsRecheck = delayMs > 0 && document.hidden;
+      if (!needsRecheck || workerPending) return;
+      workerPending = true;
+      try {
+        chrome.runtime.sendMessage({ type: 'AI_RECHECK', delayMs }, reply => {
+          workerPending = false;
+          if (!chrome.runtime.lastError && reply?.wake && needsRecheck && wakeFn) flush();
+        });
+      } catch {
+        workerPending = false; // Page timer remains armed during extension reload.
+      }
+    };
+
     const obs = new MutationObserver((muts) => {
       if (!wakeFn) return;
       for (let i = 0; i < muts.length; i++) {
@@ -1722,7 +1741,7 @@
     const root = document.body || document.documentElement;
     if (root) obs.observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-is-streaming', 'data-streaming', 'data-talvt-turn-state', 'data-status', 'hidden', 'aria-hidden', 'aria-label', 'data-testid', 'disabled', 'aria-disabled', 'class', 'style'] });
     return {
-      wait(ms = maxWaitMs) {
+      wait(ms = maxWaitMs, recheckMs = 0) {
         return new Promise((resolve) => {
           wakeFn = resolve;
           timer = setTimeout(() => {
@@ -1732,6 +1751,7 @@
             throttle = null;
             resolve();
           }, ms);
+          armRecheck(recheckMs);
         });
       },
       disconnect() {
@@ -1973,13 +1993,13 @@
                 }
                 if (finalPassDone) break;
                 const remaining = Math.max(4, requiredStableMs - (Date.now() - stableSince));
-                await domWake.wait(Math.min(remaining, requiredStableMs <= 40 ? requiredStableMs : 20));
+                await domWake.wait(Math.min(remaining, 20), remaining);
                 continue;
               }
               candidate = lastExtracted.text;
               stableSince = Date.now();
               if (finalPassDone) break;
-              await domWake.wait(requiredStableMs <= 40 ? requiredStableMs : 20);
+              await domWake.wait(requiredStableMs <= 40 ? requiredStableMs : 20, requiredStableMs);
               continue;
             }
             if (hasStopNow) sawCandidateStopButton = true;
