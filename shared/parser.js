@@ -43,8 +43,8 @@
   const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF]/g;
   const INDIC_SCRIPT_RE = /[\u0900-\u097F\u0A80-\u0AFF]/;
   const INNER_ARROW_RE = /(?:-->|->|→|➔|➡\uFE0F?|⇒|⟹|➜|⟶|➝|➞|»|=>)/;
-  const OPERATOR_SYMBOL_RE = /[+\-*/=<>#%$^~|!±×÷≤≥≠&₹€£¥:°]/;
-  const EN_NEG_RE = /\b(?:not|no|non|never|none|neither|nor|without|except|unable|impossible|unlikely|lack(?:s|ing)?|fails?|cannot|can[' ]t|don[' ]t|doesn[' ]t|didn[' ]t|isn[' ]t|aren[' ]t|wasn[' ]t|weren[' ]t|won[' ]t|wouldn[' ]t|shouldn[' ]t|couldn[' ]t|haven[' ]t|hasn[' ]t|hadn[' ]t|mustn[' ]t|needn[' ]t|false|incorrect|wrong)\b/i;
+  const OPERATOR_SYMBOL_RE = /[+\-*/=<>#%$^~|!±×÷≤≥≠&₹€£¥:°√∛∜≈≉¬∈∉⊂⊃⊄⊅∌∞∑∫≪≫]/;
+  const EN_NEG_RE = /\b(?:not|no|non|never|none|neither|nor|without|except|unable|impossible|unlikely|barely|hardly|seldom|rarely|nothing|nobody|nowhere|lack(?:s|ing)?|fails?|cannot|can[' ]t|don[' ]t|doesn[' ]t|didn[' ]t|isn[' ]t|aren[' ]t|wasn[' ]t|weren[' ]t|won[' ]t|wouldn[' ]t|shouldn[' ]t|couldn[' ]t|haven[' ]t|hasn[' ]t|hadn[' ]t|mustn[' ]t|needn[' ]t|shan[' ]t|mightn[' ]t|oughtn[' ]t|false|incorrect|wrong)\b/i;
   const INDIC_NEG_RE = /(?<![\p{L}\p{M}])(?:નથી|ના|નહિં?|નહીં?|ખોટ(?:[ાીો]|ાં|ુ\u0A82?)|અસત્ય|વિના|વગર|સિવાય|બિન|અશક્ય|नहीं?|ना|ग़?लत|असत्य|बिना|रहित|सिवाय|असंभव)(?![\p{L}\p{M}])/u;
   const MATCH_SEP_RE = /(\s*(?:-->|->|→|➔|➡\uFE0F?|⇒|⟹|➜|⟶|➝|➞|»|=>)\s*)/;
   const MATCH_FALLBACK_SEP_RE = /\s*(?:[:=—–|]|\t)\s*|\s+-\s+/;
@@ -54,12 +54,14 @@
   const TRAILING_NOISE_RE = /\n+(?:copy(?:\s*code)?|copied!?|edit|wrap|run|download)\s*$/i;
   const MIN_LEADING_NOISE_RE = /^(?:plain\s*text|plaintext|copy\s*code|copied!?|wrap|enable\s+word\s+wrap|chatgpt(?:\s*said\s*:)?)\s*\n+/i;
   const MIN_TRAILING_NOISE_RE = /\n+(?:copy\s*code|copied!?|wrap|edit|run)\s*$/i;
-  const ANY_DIGIT_RE = /[\d૦-૯०-९]/;
+  const ANY_DIGIT_RE = /\p{N}/u;
+  const GROUPED_THOUSANDS_RE = /(?<![\d.,])([1-9]\d?(?:,\d{2})+,\d{3}|[1-9]\d{0,2}(?:,\d{3})+)(?!\d)/g;
+  const stripGroupedCommas = (s) => (s.indexOf(',') < 0 ? s : s.replace(GROUPED_THOUSANDS_RE, (m) => m.replace(/,/g, '')));
   const NUM_SEP_LOOKAHEAD_RE = /(?=(\d[.,]\d))/g;
   const numSepSig = (s) => {
     const str = String(s ?? '');
     if ((str.indexOf('.') < 0 && str.indexOf(',') < 0) || !ANY_DIGIT_RE.test(str)) return '';
-    const ascii = toAsciiDigits(str);
+    const ascii = stripGroupedCommas(toAsciiDigits(str));
     const out = [];
     NUM_SEP_LOOKAHEAD_RE.lastIndex = 0;
     let m;
@@ -69,11 +71,17 @@
     }
     return out.join('|');
   };
-  const DIGIT_TOKEN_RE = /\d+/g;
+  const DIGIT_TOKEN_RE = /\p{N}+/gu;
   const digitSig = (s) => {
     const str = String(s ?? '');
-    return ANY_DIGIT_RE.test(str) ? (toAsciiDigits(str).match(DIGIT_TOKEN_RE) || []).join(',') : '';
+    return ANY_DIGIT_RE.test(str) ? (stripGroupedCommas(toAsciiDigits(str)).match(DIGIT_TOKEN_RE) || []).join(',') : '';
   };
+  const QUOTE_STYLE_PAIRS = [
+    ['"', '"'], ["'", "'"], ['“', '”'], ['‘', '’'],
+    ['`', '`'], ['<', '>'], ['**', '**'], ['__', '__'], ['*', '*']
+  ];
+  const VARIATION_SEL_RE = /[\uFE0E\uFE0F]/g;
+  const COMPACT_ORDER_RE_CACHE = new Map();
   const FENCE_INFO_RE = /^[ \t]*(?:plain[ \t]+text|[a-zA-Z0-9_+#.-]+)[ \t]*$/i;
   const FENCE_RE = /(?<!`)(`{3,})(?!`)([\s\S]*?)(?<!`)\1(?!`)/g;
   const LEADING_BT_RE = /^`+/;
@@ -89,10 +97,12 @@
 
   // Keep \p{M} combining marks so Gujarati/Hindi matras, virama, anusvara stay distinct!
   function norm(s) {
-    return toAsciiDigits(String(s ?? ''))
+    if (!s) return '';
+    return stripGroupedCommas(toAsciiDigits(String(s)))
       .normalize('NFC')
       .toLowerCase()
       .replace(ZERO_WIDTH_RE, '')
+      .replace(VARIATION_SEL_RE, '')
       .replace(/[\u2018\u2019]/g, "'")
       .replace(/[\u201C\u201D]/g, '"')
       .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
@@ -123,17 +133,19 @@
     if (q.type === 'Reorder') {
       const count = (q.items || []).length;
       return count > 0
-        ? `Use ASCII digits 1-${count} only (never Gujarati/Hindi digits or item text).`
-        : 'Use ASCII digits only (never Gujarati/Hindi digits or item text).';
+        ? `Use ASCII digits 1-${count} only (never Gujarati/Hindi digits).`
+        : 'Use ASCII digits only (never Gujarati/Hindi digits).';
     }
     const labelNote = q.type === 'Fill in the blank' ? ' Keep literal "Blank N:" labels in English.' : '';
     return `Do not translate or transliterate; copy text in the original script exactly.${labelNote}`;
   }
 
   function symbolSignature(s) {
-    return String(s ?? '')
+    if (!s) return '';
+    return stripGroupedCommas(toAsciiDigits(String(s)))
       .normalize('NFC')
       .replace(ZERO_WIDTH_RE, '')
+      .replace(VARIATION_SEL_RE, '')
       .replace(/\u00A0/g, ' ')
       .replace(/[\u2212\u2013]/g, '-')
       .replace(/[\u2018\u2019]/g, "'")
@@ -165,7 +177,7 @@
   // Unbiased, low-token format specs (zero real-option anchoring bias!)
   function buildFormatSpec(q) {
     if (q.type === 'True/False' || q.type === 'Multiple choice') {
-      return 'Copy the exact text of the single correct option.';
+      return 'Copy the exact text of the single correct option (no bullet, no quotes, no label).';
     }
     if (q.type === 'Fill in the blank') {
       const blankCount = q.expectedBlankCount || countBlanksInQuestion(q);
@@ -173,11 +185,11 @@
       const hasCommaOpt = opts.some((o) => String(o || '').includes(','));
       if (blankCount === 1) {
         return hasCommaOpt
-          ? '1 line: Blank 1: <exact option> (copy option verbatim including commas).'
-          : '1 line: Blank 1: <exact option>';
+          ? '1 line: Blank 1: <exact option> (copy option verbatim including commas; no bullet, no quotes).'
+          : '1 line: Blank 1: <exact option> (no bullet, no quotes).';
       }
       const commaNote = hasCommaOpt ? ', keeping commas inside options verbatim' : '';
-      const reuseNote = opts.length >= blankCount ? ' Use each option chip once.' : '';
+      const reuseNote = opts.length >= blankCount ? ' Use each option chip once.' : ' You may reuse an option chip if needed.';
       return `${blankCount} lines (one per line, never comma-separated): Blank 1: <exact option> through Blank ${blankCount}: <exact option>${commaNote}.${reuseNote}`;
     }
     if (q.type === 'Match') {
@@ -193,38 +205,42 @@
         ? ' Keep any arrows inside row/option text verbatim; use the outer " -> " as the pair separator.'
         : '';
       return rowCount > 0
-        ? `${rowCount} lines: <exact row> -> <exact option>. ${uniqRule}${arrowNote}`
-        : `<exact row> -> <exact option>, one pair per line. ${uniqRule}${arrowNote}`;
+        ? `${rowCount} lines (plain text, no markdown table, no bullets): <exact row> -> <exact option>. ${uniqRule}${arrowNote}`
+        : `<exact row> -> <exact option>, one pair per line (plain text, no markdown table, no bullets). ${uniqRule}${arrowNote}`;
     }
     if (q.type === 'Reorder') {
-      const count = (q.items || []).length;
+      const items = q.items || [];
+      const count = items.length;
+      const hasDigitsInItem = items.some((it) => ANY_DIGIT_RE.test(String(it ?? '')));
+      const digitHint = hasDigitsInItem && count > 0 ? ` (use the list index 1-${count} shown below, not numbers inside item text)` : '';
       if (count > 9) {
-        return `Only ASCII numbers 1-${count} in correct order, separated by " -> " (never concatenated, no item text, use each once).`;
+        return `Only ASCII numbers 1-${count} in correct order, separated by " -> " (never concatenated, no item text, use each once)${digitHint}.`;
       }
       return count > 0
-        ? `Only ASCII numbers 1-${count} in correct order, separated by " -> " (no item text, use each once).`
+        ? `Only ASCII numbers 1-${count} in correct order, separated by " -> " (no item text, use each once)${digitHint}.`
         : 'Only ASCII item numbers in correct order, separated by " -> " (no item text, use each once).';
     }
-    return 'Copy the exact text of the single correct option.';
+    return 'Copy the exact text of the single correct option (no bullet, no quotes, no label).';
   }
 
   function appendPromptLists(lines, q) {
+    const indentItem = (s) => String(s ?? '').replace(/\n/g, '\n  ');
     if (q.type === 'Match' && Array.isArray(q.rows) && q.rows.length) {
       lines.push('Rows:');
-      q.rows.forEach((row) => lines.push(`- ${row}`));
+      q.rows.forEach((row) => lines.push(`- ${indentItem(row)}`));
     }
     const list = q.type === 'Reorder' ? (q.items || []) : (q.options || []);
     if (list.length) {
       lines.push(q.type === 'Reorder' ? 'Items:' : 'Options:');
       list.forEach((item, i) => {
-        lines.push(q.type === 'Reorder' ? `${i + 1}. ${item}` : `- ${item}`);
+        lines.push(q.type === 'Reorder' ? `${i + 1}. ${indentItem(item)}` : `- ${indentItem(item)}`);
       });
     }
   }
 
   function formatPrompt(q) {
     const lines = [
-      'Answer in ONE code block only. No explanation, no citations/URLs.',
+      'Answer in ONE plain-text code block only. No explanation, no [1] citations, no URLs, no Source:, no follow-up text.',
       `Format: ${buildFormatSpec(q)}`,
       `Type: ${q.type}`,
       `Q: ${q.question}`
@@ -254,6 +270,7 @@
 
   function stripCodeFence(raw, opts = {}) {
     const preserveOptionLabels = opts.preserveOptionLabels === true;
+    const preserveFenceInfo = opts.preserveFenceInfo === true;
     let text = String(raw ?? '')
       .replace(ZERO_WIDTH_RE, '')
       .replace(/\r\n?/g, '\n')
@@ -263,6 +280,7 @@
     //    CommonMark info-string rule: strip first line ONLY when followed by non-empty content,
     //    so ```True```, ```1```, ```C++\n```, and ```\nJSON\nSQL\n``` are never eaten.
     const stripFenceInfo = (rawInner) => {
+      if (preserveFenceInfo) return rawInner;
       const nlIdx = rawInner.indexOf('\n');
       if (nlIdx > 0) {
         const rest = rawInner.slice(nlIdx + 1);
@@ -333,20 +351,14 @@
     return text;
   }
 
-  function hasClosedFence(raw) {
-    return /```[\s\S]*?```/.test(String(raw ?? ''));
-  }
-
   function stripQuotesAndStyle(s) {
-    let t = String(s ?? '').trim();
+    if (!s) return '';
+    let t = String(s).trim();
+    if (t.length < 2) return t;
     let changed = true;
-    const pairs = [
-      ['"', '"'], ["'", "'"], ['“', '”'], ['‘', '’'],
-      ['`', '`'], ['<', '>'], ['**', '**'], ['__', '__'], ['*', '*']
-    ];
     while (changed && t.length >= 2) {
       changed = false;
-      for (const [l, r] of pairs) {
+      for (const [l, r] of QUOTE_STYLE_PAIRS) {
         if (t.startsWith(l) && t.endsWith(r) && t.length > l.length + r.length) {
           t = t.slice(l.length, t.length - r.length).trim();
           changed = true;
@@ -358,12 +370,12 @@
 
   const CITATION_MD_LINK_RE = /\s*\[\[?\d+(?:\s*[,–—-]\s*\d+)*\]?\]\(https?:\/\/[^)]+\)/gi;
   const CITATION_PAREN_LINK_RE = /\s*\(\s*\[[^\]]+\]\(https?:\/\/[^)]+\)\s*\)/gi;
-  const CITATION_SUPERSCRIPT_RE = /[¹²³⁴⁵⁶⁷⁸⁹⁰†‡]+$/;
+  const CITATION_SUPERSCRIPT_RE = /(?:(?<=[\s.,;:!?"'”’)\]])[¹²³⁴⁵⁶⁷⁸⁹⁰]+|(?<!\b(?:meters?|metres?|feet|foot|inch(?:es)?|grams?|secs?|seconds?|hrs?|hours?|mins?|minutes?|liters?|litres?|deg(?:rees?)?|units?|m|cm|mm|km|ft|kg|g|s))(?<=[\p{L}\p{M}]{3})[¹²³⁴⁵⁶⁷⁸⁹⁰]+|[†‡]+)$/iu;
   const CITATION_BRACKET_RE = /\s*\[\s*\d+(?:\s*[,–—-]\s*\d+)*\s*\]/g;
   const SOURCE_PIPE_RE = /\s*\|\s*(?:source|ref(?:erence)?|cite)\s*:.*$/i;
   const SOURCE_PAREN_RE = /\s*\(\s*(?:source\s*:.*|[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s)]*)?)\s*\)\s*$/i;
   const INLINE_URL_RE = /\s*https?:\/\/\S+/gi;
-  const TRAILING_PROSE_NOISE_RE = /^(?:sources?|references?|explanation|note|reasoning|why|would\s+you\s+like\b|let\s+me\s+know\b|do\s+you\s+want\b|learn\s+more\b|use\s+code\s+with\s+caution\b|\d+\s+sites?\b)/i;
+  const TRAILING_PROSE_NOISE_RE = /^(?:(?:sources?|references?|explanation|note|reasoning|why)(?=\s*[:\-–—]|$)|would\s+you\s+like\b|let\s+me\s+know\b|do\s+you\s+want\b|learn\s+more\b|use\s+code\s+with\s+caution\b|\d+\s+sites?\b)/i;
 
   function stripCitationsAndTrailingNoise(s) {
     let t = String(s ?? '').trim();
@@ -396,12 +408,14 @@
     return String(s ?? '').trim().replace(/[.,;:।]+$/g, '').trim();
   }
 
-  function extractCodeBlocks(raw) {
+  function extractCodeBlocks(raw, opts = {}) {
+    const preserveFenceInfo = opts.preserveFenceInfo === true;
     const text = String(raw ?? '')
       .replace(ZERO_WIDTH_RE, '')
       .replace(/\r\n?/g, '\n')
       .trim();
     const stripFenceInfo = (rawInner) => {
+      if (preserveFenceInfo) return rawInner;
       const nlIdx = rawInner.indexOf('\n');
       if (nlIdx > 0) {
         const rest = rawInner.slice(nlIdx + 1);
@@ -430,15 +444,22 @@
 
   function stripAnswerPrefixes(line) {
     let t = String(line ?? '').trim();
+    let labelStripped = false;
     for (let pass = 0; pass < 3; pass++) {
       const prev = t;
-      t = t.replace(/^>\s+/, '');
-      t = t.replace(/^(?:\*{1,2}|__)?(?:here(?:'s|\s+is)\s+(?:the\s+(?:correct\s+)?)?(?:final\s+)?answer|the\s+(?:correct\s+|final\s+)?answer\s+is|final\s+answer|correct\s+answer|answer|ans)(?:\*{1,2}|__)?\s*(?:[:=\-–—]\s*|\s+(?=(?:\*{1,2}|__|[`"'“‘]|option|choice|\d)))?(?:\*{1,2}|__)?\s*/i, '');
+      if (pass === 0) t = t.replace(/^>\s+/, '');
+      if (!labelStripped) {
+        const afterLabel = t.replace(/^(?:(\*{1,2}|__))?(?:here(?:'s|\s+is)\s+(?:the\s+(?:correct\s+)?)?(?:final\s+)?answer|the\s+(?:correct\s+|final\s+)?answer\s+is|final\s+answer|correct\s+answer|answer|ans)(?:[ \t]*[:=\-–—][ \t]*\1[ \t]*|\1[ \t]*[:=\-–—][ \t]*|[ \t]+)(?!$)/i, '');
+        if (afterLabel !== t) {
+          t = afterLabel;
+          labelStripped = true;
+        }
+      }
       // Convert leading Indic digits only for numeric prefix stripping
       const numLead = t.replace(/^((?:option|choice)\s*|[\[(]\s*)?([૦-૯०-९]+)/i, (_, pre, d) => `${pre || ''}${toAsciiDigits(d)}`);
       const stripped = numLead
         .replace(/^(?:option|choice)\s*(?:[1-9]\d*|[a-h])\s*[:.)\-–—]?\s+/i, '')
-        .replace(/^(?:[-–—](?!\s*[\d૦-૯०-९]+(?![.)]\s))|[*•▪▸◦·]|\(\s*(?:[1-9]\d*|[a-h])\s*\)|\[\s*(?:[1-9]\d*|[a-h])\s*\]|(?:[1-9]\d*|[a-h])\s*[.)])\s+/i, '')
+        .replace(/^(?:[-–—](?!\s*(?:[\d૦-૯०-९\p{N}]+|\.\d+)(?![.)]\s))|[*•▪▸◦·]|\(\s*(?:[1-9]\d*|[a-h])\s*\)|\[\s*(?:[1-9]\d*|[a-h])\s*\]|(?:[1-9]\d*|[a-h])\s*[.)])\s+/iu, '')
         .trim();
       t = stripped === numLead.trim() ? t.trim() : stripped;
       if (t === prev) break;
@@ -514,8 +535,13 @@
         }
       }
     }
-    const rawClean = stripQuotesAndStyle(stripAnswerPrefixes(rawUnquoted));
-    if (rawClean && rawClean !== rawUnquoted) {
+    const noPref = stripAnswerPrefixes(rawUnquoted);
+    if (noPref && noPref !== rawUnquoted) {
+      const lit = findLiteralMatchIndex(noPref, list, used);
+      if (lit >= 0) return lit;
+    }
+    const rawClean = stripQuotesAndStyle(noPref);
+    if (rawClean && rawClean !== rawUnquoted && rawClean !== noPref) {
       const hit = findLiteralMatchIndex(rawClean, list, used);
       if (hit >= 0) return hit;
     }
@@ -567,8 +593,11 @@
       if (!used.has(i) && list[i].toLowerCase() === rawLower) return i;
     }
 
-    // Check sign-collapsed match before bullet prefix stripping (prevents "- 5" -> "5"!)
-    const signCompact = rawUnquoted.replace(/[\u2212\u2013]/g, '-').replace(/^([+\-])\s+(?=\d)/, '$1');
+    // Check sign-collapsed match before bullet prefix stripping (prevents "- 5" / "- .5" / "- ½" -> positive!)
+    const signCompact = rawUnquoted
+      .replace(/[\u2212\u2013]/g, '-')
+      .replace(/^([+\-])\s+(?=[\d.\p{N}])/u, '$1')
+      .replace(/^([+\-])\.(?=\d)/, '$10.');
     if (signCompact !== rawUnquoted) {
       const signCompactLower = signCompact.toLowerCase();
       for (let i = 0; i < list.length; i++) {
@@ -584,12 +613,31 @@
       }
     }
 
-    const rawPrefStripped = stripQuotesAndStyle(stripAnswerPrefixes(rawUnquoted));
-    if (rawPrefStripped !== rawUnquoted) {
+    // If the entire input is an index reference with trailing citation (e.g. "Option 2 [1]"), strip citations first!
+    const citedRefBase = stripCitationsAndTrailingNoise(rawUnquoted);
+    if (allowIndexFallback && citedRefBase && citedRefBase !== rawUnquoted && /^(?:(?:option|choice)\s*#?\s*|#\s*)(?:[1-9]\d*|[A-H])(?:\s*[.):])?$/i.test(toAsciiDigits(citedRefBase))) {
+      const refIdx = findBestOptionIndex(citedRefBase, list, used, { allowIndexFallback: true });
+      if (refIdx >= 0) return refIdx;
+    }
+
+    const noPref = stripAnswerPrefixes(rawUnquoted);
+    if (noPref && noPref !== rawUnquoted) {
+      const literalNoPref = findLiteralMatchIndex(noPref, list, used);
+      if (literalNoPref >= 0) return literalNoPref;
+    }
+    const rawPrefStripped = stripQuotesAndStyle(noPref);
+    if (rawPrefStripped !== rawUnquoted && rawPrefStripped !== noPref) {
       const literal = findLiteralMatchIndex(rawPrefStripped, list, used);
       if (literal >= 0) return literal;
     }
-    // Strip inline [1] citations / Source: / URLs only if no literal option matched above
+    // Strip inline [1] citations / Source: / URLs (keeping superscript unit exponents if they literally match an option!)
+    const noBracketUrl = stripQuotesAndStyle(stripTrailingPunct(
+      rawPrefStripped.replace(SOURCE_PIPE_RE, '').replace(CITATION_MD_LINK_RE, '').replace(CITATION_PAREN_LINK_RE, '').replace(INLINE_URL_RE, '').replace(CITATION_BRACKET_RE, '').replace(SOURCE_PAREN_RE, '').trim()
+    ));
+    if (noBracketUrl && noBracketUrl !== rawPrefStripped) {
+      const litNoBracket = findLiteralMatchIndex(noBracketUrl, list, used);
+      if (litNoBracket >= 0) return litNoBracket;
+    }
     const rawDeCited = stripQuotesAndStyle(stripTrailingPunct(stripCitationsAndTrailingNoise(rawPrefStripped)));
     const raw = (rawDeCited && rawDeCited !== rawPrefStripped) ? rawDeCited : rawPrefStripped;
     if (raw !== rawPrefStripped) {
@@ -620,7 +668,7 @@
     // 2. Exact normalized match (preserving combining marks, negation, and symbol/sign parity!)
     if (wantedNorm) {
       for (let i = 0; i < list.length; i++) {
-        if (!used.has(i) && meta[i].norm === wantedNorm && !hasNegationMismatch(raw, list[i]) && meta[i].sym === wantedSym) {
+        if (!used.has(i) && meta[i].norm === wantedNorm && meta[i].neg === wantedNeg && meta[i].sym === wantedSym) {
           return i;
         }
       }
@@ -628,7 +676,7 @@
 
     // 3. Safe numeric / letter index reference (disabled for Fill word-bank chips)
     if (allowIndexFallback) {
-      const rawAscii = toAsciiDigits(rawUnquoted);
+      const rawAscii = toAsciiDigits(raw || rawUnquoted);
       const kwNum = rawAscii.match(/^(?:(?:option|choice)\s*#?\s*|#\s*)([1-9]\d*)(?:\s*[.):])?$/i);
       if (kwNum) {
         const idx = Number(kwNum[1]) - 1;
@@ -741,8 +789,8 @@
       .filter(Boolean);
   }
 
-  function splitByKnownOptions(line, options, expectedCount) {
-    const clean = String(line || '').trim();
+  function splitByKnownOptions(line, options, expectedCount, allowReuse = options.length < expectedCount) {
+    const clean = toAsciiDigits(String(line || '').normalize('NFC').trim());
     if (!clean || !Array.isArray(options) || !options.length || expectedCount < 2) return null;
     // Build option list ordered longest-first; memoize dead (pos, used) states to prevent O(k!) backtracking
     const indexed = options
@@ -762,22 +810,22 @@
       while (pos < clean.length && /[\s,;]/.test(clean[pos])) pos++;
       if (pos === clean.length) return acc.length === expectedCount ? acc.slice() : null;
       if (acc.length >= expectedCount) return null;
-      const key = useMask ? `${pos}:${mask}` : `${pos}:${[...used].sort((a, b) => a - b).join(',')}`;
+      const key = allowReuse ? `${pos}:${acc.length}` : (useMask ? `${pos}:${mask}` : `${pos}:${[...used].sort((a, b) => a - b).join(',')}`);
       if (dead.has(key)) return null;
       const triedLower = new Set();
       for (const opt of indexed) {
-        if (used.has(opt.idx) || triedLower.has(opt.lower)) continue;
+        if ((!allowReuse && used.has(opt.idx)) || triedLower.has(opt.lower)) continue;
         const slice = clean.slice(pos, pos + opt.text.length);
         if (slice.toLowerCase() === opt.lower) {
           const nextPos = pos + opt.text.length;
           if (nextPos === clean.length || /^[\s,;]/.test(clean[nextPos])) {
             triedLower.add(opt.lower);
-            used.add(opt.idx);
+            if (!allowReuse) used.add(opt.idx);
             acc.push(slice);
-            const res = solve(nextPos, useMask ? (mask | (1 << opt.idx)) : 0);
+            const res = solve(nextPos, (!allowReuse && useMask) ? (mask | (1 << opt.idx)) : 0);
             if (res) return res;
             acc.pop();
-            used.delete(opt.idx);
+            if (!allowReuse) used.delete(opt.idx);
           }
         }
       }
@@ -814,6 +862,12 @@
       const opts = q.options || [];
       if (!opts.length) throw new Error('No options available for question.');
 
+      // Pass 0: check full multi-line reply verbatim before splitting on newlines (protects "HTML\nCSS" options!)
+      if (cleaned.includes('\n')) {
+        const fullExact = findExactMatchIndex(cleaned, opts);
+        if (fullExact >= 0) return { type: 'pick', optionIndex: fullExact, optionText: opts[fullExact] };
+      }
+
       // Scan backwards so the last exact match wins without rescanning older lines.
       for (let i = lines.length - 1; i >= 0; i--) {
         const idx = findExactMatchIndex(lines[i], opts);
@@ -826,9 +880,20 @@
         if (idx >= 0) return { type: 'pick', optionIndex: idx, optionText: opts[idx] };
       }
       if (q.type === 'True/False') {
-        const tfMatch = cleaned.match(/\b(?:statement|answer|claim|it)\s+is\s+(true|false|yes|no|right|wrong)\b/i);
-        if (tfMatch && !/\b(?:not|never|cannot)\s+(?:the\s+)?(?:statement|answer|claim|it)\s+is\b/i.test(cleaned)) {
-          const idx = findBestOptionIndex(tfMatch[1], opts, new Set(), { allowIndexFallback: false });
+        const tfMatches = [...cleaned.matchAll(/\b(?:statement|answer|claim|it)\s+is\s+(true|false|yes|no|right|wrong)\b/gi)];
+        for (let i = tfMatches.length - 1; i >= 0; i--) {
+          const m = tfMatches[i];
+          const before = cleaned.slice(Math.max(0, m.index - 36), m.index);
+          if (/(?:\bnot\b|\bnever\b|\bcannot\b|\bdon['’]t\b|\bdoesn['’]t\b|\bunlikely\b|\bfalse\s+that\b|\bnot\s+the\s+case\s+that\b)/i.test(before)) continue;
+          const idx = findBestOptionIndex(m[1], opts, new Set(), { allowIndexFallback: false });
+          if (idx >= 0) return { type: 'pick', optionIndex: idx, optionText: opts[idx] };
+        }
+        const indicTfMatches = [...cleaned.matchAll(/(?:વિધાન|જવાબ|કથન|कथन|उत्तर|जवाब).{0,16}?(સાચું|ખોટું|હા|ના|सही|गलत|हाँ|नहीं)/gu)];
+        for (let i = indicTfMatches.length - 1; i >= 0; i--) {
+          const m = indicTfMatches[i];
+          const after = cleaned.slice(m.index + m[0].length, m.index + m[0].length + 10);
+          if (/^\s*(?:નથી|नहीं)/.test(after)) continue;
+          const idx = findBestOptionIndex(m[1], opts, new Set(), { allowIndexFallback: false });
           if (idx >= 0) return { type: 'pick', optionIndex: idx, optionText: opts[idx] };
         }
       }
@@ -869,27 +934,48 @@
       }
 
       // 2. Explicit numbered lines like "1. value", "- 2) value", "(1) value" (preserves explicit order;
-      //    never strip "1. " if the whole line literally matches an option!)
+      //    never strip "1. " if the whole line literally matches an option or if single-line has multiple markers!)
       if (!blankMap.size) {
         const nonEmpty = filterNoiseLines(asciiClean.split(/\n/));
+        const multiSingleLine = expected > 1 && nonEmpty.length === 1
+          && [...nonEmpty[0].matchAll(/(?:^|[,;]\s*)(?:[\[(]\s*\d+\s*[\])]|\d+\s*[:.)=\-])\s*/g)].length >= expected;
         let explicitCount = 0;
-        for (const line of nonEmpty) {
-          if (findLiteralMatchIndex(line, opts) >= 0) {
-            blankMap.clear();
-            explicitCount = 0;
-            break;
-          }
-          const lm = line.match(/^(?:[-*•]\s*)?(?:[\[(]\s*(\d+)\s*[\])]|(\d+)\s*[.):=\-])\s+(.+)$/);
-          if (lm) {
-            const n = Number(lm[1] || lm[2]);
-            const rawVal = stripCitationsAndTrailingNoise(lm[3]).replace(/[,;.\s]+$/, '').trim() || lm[3].trim();
-            if (rawVal) {
-              recordBlank(n, rawVal);
-              explicitCount++;
+        if (!multiSingleLine) {
+          for (const line of nonEmpty) {
+            if (findLiteralMatchIndex(line, opts) >= 0) {
+              blankMap.clear();
+              explicitCount = 0;
+              break;
+            }
+            const lm = line.match(/^(?:[-*•]\s*)?(?:[\[(]\s*(\d+)\s*[\])]|(\d+)\s*[.):=\-])\s+(.+)$/);
+            if (lm) {
+              const n = Number(lm[1] || lm[2]);
+              const rawVal = stripCitationsAndTrailingNoise(lm[3]).replace(/[,;.\s]+$/, '').trim() || lm[3].trim();
+              if (rawVal) {
+                recordBlank(n, rawVal);
+                explicitCount++;
+              }
             }
           }
         }
         if (explicitCount === 0) blankMap.clear();
+      }
+
+      // 2b. Single-line numbered Fill pairs like "1: Paris, 2: Lyon" / "1: Paris; 2: Lyon"
+      if (!blankMap.size && expected > 1 && !asciiClean.includes('\n') && findLiteralMatchIndex(asciiClean, opts) < 0) {
+        const markerRe = /(?:^|[,;]\s*)(?:[\[(]\s*(\d+)\s*[\])]|(\d+)\s*[:.)=\-])\s*/g;
+        const markers = [...asciiClean.matchAll(markerRe)];
+        if (markers.length >= expected) {
+          for (let i = 0; i < markers.length; i++) {
+            const m = markers[i];
+            const n = Number(m[1] || m[2]);
+            const valStart = m.index + m[0].length;
+            const valEnd = i + 1 < markers.length ? markers[i + 1].index : asciiClean.length;
+            const rawChunk = asciiClean.slice(valStart, valEnd).replace(/[,;.\s]+$/, '').trim();
+            const rawVal = stripCitationsAndTrailingNoise(rawChunk).replace(/[,;.\s]+$/, '').trim() || rawChunk;
+            if (rawVal) recordBlank(n, rawVal);
+          }
+        }
       }
 
       // 3. Plain line or comma-safe fallback (never split a single-blank option containing a comma!)
@@ -907,7 +993,8 @@
           if (commaParts.length === expected && commaParts.every((p) => findExactMatchIndex(p, opts) >= 0)) {
             parts = commaParts;
           } else {
-            const knownParts = splitByKnownOptions(oneLine, opts, expected);
+            const cleanOneLine = findLiteralMatchIndex(oneLine, opts) >= 0 ? oneLine : stripQuotesAndStyle(stripTrailingPunct(stripCitationsAndTrailingNoise(stripAnswerPrefixes(oneLine))));
+            const knownParts = splitByKnownOptions(oneLine, opts, expected) || (cleanOneLine !== oneLine ? splitByKnownOptions(cleanOneLine, opts, expected) : null);
             parts = knownParts || commaParts;
           }
         }
@@ -1071,6 +1158,14 @@
         } else if (MATCH_SEP_RE.test(line)) {
           const { tokens, seps } = splitWithSeps(line, MATCH_SEP_RE);
           parts = tokens.length > 2 ? splitBest(tokens, seps) : tokens;
+          if (MATCH_FALLBACK_SEP_RE.test(line) && (parts.length !== 2 || rowIdx.exact(parts[0].trim()) < 0 || optIdx.exact(parts[1].trim()) < 0)) {
+            const fb = splitWithSeps(line, MATCH_SPLIT_FALLBACK_RE);
+            const fbParts = fb.tokens.length === 2 ? fb.tokens : (fb.tokens.length > 2 ? splitBest(fb.tokens, fb.seps) : null);
+            if (fbParts && fbParts.length === 2) {
+              const score = (pair) => (rowIdx.exact(pair[0].trim()) >= 0 ? 1 : 0) + (optIdx.exact(pair[1].trim()) >= 0 ? 1 : 0);
+              if (score(fbParts) > score(parts)) parts = fbParts;
+            }
+          }
         } else if (MATCH_FALLBACK_SEP_RE.test(line)) {
           const { tokens, seps } = splitWithSeps(line, MATCH_SPLIT_FALLBACK_RE);
           if (tokens.length === 2) {
@@ -1153,19 +1248,29 @@
           .map((l) => (findLiteralMatchIndex(l, optTexts) >= 0 ? l : stripQuotesAndStyle(stripCitationsAndTrailingNoise(stripAnswerPrefixes(l)))))
           .filter(Boolean);
         if (candidateLines.length >= rowTexts.length) {
+          // Precompute per-line exact/fuzzy option match once instead of O(lines × rows²)
+          const lineMatches = candidateLines.map((line) => ({
+            ex: findExactMatchIndex(line, optTexts),
+            fz: -1
+          }));
+          for (let i = 0; i < lineMatches.length; i++) {
+            if (lineMatches[i].ex < 0) lineMatches[i].fz = findBestOptionIndex(candidateLines[i], optTexts);
+          }
           let bestSlice = candidateLines.slice(-rowTexts.length);
           let bestScore = -1;
           for (let start = 0; start <= candidateLines.length - rowTexts.length; start++) {
-            const win = candidateLines.slice(start, start + rowTexts.length);
             const tmpUsed = new Set();
             let score = 0;
-            for (let r = 0; r < win.length; r++) {
-              const ex = findExactMatchIndex(win[r], optTexts, tmpUsed);
+            for (let r = 0; r < rowTexts.length; r++) {
+              const cached = lineMatches[start + r];
+              if (cached.ex >= 0 && !tmpUsed.has(cached.ex)) { tmpUsed.add(cached.ex); score += 2; continue; }
+              if (cached.fz >= 0 && !tmpUsed.has(cached.fz)) { tmpUsed.add(cached.fz); score += 1; continue; }
+              const ex = findExactMatchIndex(candidateLines[start + r], optTexts, tmpUsed);
               if (ex >= 0) { tmpUsed.add(ex); score += 2; continue; }
-              const fz = findBestOptionIndex(win[r], optTexts, tmpUsed);
+              const fz = findBestOptionIndex(candidateLines[start + r], optTexts, tmpUsed);
               if (fz >= 0) { tmpUsed.add(fz); score += 1; }
             }
-            if (score >= bestScore) { bestScore = score; bestSlice = win; }
+            if (score >= bestScore) { bestScore = score; bestSlice = candidateLines.slice(start, start + rowTexts.length); }
           }
           const slice = bestSlice;
           const pending = [];
@@ -1275,13 +1380,18 @@
       // 2. Explicit arrow / comma / dash / slash / space numeric sequence
       const arrowCleaned = asciiClean.replace(/(?:-->|->|=>|[\u2192\u2794\u27A1\u279C\u27F6\u21D2\u27F9➝➞»›▸➤>][\uFE0E\uFE0F]?)/g, '->');
       const asciiItems = items.map((it) => toAsciiDigits(String(it ?? '')));
-      const NEG_BEFORE_RE = /(?:\bnot\b|\bincorrect\b|\bwrong\b|\bavoid\b|\binstead\s+of\b|\brather\s+than\b|\bstarting\s+from\b|\bnever\b|\boriginal\b|\binitial\b|\bcurrent\b|\bgiven\b|\bunlike\b|\bfrom\b|\bitems?\b|નહીં?|નહિં?|ના|ખોટ(?:[ાીો]|ુ\u0A82?)?|नहीं?|ना|गलत)(?:\s+(?:order|sequence|answer|choice|list|was|is|are|of|in|as|like|क्रम|ક્રમ)){0,3}\s*[:\-–—]?\s*$/i;
+      const NEG_BEFORE_RE = /(?:\bnot\b|\bdo\s+not\b|\bdon['’]t\b|\bdoesn['’]t\b|\bshouldn['’]t\b|\bmustn['’]t\b|\bincorrect\b|\bwrong\b|\bavoid(?:ing)?\b|\binstead\s+of\b|\brather\s+than\b|\bstarting\s+from\b|\bnever\b|\boriginal\b|\binitial\b|\bcurrent\b|\bgiven\b|\bunlike\b|\bfrom\b|\bitems?\b|નહીં?|નહિં?|ના|ખોટ(?:[ાીો]|ુ\u0A82?)?|नहीं?|ना|गलत)(?:\s+(?:the|a|an|correct|right|wrong|use|pick|choose|follow|give|write|output|order|sequence|answer|choice|list|was|is|are|of|in|as|like|क्रम|ક્રમ)){0,4}\s*[:\-–—]?\s*$/i;
       const ERA_AFTER_RE = /^\s*(?:ad|bc|bce|ce)\b/i;
       const YEAR_BEFORE_RE = /\b(?:year|in|since|circa|around|born|died|from|was)\s*[:\-–—]?\s*$/i;
-      // 2a. Prefer bare standalone order lines (last bare line wins for self-corrections!)
+      // 2a. Prefer bare standalone order lines (last non-negated bare line wins for self-corrections!)
       const nonEmptyLines = arrowCleaned.split(/\n/).map((l) => l.trim()).filter(Boolean);
       let bareOrderHit = null;
-      for (const nl of nonEmptyLines) {
+      for (let i = 0; i < nonEmptyLines.length; i++) {
+        const nl = nonEmptyLines[i];
+        const prev = i > 0 ? nonEmptyLines[i - 1] : '';
+        const leadIdx = nl.search(/[\[\d(]/);
+        const lead = leadIdx > 0 ? nl.slice(0, leadIdx) : '';
+        if (NEG_BEFORE_RE.test(prev) || (lead && NEG_BEFORE_RE.test(lead))) continue;
         const cand = stripQuotesAndStyle(stripTrailingPunct(stripCitationsAndTrailingNoise(stripAnswerPrefixes(nl))));
         if (/^[\s\[\](){},;:\-\/>|→\d]+$/.test(cand)) {
           const nums = (cand.match(/\d+/g) || []).map(Number);
@@ -1306,8 +1416,15 @@
         for (let i = found.length - 1; i >= 0; i--) {
           const item = found[i];
           const trimmed = item.text.trim();
-          // Skip sequences that are literally substrings of an item's text (prevents "Step 4, 3, 2, 1" hijack!)
-          if (asciiItems.some((it) => it.includes(trimmed))) {
+          // Skip sequences that actually appear inside an item's text in the reply (prevents "Step 4, 3, 2, 1" hijack without blocking valid "1, 2, 3, 4"!)
+          const isItemSubstring = asciiItems.some((it) => {
+            const pos = it.toLowerCase().indexOf(trimmed.toLowerCase());
+            if (pos < 0) return false;
+            if (/\d/.test(it[pos + trimmed.length] || '')) return false;
+            const start = item.index - pos;
+            return start >= 0 && arrowCleaned.slice(start, start + it.length).toLowerCase() === it.toLowerCase();
+          });
+          if (isItemSubstring) {
             rejectedItemSubstring = true;
             continue;
           }
@@ -1328,7 +1445,12 @@
 
       // 3. Compact digits like "4321" (scan right-to-left so "1324 is wrong; correct is 3124" picks 3124!)
       if (items.length <= 9 && !rejectedItemSubstring) {
-        const compactRe = new RegExp(`(?:^|\\b(?:answer|order|sequence|ans|correct)\\b.{0,24}?[:=\\s])(\\d{${items.length}})(?!\\d)`, 'gi');
+        let compactRe = COMPACT_ORDER_RE_CACHE.get(items.length);
+        if (!compactRe) {
+          compactRe = new RegExp(`(?:^|\\b(?:answer|order|sequence|ans|correct)\\b.{0,24}?[:=\\s])(\\d{${items.length}})(?!\\d)`, 'gi');
+          COMPACT_ORDER_RE_CACHE.set(items.length, compactRe);
+        }
+        compactRe.lastIndex = 0;
         const cMatches = [];
         let cm;
         while ((cm = compactRe.exec(arrowCleaned)) !== null) {
@@ -1387,9 +1509,20 @@
           }
         }
       }
+      // Retry with preserved fence info-string if first line matches an option/row/item (e.g. ```JSON\nSQL\n```).
+      const known = [q.options, q.rows, q.items].flat().filter(Boolean).map((x) => String(x).trim().toLowerCase());
+      if (blocks.length > 0 && known.length) {
+        for (const b of extractCodeBlocks(rawAnswer, { preserveFenceInfo: true }).reverse()) {
+          const first = b.split('\n')[0].trim().toLowerCase();
+          const whole = b.trim().toLowerCase();
+          if (known.includes(whole) || known.includes(first)) {
+            try { return parseAnswerCore(q, b); } catch {}
+          }
+        }
+      }
       // On unfenced replies, retry without stripping CS/IT words (JSON, SQL, Copy, Download) as UI chrome.
-      if (!hasClosedFence(rawAnswer)) {
-        const preserved = stripCodeFence(rawAnswer, { preserveOptionLabels: true });
+      if (blocks.length === 0) {
+        const preserved = stripCodeFence(rawAnswer, { preserveOptionLabels: true, preserveFenceInfo: true });
         if (preserved && preserved !== cleaned) {
           try {
             return parseAnswerCore(q, preserved);

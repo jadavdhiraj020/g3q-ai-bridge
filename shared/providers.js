@@ -124,7 +124,8 @@
     }
 
     let candidate = trimmed;
-    const schemeMatch = trimmed.match(EXPLICIT_SCHEME_RE);
+    const isHostPort = /^[a-z0-9.-]+:\d+(?:[/?#]|$)/i.test(trimmed);
+    const schemeMatch = isHostPort ? null : trimmed.match(EXPLICIT_SCHEME_RE);
     if (schemeMatch) {
       const scheme = schemeMatch[1].toLowerCase();
       if (scheme !== 'https' && scheme !== 'http') {
@@ -134,7 +135,8 @@
       if (!/^[a-z0-9.-]+(?::\d+)?(?:[/?#]|$)/i.test(trimmed)) {
         return { ok: false, url: '', origin: '', matchPattern: '', error: 'Enter a valid domain or https:// URL.' };
       }
-      candidate = `https://${trimmed}`;
+      const isLocalLike = /^(?:localhost|127(?:\.\d{1,3}){3}|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|[a-z0-9.-]+\.(?:local|localhost|lan))(?:[:/?#]|$)/i.test(trimmed);
+      candidate = `${isLocalLike ? 'http' : 'https'}://${trimmed}`;
     }
 
     let parsed;
@@ -161,6 +163,9 @@
     if (!isLocalhost && !isIpv4 && !hostname.includes('.') && !hostname.startsWith('[')) {
       return { ok: false, url: '', origin: '', matchPattern: '', error: 'Enter a valid domain name (for example, grok.com).' };
     }
+    if (parsed.port === '0') {
+      return { ok: false, url: '', origin: '', matchPattern: '', error: 'Invalid port number.' };
+    }
     if (parsed.username || parsed.password) {
       return { ok: false, url: '', origin: '', matchPattern: '', error: 'URLs with embedded credentials are not allowed.' };
     }
@@ -180,14 +185,63 @@
     };
   }
 
+  function getCustomSiblingHost(hostname) {
+    const h = String(hostname || '').toLowerCase();
+    const SLDS = /^(?:co|com|org|net|edu|gov|ac|nic)\.[a-z]{2}$/i;
+    if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.lan') || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(h)) return '';
+    if (h.startsWith('www.')) {
+      const bare = h.slice(4);
+      if (!bare || bare === 'localhost' || bare.endsWith('.localhost') || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(bare)) return '';
+      if (bare.split('.').length < 2 || SLDS.test(bare)) return '';
+      return bare;
+    }
+    const labels = h.split('.');
+    return (labels.length === 2 || (labels.length === 3 && SLDS.test(`${labels[1]}.${labels[2]}`))) ? `www.${h}` : '';
+  }
+
+  let _customParseCache = { raw: null, result: null };
+  function getParsedCustomMeta(customAiUrl) {
+    const key = String(customAiUrl ?? '');
+    if (_customParseCache.raw === key) return _customParseCache.result;
+    const norm = normalizeCustomUrl(key);
+    let result = { ok: false };
+    if (norm.ok) {
+      try {
+        const expected = new URL(norm.url);
+        const stripSlash = (p) => (p.length > 1 ? p.replace(/\/+$/, '') : p);
+        result = {
+          ok: true,
+          url: norm.url,
+          origin: expected.origin,
+          protocol: expected.protocol,
+          port: expected.port,
+          expectedPath: stripSlash(expected.pathname),
+          altHost: getCustomSiblingHost(expected.hostname),
+          matchPattern: norm.matchPattern
+        };
+      } catch {
+        result = { ok: false };
+      }
+    }
+    _customParseCache = { raw: key, result };
+    return result;
+  }
+
   function getProviderMatchPatterns(providerId, customAiUrl) {
     const provider = getProvider(providerId);
     if (!provider || provider.isClipboard) return [];
     if (provider.isCustom) {
-      const norm = normalizeCustomUrl(customAiUrl);
-      return norm.ok ? [norm.matchPattern] : [];
+      const meta = getParsedCustomMeta(customAiUrl);
+      if (!meta.ok) return [];
+      return meta.altHost ? [meta.matchPattern, `${meta.protocol}//${meta.altHost}/*`] : [meta.matchPattern];
     }
     return [...provider.matchPatterns];
+  }
+
+  function customHostMatches(target, meta) {
+    if (!meta.ok || target.username || target.password || !/^https?:$/.test(target.protocol)) return false;
+    if (target.origin === meta.origin) return true;
+    return Boolean(meta.altHost && target.protocol === meta.protocol && target.port === meta.port && target.hostname.toLowerCase() === meta.altHost);
   }
 
   function urlMatchesProvider(url, providerId, customAiUrl) {
@@ -197,11 +251,10 @@
     if (!provider || provider.isClipboard) return false;
 
     if (provider.isCustom) {
-      const norm = normalizeCustomUrl(customAiUrl);
-      if (!norm.ok) return false;
+      const meta = getParsedCustomMeta(customAiUrl);
+      if (!meta.ok) return false;
       try {
-        const target = new URL(rawUrl);
-        return target.origin === norm.origin && !target.username && !target.password && /^https?:$/.test(target.protocol);
+        return customHostMatches(new URL(rawUrl), meta);
       } catch {
         return false;
       }
@@ -211,37 +264,54 @@
   }
 
   function scoreTabForProvider(url, providerId, customAiUrl) {
-    if (!urlMatchesProvider(url, providerId, customAiUrl)) return 0;
+    const rawUrl = String(url ?? '').trim();
+    if (!rawUrl) return 0;
     const provider = getProvider(providerId);
+    if (!provider || provider.isClipboard) return 0;
     let parsed;
     try {
-      parsed = new URL(String(url));
+      parsed = new URL(rawUrl);
     } catch {
-      return 1;
+      return provider.isCustom ? 0 : (provider.hostRegex && provider.hostRegex.test(rawUrl) ? 1 : 0);
+    }
+    let customMeta = null;
+    if (provider.isCustom) {
+      customMeta = getParsedCustomMeta(customAiUrl);
+      if (!customHostMatches(parsed, customMeta)) return 0;
+    } else if (!provider.hostRegex || !provider.hostRegex.test(rawUrl)) {
+      return 0;
     }
 
-    // Never select auth, login, share, or CAPTCHA /sorry/ pages for any provider
-    if (/^\/(?:auth|login|logout|signin|signup|share|sorry)(?:\/|$)/i.test(parsed.pathname)) return 0;
+    // Never select auth, login, share, or CAPTCHA /sorry/ pages (unless user explicitly saved that exact custom path)
+    const cleanTargetPath = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, '') : parsed.pathname;
+    const isExactCustomPath = Boolean(customMeta && customMeta.ok && cleanTargetPath === customMeta.expectedPath);
+    if (!isExactCustomPath && /(?:^|\/)(?:auth|oauth2?|sso|login|log-in|logout|log-out|signin|sign-in|sign_in|signup|sign-up|sign_up|share|shared|sorry|captcha)(?:\/|$)/i.test(parsed.pathname)) return 0;
 
     if (provider.id === 'google-ai') {
       const params = [parsed.searchParams];
-      if (parsed.hash) params.push(new URL('?' + parsed.hash.slice(1), parsed).searchParams);
-      // Never pick Google Images, Videos, News, Shopping, Books, Maps, or Flights tabs
+      if (parsed.hash) {
+        const rawHash = parsed.hash.slice(1);
+        const qIdx = rawHash.indexOf('?');
+        const fragQuery = qIdx >= 0 ? rawHash.slice(qIdx + 1) : rawHash;
+        params.push(typeof URLSearchParams === 'function' ? new URLSearchParams(fragQuery) : new URL('?' + fragQuery, parsed).searchParams);
+      }
+      // Never pick Google Images, Videos, News, Shopping, Books, Maps, Flights, Web-only, Forums, or Short videos
       for (const source of params) {
-        if (source.getAll('udm').some(value => ['2', '6', '7', '12', '28', '36', '39'].includes(value))) return 0;
+        if (source.getAll('udm').some(value => ['2', '6', '7', '12', '14', '18', '28', '36', '39', '48'].includes(value))) return 0;
         if (source.getAll('tbm').some(value => ['isch', 'vid', 'nws', 'shop', 'bks', 'lcl'].includes(value.toLowerCase()))) return 0;
       }
 
       const hasAiUdm = params.some((source) => source.getAll('udm').includes('50'));
-      const hasAimParam = parsed.searchParams.has('aep') || parsed.searchParams.has('mstk') || parsed.searchParams.has('aim') || parsed.searchParams.has('csuir');
+      const hasAimParam = params.some((s) => s.has('aep') || s.has('mstk') || s.has('aim') || s.has('csuir'));
+      const hasQuery = params.some((s) => !!s.get('q'));
       if (hasAiUdm) {
-        return parsed.searchParams.get('q') ? 100 : (hasAimParam ? 90 : 80);
+        return hasQuery ? 100 : (hasAimParam ? 90 : 80);
       }
       if (hasAimParam) {
-        return parsed.searchParams.get('q') ? 95 : 85;
+        return hasQuery ? 95 : 85;
       }
       // Regular Google web search tab — low fallback only when no AI Mode tab exists
-      return parsed.searchParams.get('q') ? 20 : 10;
+      return hasQuery ? 20 : 10;
     }
 
     if (provider.id === 'chatgpt') {
@@ -251,18 +321,11 @@
     }
 
     if (provider.id === 'custom') {
-      const norm = normalizeCustomUrl(customAiUrl);
-      if (norm.ok) {
-        try {
-          const expected = new URL(norm.url);
-          if (parsed.origin === expected.origin) {
-            if (parsed.pathname === expected.pathname) return 100;
-            if (expected.pathname !== '/' && parsed.pathname.startsWith(expected.pathname.replace(/\/$/, '') + '/')) return 80;
-            return 60;
-          }
-        } catch {
-          // ignore
-        }
+      if (customMeta && customMeta.ok) {
+        const targetPath = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, '') : parsed.pathname;
+        if (targetPath === customMeta.expectedPath) return 100;
+        if (customMeta.expectedPath !== '/' && targetPath.startsWith(customMeta.expectedPath + '/')) return 80;
+        return 60;
       }
       return 40;
     }

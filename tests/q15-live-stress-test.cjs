@@ -532,8 +532,8 @@ function buildGoogleAiModeLiveHtml() {
     console.log(`POPUP_BADGE: ${badge}`);
     await popup.click('#toggleAuto');
 
-    // Wait up to 90s for all 15 questions to finish!
-    await quizPage.waitForFunction(() => !!window.__q15Results, { timeout: 90000 });
+    // Wait up to 90s for all 15 questions to finish! (options is the 3rd arg in Playwright)
+    await quizPage.waitForFunction(() => !!window.__q15Results, null, { timeout: 90000 });
     const res = await quizPage.evaluate(() => window.__q15Results);
     const wallSec = ((Date.now() - startedAll) / 1000).toFixed(1);
 

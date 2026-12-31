@@ -81,6 +81,12 @@
     '[data-citation]',
     '[data-testid*="thinking" i]',
     '[data-testid*="thought" i]',
+    '[data-testid*="code-header" i]',
+    '[class*="code-header" i]',
+    '[data-conversation-role="user"]',
+    '[data-user-message-bubble="true"]',
+    '[data-message-author-role="user"]',
+    '[data-turn-response="prompt"]',
     'details:not([open])',
     '[data-markdown-copy="exclude"]'
   ].join(', ');
@@ -100,7 +106,7 @@
 
   const ERROR_BANNER_RE = /(?:you(?:['’]ve| have) (?:reached|hit|exceeded) (?:your |the )?(?:\w+ ){0,4}limit\b|something went wrong|error in body stream|network error|there was an error generating|you(?:'|’)ve (?:reached|hit) (?:your |the )?(?:usage |daily |plan |free |plus |pro |team )?limit|usage limit reached|too many requests|rate limit|connection lost|failed to generate|unable to generate|request timed out|temporarily unavailable|quota exceeded)/i;
   // Tighter subset when matching full assistant prose (avoid false-positiving CS/networking quiz answers)
-  const MESSAGE_ERROR_RE = /(?:something went wrong|error in body stream|there was an error generating|you(?:'|’)ve (?:reached|hit) (?:your |the )?(?:usage |daily |plan |free |plus |pro |team )?limit|usage limit reached|failed to generate a response|unable to generate a response)/i;
+  const MESSAGE_ERROR_RE = /(?:something went wrong|error in body stream|there was an error generating|error generating(?: a)? response|you(?:['’]ve| have) (?:reached|hit|exceeded) (?:your |the )?(?:\w+ ){0,4}(?:limit|cap)\b|usage (?:limit|cap) reached|too many requests in\b|rate limit (?:reached|exceeded)|failed to generate a response|unable to generate a response|unable to load conversation)/i;
 
   const ALERT_BANNER_SEL = '[role="alert"], [role="alertdialog"], [data-testid*="error" i], [data-testid*="toast" i], [class*="error-banner" i], [class*="rate-limit" i]';
 
@@ -236,23 +242,44 @@
     if (classic.length) return classic;
 
     // Fallback: climb from <h4>ChatGPT said:</h4> to its parent response container without grabbing user turns
-    const headings = [...document.querySelectorAll('[data-conversation-role="assistant"]')];
+    const USER_SEL = '[data-conversation-role="user"], [data-user-message-bubble="true"], [data-message-author-role="user"], [data-turn-response="prompt"]';
+    const headings = [...document.querySelectorAll('[data-conversation-role="assistant"]')]
+      .filter((h) => !h.closest(SKIP_CHROME_SEL));
     return headings.map((h) => {
       if (!/^(?:H[1-6]|SPAN|LABEL)$/.test(h.tagName)) return h;
       const transcript = h.closest('[data-transcript-key]');
-      if (transcript && !transcript.querySelector('[data-conversation-role="user"], [data-user-message-bubble="true"]')) {
+      if (transcript && !transcript.querySelector(USER_SEL)) {
         return transcript;
       }
+      let prev = h;
       let cur = h.parentElement;
       while (cur && cur !== document.body) {
-        if (cur.querySelector('[data-conversation-role="user"], [data-user-message-bubble="true"]')) {
-          return h.parentElement || h;
+        if (cur.querySelector(USER_SEL)) {
+          if (stripHeadingPrefix(prev.textContent || '').length > 0) return prev;
+          let sib = prev.nextElementSibling;
+          let bestSib = null;
+          let fallbackSib = null;
+          while (sib) {
+            if (sib.matches('[data-conversation-role="assistant"], [data-conversation-role="user"]') || sib.matches(USER_SEL) || sib.querySelector(USER_SEL)) break;
+            if (!sib.matches(SKIP_CHROME_SEL)) {
+              if (sib.querySelector('.markdown, pre, [data-code-block-source], [data-code-block]')) return sib;
+              const rawSib = stripHeadingPrefix(sib.textContent || '');
+              if (rawSib.length > 0 && !isPlaceholderOnly(rawSib, false, false)) {
+                if (!bestSib) bestSib = sib;
+              } else if (!fallbackSib) {
+                fallbackSib = sib;
+              }
+            }
+            sib = sib.nextElementSibling;
+          }
+          return bestSib || fallbackSib || prev;
         }
         const raw = stripHeadingPrefix(cur.textContent || '');
-        if (raw.length > 0) return cur;
+        if (raw.length > 0 || cur.querySelector('.markdown, pre, [data-code-block-source], [data-message-id]')) return cur;
+        prev = cur;
         cur = cur.parentElement;
       }
-      return h.parentElement || h;
+      return prev;
     }).filter((el, idx, arr) => arr.indexOf(el) === idx);
   };
 
@@ -348,21 +375,27 @@
 
   const stripInvisible = (s) => String(s || '').replace(/[\u200B-\u200D\uFEFF]/g, '');
 
+  const LEADING_STATUS_RE = /^(?:ChatGPT\s*said\s*:\s*|(?:Thought|Worked|Reasoned|Searched)\s+for\s+(?:\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes)(?:\s+\d+\s*(?:s|sec|secs|second|seconds))?|a\s+(?:moment|few\s+seconds|couple\s+of\s+seconds)|less\s+than\s+a\s+second)(?:\s*[•·\-|]\s*\d+\s*(?:sources?|sites?|webpages?|results?))?\s*|Searched\s+\d+\s+(?:sources?|sites?|webpages?|results?)\s*|Searching\s+the\s+web(?:\.{2,}|…)?\s*)/i;
   const stripHeadingPrefix = (s) => {
-    return stripInvisible(s)
-      .replace(/^\s*ChatGPT\s*said\s*:\s*/i, '')
-      .replace(/^\s*ChatGPT\s*$/i, '')
-      .trim();
+    let out = stripInvisible(s).trimStart();
+    for (let i = 0; i < 4; i++) {
+      const next = out.replace(LEADING_STATUS_RE, '');
+      if (next === out) break;
+      out = next.trimStart();
+    }
+    return out.replace(/^\s*ChatGPT\s*$/i, '').trim();
   };
 
   const isPlaceholderOnly = (s, fromCodeBlock = false, isComplete = false) => {
     const stripped = (fromCodeBlock ? stripInvisible(s) : stripHeadingPrefix(s)).trim();
     if (!stripped) return true;
-    // Always filter unmistakable thinking/progress status lines even if wrapper already carries data-talvt-turn-state="complete"
+    if (/^[•·\-|]\s*\d+\s*(?:sources?|sites?|webpages?|results?)$/i.test(stripped)) return true;
+    const hasProgressCue = /(?:\.{2,}|…|\s+(?:the\s+web|longer|on\s+it|answer|response|images?|files?|sources?))$/i.test(stripped);
     if (/^(?:thinking|searching|analyzing|generating|reasoning|working|planning|preparing|drafting|processing)(?:\.{2,}|…|\s+(?:the\s+web|longer|on\s+it|answer|response|images?|files?|sources?))?(?:\.{2,}|…)?$/i.test(stripped) && stripped.length < 60) {
-      return !fromCodeBlock || /(?:\.{2,}|…|\s+(?:the\s+web|longer|on\s+it))/i.test(stripped);
+      if (fromCodeBlock) return hasProgressCue;
+      return !isComplete || hasProgressCue;
     }
-    if (/^(?:thought|worked|reasoned|searched)\s+for\s+(?:\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes)|a\s+moment|a\s+few\s+seconds)\b/i.test(stripped) && stripped.length < 80) {
+    if (/^(?:thought|worked|reasoned|searched)\s+for\s+(?:\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes)|a\s+(?:moment|few\s+seconds|couple\s+of\s+seconds)|less\s+than\s+a\s+second)\b/i.test(stripped) && stripped.length < 80) {
       return true;
     }
     if (isComplete || fromCodeBlock) return false;
@@ -444,24 +477,28 @@
     return out.join('');
   };
 
+  const CODE_CHROME_RE = /^(?:plain\s*text|plaintext|copy(?:\s*code)?|copied!?|wrap|edit|run)$/i;
   const extractAnswerFromMessage = (el) => {
     if (!el) return { text: '', fromCodeBlock: false };
-    // Scan backward for the last non-empty 2026 code block (zero DOM cloning!)
-    const v2026Nodes = el.querySelectorAll('[data-code-block-source="true"] code, [data-code-block="true"] code, [data-code-block-source="true"]');
-    for (let i = v2026Nodes.length - 1; i >= 0; i--) {
-      const node = v2026Nodes[i];
-      if (node.closest(SKIP_CHROME_SEL)) continue;
-      const t = stripInvisible(collectCleanText(node, false)).trim();
-      if (t) return { text: t, fromCodeBlock: true };
-    }
-    const blockCode = el.querySelectorAll('pre code, [data-code-block="true"], pre');
-    for (let i = blockCode.length - 1; i >= 0; i--) {
-      const node = blockCode[i];
-      if (node.closest(SKIP_CHROME_SEL)) continue;
-      const t = stripInvisible(collectCleanText(node, false)).trim();
-      if (t) return { text: t, fromCodeBlock: true };
-    }
-    return { text: stripHeadingPrefix(collectCleanText(el, true)), fromCodeBlock: false };
+    const tryNodes = (sel, skipIfHasCode) => {
+      const nodes = el.querySelectorAll(sel);
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const node = nodes[i];
+        if (node.closest(SKIP_CHROME_SEL)) continue;
+        if (skipIfHasCode && node.querySelector('code')) continue;
+        const t = stripInvisible(collectCleanText(node, false)).trim();
+        if (!t) continue;
+        if (skipIfHasCode && t.split('\n').every((l) => !l.trim() || CODE_CHROME_RE.test(l.trim()))) continue;
+        return { text: t, fromCodeBlock: true };
+      }
+      return null;
+    };
+    return (
+      tryNodes('[data-code-block-source="true"] code, [data-code-block="true"] code', false) ||
+      tryNodes('pre code', false) ||
+      tryNodes('[data-code-block-source="true"], [data-code-block="true"], pre', true) ||
+      { text: stripHeadingPrefix(collectCleanText(el, true)), fromCodeBlock: false }
+    );
   };
 
   const getVisibleAlertTexts = () => {
@@ -526,6 +563,7 @@
   };
 
   const insertPromptText = async (composer, text) => {
+    if (!composer || !composer.isConnected) return false;
     composer.focus();
     const normCheck = (s) => stripInvisible(s).replace(/[\u00AD\u2060]/g, '').replace(/\s+/g, ' ').trim();
     const canonRichCheck = (s) => stripInvisible(s)
@@ -539,6 +577,11 @@
     const wanted = normCheck(text);
     const wantedCanon = canonRichCheck(text);
     const matchesText = () => {
+      if (composer.tagName !== 'TEXTAREA' && composer.tagName !== 'INPUT') {
+        const tc = composer.textContent || '';
+        if (!tc.trim()) return !wanted;
+        if (normCheck(tc) === wanted) return true;
+      }
       const raw = getComposerText(composer);
       if (normCheck(raw) === wanted) return true;
       // ProseMirror may convert "- " / "1. " markdown lists into <ul>/<ol><li> (dropping markers into CSS ::marker)
@@ -581,13 +624,17 @@
         });
         composer.dispatchEvent(pasteEv);
         if (matchesText()) return true;
-        // If ProseMirror accepted the paste, wait up to 200ms with fast initial polls; else fall through immediately!
+        // If ProseMirror accepted the paste, wait via MutationObserver up to 200ms; else fall through immediately!
         if (pasteEv.defaultPrevented) {
-          const waited = Date.now();
-          while (Date.now() - waited < 200) {
-            await sleep(Date.now() - waited < 80 ? 10 : 25);
-            if (matchesText()) return true;
-          }
+          const ok = await new Promise((resolve) => {
+            let done = false;
+            const finish = (v) => { if (!done) { done = true; clearTimeout(t); obs.disconnect(); resolve(v); } };
+            const obs = new MutationObserver(() => { if (matchesText()) finish(true); });
+            obs.observe(composer, { childList: true, subtree: true, characterData: true });
+            const t = setTimeout(() => finish(matchesText()), 200);
+            if (matchesText()) finish(true);
+          });
+          if (ok) return true;
         }
       } catch {}
 
@@ -609,15 +656,16 @@
 
   const stopActiveStream = async (timeoutMs = 3000, requestId = null) => {
     const stopBtn = getStopButton();
-    if (!stopBtn) return;
+    if (!stopBtn) return true;
     stopBtn.click();
     cachedStopBtn = null;
     const started = Date.now();
     while (Date.now() - started < timeoutMs) {
-      if (requestId != null && requestId !== activeRequestId) return;
-      if (!getStopButton()) return;
+      if (requestId != null && requestId !== activeRequestId) return false;
+      if (!getStopButton()) return true;
       await sleep(40);
     }
+    return !getStopButton();
   };
 
   const checkNotCancelled = (requestId) => {
@@ -687,7 +735,8 @@
     let lastPageErrCheckAt = 0;
     let emptyMsgsSince = 0;
 
-    // Throttled MutationObserver-assisted wake helper (bypasses throttle on terminal attribute flips!)
+    // Throttled MutationObserver-assisted wake helper (bypasses throttle on terminal flips & stop-button removal!)
+    const TERMINAL_ATTR_VALS = new Set(['complete', 'completed', 'done', 'finished', 'idle', 'stopped', 'error', 'failed', 'false']);
     let wakeFn = null;
     let wakeThrottle = null;
     const flushWake = () => {
@@ -700,17 +749,30 @@
     };
     const mo = new MutationObserver((muts) => {
       if (!wakeFn) return;
-      const isTerminalFlip = muts.some((m) => {
-        if (m.type !== 'attributes') return false;
-        const v = m.target?.getAttribute?.(m.attributeName);
-        return v === 'complete' || v === 'false' || v === 'completed';
-      });
-      if (isTerminalFlip) {
+      let isInstant = false;
+      for (let i = 0; i < muts.length; i++) {
+        const m = muts[i];
+        if (m.type === 'attributes') {
+          const v = m.target?.getAttribute?.(m.attributeName);
+          if (v === null && (m.attributeName === 'disabled' || m.attributeName === 'aria-disabled' || m.attributeName === 'hidden' || m.attributeName === 'aria-hidden')) {
+            isInstant = true; break;
+          }
+          if (v != null && TERMINAL_ATTR_VALS.has(String(v).toLowerCase())) {
+            isInstant = true; break;
+          }
+          if (m.attributeName === 'style' && /display\s*:\s*none|visibility\s*:\s*hidden/i.test(v || '')) {
+            isInstant = true; break;
+          }
+        } else if (m.type === 'childList' && m.removedNodes.length && cachedStopBtn && !cachedStopBtn.isConnected) {
+          isInstant = true; break;
+        }
+      }
+      if (isInstant) {
         flushWake();
         return;
       }
       if (wakeThrottle) return;
-      wakeThrottle = setTimeout(flushWake, 18);
+      wakeThrottle = setTimeout(flushWake, 8);
     });
     if (document.body) {
       mo.observe(document.body, {
@@ -718,7 +780,7 @@
         subtree: true,
         characterData: true,
         attributes: true,
-        attributeFilter: ['data-talvt-turn-state', 'data-is-streaming', 'data-streaming', 'data-status', 'data-code-block-source']
+        attributeFilter: ['data-talvt-turn-state', 'data-is-streaming', 'data-streaming', 'data-status', 'data-code-block-source', 'disabled', 'aria-disabled', 'hidden', 'aria-hidden', 'style']
       });
     }
     const waitWakeOrTimeout = (ms) => new Promise((resolve) => {
@@ -813,10 +875,19 @@
               throw e;
             }
 
-            const isComplete = !isStreaming && turnState === 'complete';
+            const FAILURE_TURN_STATES = new Set(['error', 'failed', 'stopped', 'cancelled', 'canceled', 'aborted']);
+            if (!isStreaming && FAILURE_TURN_STATES.has(turnState)) {
+              const e = new Error(`ChatGPT generation ${turnState} before completing.`);
+              e.retryable = true;
+              throw e;
+            }
+            const isComplete = !isStreaming && (turnState === 'complete' || turnState === 'completed' || turnState === 'done' || turnState === 'finished');
             if (lastExtracted.text && !isPlaceholderOnly(lastExtracted.text, lastExtracted.fromCodeBlock, isComplete)) {
               if (!isStreaming) {
-                const requiredStableMs = isComplete ? 45 : 160;
+                const hasCodeControls = lastExtracted.fromCodeBlock && !!last.querySelector('[data-code-block-controls="true"], button[aria-label*="Copy" i]');
+                const requiredStableMs = isComplete
+                  ? (hasCodeControls ? 20 : 40)
+                  : (hasCodeControls && !hasStopBtn ? 45 : 100);
                 if (lastExtracted.text === candidate) {
                   const elapsed = Date.now() - stableSince;
                   if (elapsed >= requiredStableMs) {
@@ -833,11 +904,11 @@
                     }
                     return lastExtracted.text;
                   }
-                  nextSleepMs = Math.max(4, Math.min(40, requiredStableMs - elapsed));
+                  nextSleepMs = Math.max(4, Math.min(requiredStableMs, requiredStableMs - elapsed));
                 } else {
                   candidate = lastExtracted.text;
                   stableSince = Date.now();
-                  nextSleepMs = Math.min(40, requiredStableMs);
+                  nextSleepMs = requiredStableMs;
                 }
               } else {
                 candidate = lastExtracted.text;
@@ -852,6 +923,7 @@
         await waitWakeOrTimeout(nextSleepMs);
       }
     } finally {
+      wakeFn = null;
       if (wakeThrottle) clearTimeout(wakeThrottle);
       mo.disconnect();
     }
@@ -861,7 +933,10 @@
     throw e;
   };
 
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  const RUNTIME_ID = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) || '';
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (RUNTIME_ID && sender && sender.id && sender.id !== RUNTIME_ID) return;
+    if (!msg || !msg.type) return;
     if (msg.type === 'PING_CHATGPT') {
       sendResponse({ ok: true, hasComposer: !!getComposer(), url: location.href });
       return;
@@ -891,7 +966,13 @@
       pendingRequestState = null;
       (async () => {
         if (msg.stopFirst || getStopButton()) {
-          await stopActiveStream(3000, requestId);
+          const stopped = await stopActiveStream(3000, requestId);
+          checkNotCancelled(requestId);
+          if (!stopped) {
+            const e = new Error('ChatGPT is still stopping the previous reply.');
+            e.retryable = true;
+            throw e;
+          }
         }
         checkNotCancelled(requestId);
 
@@ -904,34 +985,38 @@
 
         const snap = captureSnapshot();
 
-        let inserted = await insertPromptText(composer, msg.prompt);
+        let activeComposer = composer;
+        let inserted = await insertPromptText(activeComposer, msg.prompt);
         checkNotCancelled(requestId);
         if (!inserted) {
           await sleep(120);
-          inserted = await insertPromptText(getComposer() || composer, msg.prompt);
+          const freshComposer = getComposer();
+          if (freshComposer) activeComposer = freshComposer;
+          inserted = await insertPromptText(activeComposer, msg.prompt);
           checkNotCancelled(requestId);
         }
-        if (!inserted) {
+        if (!inserted || !activeComposer.isConnected) {
           const e = new Error('Could not paste prompt into ChatGPT input box.');
           e.retryable = true;
           throw e;
         }
 
         // Wait up to 1.2s for ChatGPT's scoped Send button to appear/enable after inserting text
-        const composerScope = getComposerScope(composer);
+        const composerScope = getComposerScope(activeComposer);
         let sendBtn = null;
         const waitSendStart = Date.now();
         while (Date.now() - waitSendStart < 1200) {
           checkNotCancelled(requestId);
-          sendBtn = getSendButton(composer, composerScope);
+          sendBtn = getSendButton(activeComposer, composerScope);
           if (sendBtn) break;
           await sleep(Date.now() - waitSendStart < 90 ? 10 : 25);
         }
+        if (!sendBtn) sendBtn = getSendButton(activeComposer, composerScope);
 
         if (sendBtn) {
           sendBtn.click();
         } else {
-          composer.focus();
+          activeComposer.focus();
           pendingRequestState = { requestId, snap };
           sendResponse({
             ok: false,
@@ -943,10 +1028,10 @@
           return;
         }
 
-        const didSend = await confirmSent(composer, snap, 1200, requestId);
+        const didSend = await confirmSent(activeComposer, snap, 1200, requestId);
         checkNotCancelled(requestId);
         if (!didSend) {
-          composer.focus();
+          activeComposer.focus();
           pendingRequestState = { requestId, snap };
           sendResponse({
             ok: false,
@@ -959,6 +1044,7 @@
         }
 
         const answer = await waitForNewAnswer(snap, requestId, msg.timeoutMs || 45000);
+        checkNotCancelled(requestId);
         sendResponse({ ok: true, answer });
       })().catch((err) => {
         sendResponse({
@@ -998,7 +1084,7 @@
         };
       }
       waitForNewAnswer(snap, requestId, msg.timeoutMs || 45000)
-        .then((answer) => sendResponse({ ok: true, answer }))
+        .then((answer) => { checkNotCancelled(requestId); sendResponse({ ok: true, answer }); })
         .catch((err) => sendResponse({
           ok: false,
           error: String((err && err.message) || err),

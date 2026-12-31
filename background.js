@@ -23,6 +23,7 @@ let lastChatGptTabId = null;
 const lastAiTabIdByProvider = new Map();
 const selectedTabs = new Map();
 let activeRunTabId = null;
+let activeRunSig = null;
 let activeInputRun = null;
 let activeAiTabId = null;
 const lastQuestionByTab = new Map();
@@ -30,8 +31,38 @@ const lastHandledByTab = new Map();
 const attachedTabs = new Set();
 const attachPromises = new Map();
 let busy = false;
-let pendingQuestion = null;
+const pendingByTab = new Map();
+const busyResolvers = new Set();
+const stopWaiters = new Set();
+let nextGoneCancel = null;
 let autoRunId = 0;
+function cancelRuns() {
+  autoRunId++;
+  nextGoneCancel = null;
+  for (const fn of stopWaiters) { try { fn(); } catch {} }
+  stopWaiters.clear();
+}
+function releaseBusy() {
+  busy = false;
+  activeInputRun = null;
+  for (const r of busyResolvers) { try { r(); } catch {} }
+  busyResolvers.clear();
+}
+function waitForBusyClear(timeoutMs = 1200) {
+  if (!busy) return Promise.resolve();
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(t);
+      busyResolvers.delete(finish);
+      resolve();
+    };
+    const t = setTimeout(finish, timeoutMs);
+    busyResolvers.add(finish);
+  });
+}
 let debuggerCanceled = false;
 let statusMutated = false;
 let quizTabMutated = false;
@@ -43,7 +74,12 @@ let lastStatusObj = {
   progress: '',
   qType: '',
   startedAt: null,
-  frozenMs: null
+  frozenMs: null,
+  aiMs: null,
+  fillMs: null,
+  lastTotalMs: null,
+  qDone: 0,
+  avgMs: null
 };
 
 const P = self.G3QProviders;
@@ -87,8 +123,9 @@ function persistSessionStatus(statusObj) {
   } catch {}
 }
 
+let sessionHydrated = false;
 function persistSessionTabs() {
-  if (!hasSessionStorage()) return;
+  if (!hasSessionStorage() || !sessionHydrated) return;
   try {
     const aiTabs = {};
     for (const [k, v] of lastAiTabIdByProvider.entries()) {
@@ -193,9 +230,12 @@ const sessionReady = new Promise((resolve) => {
           }
         }
       }
+      sessionHydrated = true;
+      if (quizTabMutated || chatTabMutated) persistSessionTabs();
       resolve();
     });
   } catch {
+    sessionHydrated = true;
     resolve();
   }
 });
@@ -216,9 +256,9 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   }
   if (reason === 'canceled_by_user') {
     debuggerCanceled = true;
-    autoRunId++;
+    cancelRuns();
     settings.enabled = false;
-    pendingQuestion = null;
+    pendingByTab.clear();
     stopActiveAiIfOpen();
     const isAiTab = source.tabId != null && (source.tabId === activeAiTabId || source.tabId === lastChatGptTabId || [...lastAiTabIdByProvider.values()].includes(source.tabId));
     const targetTab = (source.tabId != null && !isAiTab) ? source.tabId : lastQuizTabId;
@@ -237,7 +277,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   lastQuizPathByTab.delete(tabId);
   lastQuestionByTab.delete(tabId);
   if (tabId === activeRunTabId) {
-    autoRunId++;
+    cancelRuns();
     stopActiveAiIfOpen();
   }
   if (tabId === activeAiTabId) activeAiTabId = null;
@@ -248,7 +288,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   for (const [provId, mappedId] of lastAiTabIdByProvider.entries()) {
     if (mappedId === tabId) setLastAiTabId(provId, null);
   }
-  if (pendingQuestion && pendingQuestion.tabId === tabId) pendingQuestion = null;
+  pendingByTab.delete(tabId);
 });
 
 chrome.tabs.onActivated.addListener(async ({ tabId }) => {
@@ -279,9 +319,10 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     attachPromises.delete(tabId);
     lastHandledByTab.delete(tabId);
     lastQuestionByTab.delete(tabId);
-    if (pendingQuestion && pendingQuestion.tabId === tabId) pendingQuestion = null;
-    if (tabId === activeRunTabId) {
-      autoRunId++;
+    pendingByTab.delete(tabId);
+    if (tabId === activeRunTabId || tabId === activeAiTabId) {
+      if (tabId === activeAiTabId) activeAiTabId = null;
+      cancelRuns();
       stopActiveAiIfOpen();
     }
     if (lastQuizTabId === tabId) setLastQuizTabId(null);
@@ -301,32 +342,35 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
         lastHandledByTab.delete(tabId);
         lastQuestionByTab.delete(tabId);
         if (tabId === activeRunTabId) {
-          autoRunId++;
+          cancelRuns();
           stopActiveAiIfOpen();
         }
-        if (pendingQuestion && pendingQuestion.tabId === tabId) pendingQuestion = null;
+        pendingByTab.delete(tabId);
       }
       lastQuizPathByTab.set(tabId, nextPath);
     } else {
+      const wasQuizTab = lastQuizPathByTab.has(tabId) || lastQuizTabId === tabId || tabId === activeRunTabId;
       lastQuizPathByTab.delete(tabId);
       lastQuestionByTab.delete(tabId);
       if (lastHandledByTab.has(tabId)) lastHandledByTab.delete(tabId);
       if (tabId === activeRunTabId) {
-        autoRunId++;
+        cancelRuns();
         stopActiveAiIfOpen();
       }
-      if (pendingQuestion && pendingQuestion.tabId === tabId) pendingQuestion = null;
+      pendingByTab.delete(tabId);
       if (lastQuizTabId === tabId) {
         setLastQuizTabId(null);
       }
-      detachTab(tabId);
+      if (wasQuizTab) detachTab(tabId);
     }
     if (lastChatGptTabId === tabId && !isChatGptUrl(changeInfo.url)) {
       setLastChatGptTabId(null);
+      if (attachedTabs.has(tabId)) detachTab(tabId);
     }
     for (const [provId, mappedId] of lastAiTabIdByProvider.entries()) {
       if (mappedId === tabId && P && !P.urlMatchesProvider(changeInfo.url, provId, settings.customAiUrl)) {
         setLastAiTabId(provId, null);
+        if (attachedTabs.has(tabId)) detachTab(tabId);
       }
     }
   }
@@ -410,36 +454,51 @@ function saveSettings(patch, opts = {}) {
 
 function toUserError(err) {
   const m = String(err && err.message || err || '');
-  if (/another debugger/i.test(m)) return 'Close DevTools/Inspector on that tab, then click Retry.';
-  if (/debugger closed|canceled_by_user/i.test(m)) return 'Stopped — top browser control bar was closed.';
-  if (/target closed|no tab with given id|frame was detached/i.test(m)) return 'Tab closed or refreshed — reopen and try again.';
-  if (/message port closed|receiving end does not exist|context invalidated/i.test(m)) return 'Reload the quiz/AI tab (F5) and try again.';
-  if (/cannot access contents|debugger attach failed/i.test(m)) return 'Could not connect to that tab — reload (F5) and try again.';
-  if (/input box not found/i.test(m)) return 'AI input box not found — open the AI tab, sign in if needed, and click Retry.';
-  if (/grant access/i.test(m)) return 'Open the popup and grant site access for your selected AI first.';
-  if (/rate limit|too many requests|usage limit/i.test(m)) return 'AI rate limit reached — wait a moment or switch AI provider in the popup.';
-  return m || 'Something went wrong.';
+  if (/another debugger/i.test(m)) return 'DevTools is open on that tab — close it, then click Retry.';
+  if (/debugger closed|canceled_by_user/i.test(m)) return 'Stopped — the browser control bar was closed. Click Start or Retry to resume.';
+  if (/captcha|human verification|\/sorry\//i.test(m)) return 'The AI asked for a human check (CAPTCHA) — solve it in the AI tab, then click Retry.';
+  if (/tab was asleep|discarded/i.test(m)) return 'That tab went to sleep — click Focus (or reload it with F5), then click Retry.';
+  if (/grant access|permission/i.test(m)) return 'Site access is missing — open the popup and click Grant Access for your AI.';
+  if (/invalid custom ai url|invalid url|valid domain|enter your custom ai url|url scheme is not allowed|only http/i.test(m)) return 'Check your Custom AI URL for typos (example: https://grok.com or http://localhost:3000), then click Save & Connect.';
+  if (/rate limit|too many requests|quota exceeded|(?:usage|rate|daily|plan|free|plus|pro)\s+limit|reached your .* limit|hit .* limit/i.test(m)) return 'AI limit reached — wait a moment or switch to another AI in the popup.';
+  if (/input box not found|log in|sign in|session expired|unauthorized/i.test(m)) return 'AI chat box not found — open the AI tab, sign in if needed, start a chat, then click Retry.';
+  if (/could not (?:enter|paste) prompt/i.test(m)) return 'Could not type into the AI box — click inside the AI chat box once, then click Retry.';
+  if (/conversation changed|conversation cleared|ai tab changed/i.test(m)) return 'The AI tab switched chats or reloaded — keep it on one chat, then click Retry.';
+  if (/target closed|no tab with given id|frame was detached/i.test(m)) return 'The quiz or AI tab closed — reopen it, then click Retry.';
+  if (/message port closed|receiving end does not exist|context invalidated|could not establish connection/i.test(m)) return 'Tab lost connection — reload the quiz/AI tab (F5), then click Retry.';
+  if (/cannot access contents|debugger attach failed|cannot attach to this target/i.test(m)) return 'Cannot connect to that tab — reload it (F5) and avoid chrome:// pages.';
+  if (/still stopping/i.test(m)) return 'AI is still finishing the last reply — wait 2 seconds, then click Retry.';
+  if (/timed out waiting for .* answer/i.test(m)) return 'AI took too long to reply — click Retry (or switch to Google AI Mode for faster answers).';
+  return m || 'Something went wrong — click Retry to try again.';
 }
 
+const detachPromises = new Map();
 async function detachTab(tabId) {
   if (tabId == null) return;
-  const inflight = attachPromises.get(tabId);
-  if (inflight) {
-    try { await inflight; } catch {}
-  }
-  if (!attachedTabs.has(tabId)) return;
-  try {
-    await chrome.debugger.detach({ tabId });
-  } catch {} finally {
-    attachedTabs.delete(tabId);
-  }
+  const inflightDetach = detachPromises.get(tabId);
+  if (inflightDetach) return inflightDetach;
+  const p = (async () => {
+    const inflight = attachPromises.get(tabId);
+    if (inflight) {
+      try { await inflight; } catch {}
+    }
+    if (!attachedTabs.has(tabId)) return;
+    try {
+      await chrome.debugger.detach({ tabId });
+    } catch {} finally {
+      attachedTabs.delete(tabId);
+      detachPromises.delete(tabId);
+    }
+  })();
+  detachPromises.set(tabId, p);
+  return p;
 }
 
 function questionProgress(q) {
   return q?.questionNumber ? `Q${q.questionNumber.current}/${q.questionNumber.total}` : '';
 }
 
-async function emitStatus(patch, tabId = lastQuizTabId) {
+function emitStatus(patch, tabId = lastQuizTabId) {
   statusMutated = true;
   lastStatusObj = { ...lastStatusObj, ...patch };
   persistSessionStatus(lastStatusObj);
@@ -448,7 +507,22 @@ async function emitStatus(patch, tabId = lastQuizTabId) {
   }
 }
 
+function recordQuestionDone(totalMs, fillMs) {
+  const prevDone = Number(lastStatusObj.qDone) || 0;
+  const prevAvg = Number(lastStatusObj.avgMs);
+  const safeTotal = Math.max(0, Math.round(Number(totalMs) || 0));
+  const safeFill = fillMs == null ? null : Math.max(0, Math.round(Number(fillMs) || 0));
+  const qDone = prevDone + 1;
+  const avgMs = prevDone > 0 && Number.isFinite(prevAvg)
+    ? Math.round(((prevAvg * prevDone) + safeTotal) / qDone)
+    : safeTotal;
+  return { fillMs: safeFill, lastTotalMs: safeTotal, qDone, avgMs };
+}
+
 async function ensureDebugger(tabId, tabLabel = 'quiz') {
+  if (debuggerCanceled) throw new Error('Stopped — top browser control bar was closed.');
+  const inflightDetach = detachPromises.get(tabId);
+  if (inflightDetach) await inflightDetach;
   if (debuggerCanceled) throw new Error('Stopped — top browser control bar was closed.');
   if (attachedTabs.has(tabId)) return;
   const inflight = attachPromises.get(tabId);
@@ -521,23 +595,18 @@ function safeReleaseMouse(tabId, x, y) {
 }
 
 async function cdpClick(tabId, x, y) {
-  let pressed = false;
-  try {
-    await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
-    await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1, buttons: 1 });
-    pressed = true;
-    await sleep(2);
-    await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1, buttons: 0 });
-    pressed = false;
-  } finally {
-    if (pressed) safeReleaseMouse(tabId, x, y);
-  }
+  await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
+  const p = chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1, buttons: 1 });
+  const r = chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1, buttons: 0 });
+  const [pr, rr] = await Promise.allSettled([p, r]);
+  if (pr.status === 'fulfilled' && rr.status === 'rejected') safeReleaseMouse(tabId, x, y);
+  if (pr.status === 'rejected') throw pr.reason;
+  if (rr.status === 'rejected') throw rr.reason;
 }
 
 async function cdpEnter(tabId) {
   await sendCdpCommand(tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', unmodifiedText: '\r', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
-  await sleep(4);
-  await sendCdpCommand(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+  await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
 }
 
 async function cdpDrag(tabId, x0, y0, x1, y1, steps = 8, holdMs = 35, stepMs = 12, holdEndMs = 40) {
@@ -584,8 +653,8 @@ function getOptionCoords(targetText, preferDraggable) {
   const norm = (s) => toAscii(s).normalize('NFC').toLowerCase().replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
   const symSig = (s) => String(s ?? '').normalize('NFC').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\u00A0/g, ' ').replace(/[\u2212\u2013]/g, '-').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').trim().replace(/[.,;:।]+$/g, '').replace(/[\p{L}\p{M}\p{N}\s]+/gu, '');
   const sameSymbols = (a, b) => symSig(a) === symSig(b);
-  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←]+$/g, '').trim();
+  const clean = (s) => String(s || '').replace(/[\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←\u2713\u2714\u25B6\u25BC\u2B05-\u2B07\uFE0F]+$/g, '').trim();
   const isSubmit = (t) => /^(?:submit(?:\s*answer)?|સબમિટ(?:\s*કરો)?|सबमिट(?:\s*करें)?|जमा\s*करें)$/i.test(stripIcon(t));
   const isDrop = (t) => /^(?:drop\s*here|અહીં\s*(?:મૂકો|ડ્રોપ\s*કરો)|यहा[ँं]\s*(?:छोड़ें|डालें|रखें))$/i.test(stripIcon(t));
   const isBlank = (t) => /^___\s*[\d૦-૯०-९]+$/.test(clean(t));
@@ -666,12 +735,15 @@ function getOptionCoords(targetText, preferDraggable) {
   }
 
   const { r, didScroll } = ensureInView(el);
+  const subBtn = [...card.querySelectorAll('button')].find((b) => b.offsetParent !== null && /^(?:submit(?:\s*answer)?|સબમિટ(?:\s*કરો)?|सबमिट(?:\s*करें)?|जमा\s*करें)$/i.test(stripIcon(b.innerText)));
+  const submitState = !subBtn ? 'missing' : (subBtn.disabled || subBtn.getAttribute('aria-disabled') === 'true' ? 'disabled' : 'ready');
   return {
     x: r.left + r.width / 2,
     y: r.top + r.height / 2,
     text: clean(el.innerText),
     isSelected: isSelectedBtn(el),
-    didScroll
+    didScroll,
+    submitState
   };
 }
 
@@ -680,8 +752,8 @@ function getExactButtonState(label, scopeCardOnly) {
     const g = '૦૧૨૩૪૫૬૭૮૯'.indexOf(ch); if (g >= 0) return String(g);
     const d = '०१२३४५६७८९'.indexOf(ch); return d >= 0 ? String(d) : ch;
   });
-  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←]+$/g, '').trim();
+  const clean = (s) => String(s || '').replace(/[\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←\u2713\u2714\u25B6\u25BC\u2B05-\u2B07\uFE0F]+$/g, '').trim();
   const root = scopeCardOnly
     ? ([...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]'))
     : document;
@@ -718,8 +790,8 @@ function getFillStepState(optionText, blankNumber) {
   const norm = (s) => toAscii(s).normalize('NFC').toLowerCase().replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
   const symSig = (s) => String(s ?? '').normalize('NFC').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\u00A0/g, ' ').replace(/[\u2212\u2013]/g, '-').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').trim().replace(/[.,;:।]+$/g, '').replace(/[\p{L}\p{M}\p{N}\s]+/gu, '');
   const sameSymbols = (a, b) => symSig(a) === symSig(b);
-  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←]+$/g, '').trim();
+  const clean = (s) => String(s || '').replace(/[\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←\u2713\u2714\u25B6\u25BC\u2B05-\u2B07\uFE0F]+$/g, '').trim();
   const isSubmit = (t) => /^(?:submit(?:\s*answer)?|સબમિટ(?:\s*કરો)?|सबमिट(?:\s*करें)?|जमा\s*करें)$/i.test(stripIcon(t));
   const isDrop = (t) => /^(?:drop\s*here|અહીં\s*(?:મૂકો|ડ્રોપ\s*કરો)|यहा[ँं]\s*(?:छोड़ें|डालें|रखें))$/i.test(stripIcon(t));
   const isBlank = (t) => /^___\s*[\d૦-૯०-९]+$/.test(clean(t));
@@ -817,8 +889,8 @@ function getMatchDropCoords(rowText, rowIndex, totalRows) {
   const norm = (s) => toAscii(s).normalize('NFC').toLowerCase().replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
   const symSig = (s) => String(s ?? '').normalize('NFC').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\u00A0/g, ' ').replace(/[\u2212\u2013]/g, '-').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').trim().replace(/[.,;:।]+$/g, '').replace(/[\p{L}\p{M}\p{N}\s]+/gu, '');
   const sameSymbols = (a, b) => symSig(a) === symSig(b);
-  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←]+$/g, '').trim();
+  const clean = (s) => String(s || '').replace(/[\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←\u2713\u2714\u25B6\u25BC\u2B05-\u2B07\uFE0F]+$/g, '').trim();
   const isDrop = (b) => /^(?:drop\s*here|અહીં\s*(?:મૂકો|ડ્રોપ\s*કરો)|यहा[ँं]\s*(?:छोड़ें|डालें|रखें))$/i.test(stripIcon(b.innerText));
   const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
   if (!card) return null;
@@ -952,8 +1024,8 @@ function getMatchStepState(optionText, rowText, rowIndex, totalRows) {
   const norm = (s) => toAscii(s).normalize('NFC').toLowerCase().replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
   const symSig = (s) => String(s ?? '').normalize('NFC').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\u00A0/g, ' ').replace(/[\u2212\u2013]/g, '-').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').trim().replace(/[.,;:।]+$/g, '').replace(/[\p{L}\p{M}\p{N}\s]+/gu, '');
   const sameSymbols = (a, b) => symSig(a) === symSig(b);
-  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←]+$/g, '').trim();
+  const clean = (s) => String(s || '').replace(/[\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←\u2713\u2714\u25B6\u25BC\u2B05-\u2B07\uFE0F]+$/g, '').trim();
   const isSubmit = (t) => /^(?:submit(?:\s*answer)?|સબમિટ(?:\s*કરો)?|सबमिट(?:\s*करें)?|जमा\s*करें)$/i.test(stripIcon(t));
   const isDropText = (t) => /^(?:drop\s*here|અહીં\s*(?:મૂકો|ડ્રોપ\s*કરો)|यहा[ँं]\s*(?:छोड़ें|डालें|रखें))$/i.test(stripIcon(t));
   const isBlank = (t) => /^___\s*[\d૦-૯०-९]+$/.test(clean(t));
@@ -1141,8 +1213,8 @@ function getMatchStepState(optionText, rowText, rowIndex, totalRows) {
 }
 
 function countEmptyMatchDrops() {
-  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←]+$/g, '').trim();
+  const clean = (s) => String(s || '').replace(/[\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←\u2713\u2714\u25B6\u25BC\u2B05-\u2B07\uFE0F]+$/g, '').trim();
   const isDrop = (b) => /^(?:drop\s*here|અહીં\s*(?:મૂકો|ડ્રોપ\s*કરો)|यहा[ँं]\s*(?:छोड़ें|डालें|रखें))$/i.test(stripIcon(b.innerText));
   const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
   if (!card) return -1;
@@ -1154,10 +1226,10 @@ function getNextOrAdvanceState(expectedQNum) {
     const g = '૦૧૨૩૪૫૬૭૮૯'.indexOf(ch); if (g >= 0) return String(g);
     const d = '०१२३४५६७८९'.indexOf(ch); return d >= 0 ? String(d) : ch;
   });
-  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←]+$/g, '').trim();
+  const clean = (s) => String(s || '').replace(/[\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←\u2713\u2714\u25B6\u25BC\u2B05-\u2B07\uFE0F]+$/g, '').trim();
   const nextRe = /^(?:next\s*question|view\s*result|see\s*result|આગળ(?:નો\s*પ્રશ્ન)?|પરિણામ\s*જુઓ|પરિણામ|अगला\s*प्रश्न|परिणाम\s*देखें|अगला|परिणाम)$/i;
-  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
+  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || null;
   const btnScope = card || document;
   let el = [...btnScope.querySelectorAll('button')].find(
     (b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && nextRe.test(stripIcon(b.innerText))
@@ -1323,24 +1395,6 @@ function getReorderDragCoords(itemId, targetIndex, opts = false) {
   };
 }
 
-async function waitForResult(fn, timeoutMs, pollMs = 40, abortFn = null) {
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
-    if (abortFn && abortFn()) return null;
-    try {
-      const val = await fn();
-      if (val) return val;
-    } catch (err) {
-      const m = String(err && err.message || err || '');
-      if (debuggerCanceled || /target closed|no tab with given id|frame was detached|another debugger|control bar was closed|debugger closed|context invalidated|cannot access/i.test(m)) {
-        throw err;
-      }
-    }
-    await sleep(Date.now() - started < 240 ? Math.min(15, pollMs) : pollMs);
-  }
-  return null;
-}
-
 async function waitReorderChange(tabId, prevIds, timeoutMs, shouldStop) {
   // Animated lists can change DOM order while the cards are still crossing.
   // Poll from the worker so a background quiz's throttled timers don't stall a drag.
@@ -1355,22 +1409,33 @@ async function waitReorderChange(tabId, prevIds, timeoutMs, shouldStop) {
         next.positions.some((value, i) => Math.abs(value - anchor.positions[i]) > 1)) {
       stableSince = now;
       anchor = next.aligned ? next : null;
-    } else if (now - stableSince >= 55) {
+    } else if (now - stableSince >= 38) {
       if (!sameOrder(next.ids, prevIds)) return next.ids;
       if (now - start >= timeoutMs) return null;
     }
     if (now - start > 1200) throw new Error('Cards are still moving. Wait for them to settle and retry.');
-    await sleep(28);
+    await sleep(18);
   }
   return null;
 }
 
-async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isAuto = true, runId = autoRunId) {
+async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isAuto = true, runId = autoRunId, aiMs = null) {
+  const fillStartedAt = Date.now();
   const shouldStop = () => debuggerCanceled || runId !== autoRunId || (isAuto && (!settings.enabled || !isAutoMode()));
+  const stopBail = async (text) => {
+    if (!settings.enabled && runId === autoRunId) {
+      await emitStatus({ step: 'idle', text, startedAt: null, frozenMs: null }, tabId);
+    }
+  };
 
+  let preSubmitWatch = null;
   if (parsed.type === 'pick') {
     const pos = await execInTab(tabId, getOptionCoords, [parsed.optionText, false]);
     if (!pos) throw new Error(`Option button not found: "${parsed.optionText}"`);
+    if (settings.autoSubmit && !(Number(settings.delaySec || 0) > 0) && pos.submitState === 'disabled') {
+      preSubmitWatch = watchInTab(tabId, 'submit', null, 8000, shouldStop);
+      preSubmitWatch.catch(() => {});
+    }
     await cdpClick(tabId, pos.x, pos.y);
   } else if (parsed.type === 'fill') {
     for (const p of parsed.picks) {
@@ -1394,7 +1459,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
             await cdpClick(tabId, step.opt.x, step.opt.y);
             await sleep(6);
           }
-          let blankTarget = (step.opt.isSelected || !step.opt.didScroll) ? step.blankPos : null;
+          let blankTarget = step.blankPos;
           if (!blankTarget) {
             const br = await execInTab(tabId, getExactButtonState, [`___ ${p.blankNumber}`, true]);
             if (br && br.state === 'card-missing') throw new Error('Question card disappeared during fill.');
@@ -1438,12 +1503,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           await cdpClick(tabId, blankRes.x, blankRes.y);
         }
 
-        const verified = await waitForResult(async () => {
-          const afterState = await execInTab(tabId, getExactButtonState, [`___ ${p.blankNumber}`, true]);
-          if (!afterState) return null;
-          if (afterState.state === 'card-missing') return 'card-missing';
-          return afterState.state === 'missing' ? 'filled' : null;
-        }, attempt === 0 ? 420 : 500, 30, shouldStop);
+        const verified = await watchInTab(tabId, 'blank', p.blankNumber, attempt === 0 ? 420 : 500, shouldStop);
         if (verified === 'card-missing') throw new Error('Question card disappeared during fill.');
         filled = verified === 'filled';
       }
@@ -1469,7 +1529,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
             await cdpClick(tabId, step.opt.x, step.opt.y);
             await sleep(6);
           }
-          let dropTarget = ((step.opt.isSelected || !step.opt.didScroll) && step.drop.inView) ? step.drop : null;
+          let dropTarget = step.drop.inView ? step.drop : null;
           if (!dropTarget) {
             const freshDrop = await execInTab(tabId, getMatchDropCoords, [pair.rowText, pair.rowIndex, totalRows]);
             if (!freshDrop) {
@@ -1512,10 +1572,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           await cdpClick(tabId, dropPos.x, dropPos.y);
         }
 
-        const verified = await waitForResult(async () => {
-          const afterDrops = await execInTab(tabId, countEmptyMatchDrops);
-          return (beforeDrops >= 0 && afterDrops >= 0 && afterDrops < beforeDrops) ? true : null;
-        }, attempt === 0 ? 420 : 500, 30, shouldStop);
+        const verified = await watchInTab(tabId, 'match-drop', beforeDrops, attempt === 0 ? 420 : 500, shouldStop);
         placed = !!verified;
       }
       if (shouldStop()) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
@@ -1573,7 +1630,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
 
     const directStrategies = [
       // Strategy 1: fast crisp edge drag (fewer steps jump cleanly past tall/short overlap band without ping-ponging!)
-      { mode: 'edge', steps: 3, holdMs: 24, stepMs: 8, holdEndMs: 18, waitMs: 150 },
+      { mode: 'edge', steps: 3, holdMs: 20, stepMs: 7, holdEndMs: 16, waitMs: 140 },
       // Strategy 2: overshoot past outer edge (for picky sites requiring pointer past edge)
       { mode: 'overshoot', steps: 6, holdMs: 50, stepMs: 12, holdEndMs: 36, waitMs: 220 },
       // Strategy 3: grip handle drag (if handle/grab icon owns pointer drag)
@@ -1641,21 +1698,25 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     }
 
     if (shouldStop()) return;
-    cur = await execInTab(tabId, getReorderIds);
-    if (!cur) throw new Error('Question card disappeared during reorder.');
-    if (!sameOrder(cur, want)) {
-      const gotNums = cur.map((id) => (idToNum.has(id) ? idToNum.get(id) : '?')).join(' -> ');
-      throw new Error(`Reorder did not match expected order: ${parsed.orderNumbers.join(' -> ')} (got: ${gotNums})`);
+    if (!isOrdered) {
+      cur = await execInTab(tabId, getReorderIds);
+      if (!cur) throw new Error('Question card disappeared during reorder.');
+      if (!sameOrder(cur, want)) {
+        const gotNums = cur.map((id) => (idToNum.has(id) ? idToNum.get(id) : '?')).join(' -> ');
+        throw new Error(`Reorder did not match expected order: ${parsed.orderNumbers.join(' -> ')} (got: ${gotNums})`);
+      }
     }
   }
 
+  const fillMs = Date.now() - fillStartedAt;
   if (shouldStop()) {
-    await emitStatus({ step: 'idle', text: 'Paused before Submit', startedAt: null, frozenMs: null }, tabId);
+    await stopBail('Paused before Submit');
     return;
   }
 
   if (!settings.autoSubmit) {
-    await emitStatus({ step: 'done', text: 'Filled! Review & click Submit.', error: '', startedAt: null, frozenMs: Date.now() - questionStartedAt }, tabId);
+    const totalMs = Date.now() - questionStartedAt;
+    await emitStatus({ step: 'done', text: 'Filled! Review & click Submit.', error: '', startedAt: null, frozenMs: totalMs, aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
     return;
   }
 
@@ -1669,16 +1730,12 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     return;
   }
 
-  let lastSubState = 'missing';
-  const submitPos = await waitForResult(async () => {
-    const res = await execInTab(tabId, getExactButtonState, ['Submit', true]);
-    if (res && res.state === 'ready') return res;
-    lastSubState = res ? res.state : 'missing';
-    return null;
-  }, 8000, 35, shouldStop);
+  const submitRes = preSubmitWatch ? await preSubmitWatch : await watchInTab(tabId, 'submit', null, 8000, shouldStop);
+  const submitPos = submitRes && submitRes.state === 'ready' ? submitRes : null;
+  const lastSubState = submitRes && submitRes.state ? submitRes.state : 'missing';
 
   if (shouldStop()) {
-    await emitStatus({ step: 'idle', text: 'Paused before Submit', startedAt: null, frozenMs: null }, tabId);
+    await stopBail('Paused before Submit');
     return;
   }
   if (!submitPos) {
@@ -1688,55 +1745,57 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
         : 'Submit button not found.'
     );
   }
+  const currentQNum = question?.questionNumber?.current ?? null;
+  const preNextWatch = (settings.autoNext && !submitRes.hasNext)
+    ? watchInTab(tabId, 'next', currentQNum, currentQNum != null ? 7500 : 20000, shouldStop)
+    : null;
+  if (preNextWatch) preNextWatch.catch(() => {});
   await cdpClick(tabId, submitPos.x, submitPos.y);
-  await emitStatus({ step: 'checking', text: 'Checking answer…', error: '' }, tabId);
+  emitStatus({ step: 'checking', text: 'Checking answer…', error: '', aiMs, fillMs }, tabId);
 
   if (!settings.autoNext) {
-    await emitStatus({ step: 'done', text: 'Submitted!', error: '', startedAt: null, frozenMs: Date.now() - questionStartedAt }, tabId);
+    const totalMs = Date.now() - questionStartedAt;
+    emitStatus({ step: 'done', text: 'Submitted!', error: '', startedAt: null, frozenMs: totalMs, aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
     return;
   }
-  const currentQNum = question?.questionNumber?.current ?? null;
-  let submitRetried = false;
-  const submitSentAt = Date.now();
-  const nextRes = await waitForResult(async () => {
-    const nxt = await execInTab(tabId, getNextOrAdvanceState, [currentQNum]);
-    if (nxt) return nxt;
-    // Only retry Submit when we have a confirmed question number & still not advanced after 5.0s (prevents slow-server double-submit!)
-    if (!submitRetried && currentQNum != null && Date.now() - submitSentAt >= 5000) {
-      if (shouldStop()) return null;
-      const recheck = await execInTab(tabId, getNextOrAdvanceState, [currentQNum]);
-      if (recheck) return recheck;
-      const subAgain = await execInTab(tabId, getExactButtonState, ['Submit', true]);
-      if (subAgain && subAgain.state === 'ready' && !shouldStop()) {
-        submitRetried = true;
-        await cdpClick(tabId, subAgain.x, subAgain.y);
-      }
+  let nextRes = preNextWatch ? await preNextWatch : await watchInTab(tabId, 'next', currentQNum, currentQNum != null ? 7500 : 20000, shouldStop);
+  if (!nextRes && currentQNum != null && !shouldStop()) {
+    const subAgain = await execInTab(tabId, getExactButtonState, ['Submit', true]);
+    if (subAgain && subAgain.state === 'ready' && !shouldStop()) {
+      await cdpClick(tabId, subAgain.x, subAgain.y);
     }
-    return null;
-  }, 20000, 40, shouldStop);
+    if (!shouldStop()) {
+      nextRes = await watchInTab(tabId, 'next', currentQNum, 12500, shouldStop);
+    }
+  }
   if (shouldStop()) {
-    await emitStatus({ step: 'idle', text: 'Paused before Next', startedAt: null, frozenMs: null }, tabId);
+    await stopBail('Paused before Next');
     return;
   }
   if (!nextRes) throw new Error('Timed out waiting for Next question / View Result button.');
   if (nextRes.state === 'result') {
-    await emitStatus({ step: 'done', text: 'Quiz complete!', error: '', startedAt: null, frozenMs: Date.now() - questionStartedAt }, tabId);
+    const totalMs = Date.now() - questionStartedAt;
+    emitStatus({ step: 'done', text: 'Quiz complete!', error: '', startedAt: null, frozenMs: totalMs, aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
     return;
   }
   if (nextRes.state === 'advanced') {
-    await emitStatus({ step: 'idle', text: 'Loading next…', error: '', startedAt: null, frozenMs: null }, tabId);
+    emitStatus({ step: 'idle', text: 'Loading next…', error: '', startedAt: null, frozenMs: null, aiMs, ...recordQuestionDone(Date.now() - questionStartedAt, fillMs) }, tabId);
     return;
   }
   await cdpClick(tabId, nextRes.x, nextRes.y);
-  await emitStatus({ step: 'checking', text: 'Loading next…', error: '' }, tabId);
-  // Confirm Next click actually took effect (retry once after 1.5s if Next button is still ready on screen)
-  const stillThere = await waitForResult(async () => {
-    const check = await execInTab(tabId, getNextOrAdvanceState, [currentQNum]);
-    return (!check || check.state !== 'next') ? true : null;
-  }, 1500, 60, shouldStop);
-  if (!stillThere && !shouldStop()) {
+  emitStatus({ step: 'checking', text: 'Loading next…', error: '', aiMs, ...recordQuestionDone(Date.now() - questionStartedAt, fillMs) }, tabId);
+  // Confirm Next click actually took effect (cancelled immediately if NEW_QUESTION arrives!)
+  let superseded = false;
+  const nextGoneWaitId = ++nextWaitSeq;
+  nextGoneCancel = () => {
+    superseded = true;
+    execInTab(tabId, (id) => { try { if (window.__g3qWaitId === id) window.__g3qWaitCleanup?.(); } catch {} }, [nextGoneWaitId]).catch(() => {});
+  };
+  const stillThere = await watchInTab(tabId, 'next-gone', currentQNum, 900, () => shouldStop() || superseded, nextGoneWaitId);
+  nextGoneCancel = null;
+  if (!stillThere && !superseded && !shouldStop() && lastQuestionByTab.get(tabId)?.signature === question.signature) {
     const retryNext = await execInTab(tabId, getNextOrAdvanceState, [currentQNum]);
-    if (retryNext && retryNext.state === 'next' && !shouldStop()) {
+    if (retryNext && retryNext.state === 'next' && !superseded && !shouldStop() && lastQuestionByTab.get(tabId)?.signature === question.signature) {
       await cdpClick(tabId, retryNext.x, retryNext.y);
     }
   }
@@ -1805,11 +1864,12 @@ async function findAiTab(providerId = getActiveProviderId(), customAiUrl = setti
       try {
         const t = await chrome.tabs.get(fastId);
         const u = t && (t.url || t.pendingUrl || '');
-        if (t && !t.discarded && matchesProvider(u) && scoreTab({ ...t, url: u }) > 0) {
-          setLastAiTabId(info.id, t.id);
+        if (t && (sel != null || !t.discarded) && matchesProvider(u) && scoreTab({ ...t, url: u }) > 0) {
+          if (!t.discarded) setLastAiTabId(info.id, t.id);
           return t;
         }
       } catch {}
+      if (sel != null) return null;
     }
   }
 
@@ -1857,12 +1917,120 @@ async function findAiTab(providerId = getActiveProviderId(), customAiUrl = setti
   return best;
 }
 
+let nextWaitSeq = 0;
+function watchQuizCondition(mode, arg, timeoutMs, waitId) {
+  if (window.__g3qWaitCleanup) { try { window.__g3qWaitCleanup(); } catch {} }
+  const toAscii = (s) => String(s ?? '').replace(/[૦-૯०-९]/g, (ch) => {
+    const g = '૦૧૨૩૪૫૬૭૮૯'.indexOf(ch); if (g >= 0) return String(g);
+    const d = '०१२३४५६७८९'.indexOf(ch); return d >= 0 ? String(d) : ch;
+  });
+  const clean = (s) => String(s || '').replace(/[\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←\u2713\u2714\u25B6\u25BC\u2B05-\u2B07\uFE0F]+$/g, '').trim();
+  const isSubmit = (t) => /^(?:submit(?:\s*answer)?|સબમિટ(?:\s*કરો)?|सबमिट(?:\s*करें)?|जमा\s*करें)$/i.test(stripIcon(t));
+  const isDrop = (t) => /^(?:drop\s*here|અહીં\s*(?:મૂકો|ડ્રોપ\s*કરો)|यहा[ँं]\s*(?:छोड़ें|डालें|रखें))$/i.test(stripIcon(t));
+  const nextRe = /^(?:next\s*question|view\s*result|see\s*result|આગળ(?:નો\s*પ્રશ્ન)?|પરિણામ\s*જુઓ|પરિણામ|अगला\s*प्रश्न|परिणाम\s*देखें|अगला|परिणाम)$/i;
+  const visibleCard = () => [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || null;
+  const blankRe = mode === 'blank' ? new RegExp('^___\\s*' + String(arg) + '$') : null;
+  let lastSubState = 'missing';
+  let lastBlankState = null;
+
+  const evalOnce = () => {
+    const card = visibleCard();
+    if (mode === 'blank') {
+      if (!card) { lastBlankState = 'card-missing'; return null; }
+      return [...card.querySelectorAll('button')].some((b) => b.offsetParent !== null && blankRe.test(toAscii(clean(b.innerText)))) ? null : 'filled';
+    }
+    if (mode === 'match-drop') {
+      if (!card) return null;
+      const n = [...card.querySelectorAll('button')].filter((b) => b.offsetParent !== null && isDrop(b.innerText)).length;
+      return n < arg ? true : null;
+    }
+    if (mode === 'submit') {
+      if (!card) { lastSubState = 'card-missing'; return null; }
+      const el = [...card.querySelectorAll('button')].find((b) => b.offsetParent !== null && isSubmit(b.innerText));
+      if (!el) { lastSubState = 'missing'; return null; }
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') { lastSubState = 'disabled'; return null; }
+      const r0 = el.getBoundingClientRect();
+      if (r0.top < 0 || r0.bottom > window.innerHeight) el.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r = el.getBoundingClientRect();
+      const hasNext = [...document.querySelectorAll('button')].some((b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && nextRe.test(stripIcon(b.innerText)));
+      return { state: 'ready', x: r.left + r.width / 2, y: r.top + r.height / 2, hasNext };
+    }
+    const scope = card || document;
+    let nextEl = [...scope.querySelectorAll('button')].find((b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && nextRe.test(stripIcon(b.innerText)));
+    if (!nextEl && card) nextEl = [...document.querySelectorAll('button')].find((b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && nextRe.test(stripIcon(b.innerText)));
+    if (mode === 'next-gone') return !nextEl ? true : null;
+    if (nextEl) {
+      const r0 = nextEl.getBoundingClientRect();
+      if (r0.top < 0 || r0.bottom > window.innerHeight) nextEl.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r = nextEl.getBoundingClientRect();
+      return { state: 'next', x: r.left + r.width / 2, y: r.top + r.height / 2, label: stripIcon(nextEl.innerText) };
+    }
+    if (/\/results?(?:\/|$)/.test(location.pathname)) return { state: 'result' };
+    if (!card && /(?:Total\s*Time|Time\s*Taken|Quiz\s*Complete|કુલ\s*સમય|कुल\s*समय)/i.test(document.body?.textContent || '')) return { state: 'result' };
+    if (arg != null) {
+      const ded = [...document.querySelectorAll('[data-question-progress], [data-question-counter], [data-quiz-header]')].find((e) => e.offsetParent !== null);
+      const hdr = ded || [...document.querySelectorAll('header, [role="banner"]')].find((e) => e.offsetParent !== null);
+      if (hdr) {
+        const ascii = toAscii(hdr.innerText || '');
+        const m = ascii.match(/(?:Question|Q|પ્રશ્ન|प्रश्न)\s*[:.\-]?\s*(\d+)\s*(?:\/|of)\s*(\d+)/i)
+          || (ded ? ascii.replace(/\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/g, '').replace(/(?:score|pts?|points?|સ્કોર|अंक)\s*[:=-]?\s*\d+\s*\/\s*\d+/gi, '').match(/\b(\d+)\s*\/\s*(\d+)\b/) : null);
+        if (m && Number(m[1]) >= 1 && Number(m[2]) >= Number(m[1]) && Number(m[2]) <= 200 && Number(m[1]) > arg) return { state: 'advanced' };
+      }
+    }
+    return null;
+  };
+
+  const immediate = evalOnce();
+  if (immediate) return immediate;
+  return new Promise((resolve) => {
+    let settled = false;
+    const cleanup = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      obs.disconnect();
+      if (mode === 'next') window.removeEventListener('popstate', check);
+      if (window.__g3qWaitId === waitId) { delete window.__g3qWaitCleanup; delete window.__g3qWaitId; }
+    };
+    const onCancel = () => { cleanup(); resolve(null); };
+    const check = () => { const v = evalOnce(); if (v) { cleanup(); resolve(v); } };
+    const obs = new MutationObserver(check);
+    obs.observe(document.body || document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['disabled', 'aria-disabled', 'hidden', 'class', 'style'] });
+    if (mode === 'next') window.addEventListener('popstate', check);
+    const timer = setTimeout(() => { cleanup(); resolve(mode === 'submit' ? { state: lastSubState } : (mode === 'blank' ? lastBlankState : null)); }, timeoutMs);
+    window.__g3qWaitId = waitId;
+    window.__g3qWaitCleanup = onCancel;
+  });
+}
+
+async function watchInTab(tabId, mode, arg, timeoutMs, shouldStop, explicitWaitId = null) {
+  if (shouldStop && shouldStop()) return null;
+  const waitId = explicitWaitId != null ? explicitWaitId : ++nextWaitSeq;
+  return await new Promise((resolve, reject) => {
+    let done = false;
+    const onStop = () => {
+      if (!done) {
+        done = true;
+        stopWaiters.delete(onStop);
+        execInTab(tabId, (id) => { try { if (window.__g3qWaitId === id) window.__g3qWaitCleanup?.(); } catch {} }, [waitId]).catch(() => {});
+        resolve(null);
+      }
+    };
+    stopWaiters.add(onStop);
+    execInTab(tabId, watchQuizCondition, [mode, arg, timeoutMs, waitId]).then(
+      (res) => { if (!done) { done = true; stopWaiters.delete(onStop); resolve(res); } },
+      (err) => { if (!done) { done = true; stopWaiters.delete(onStop); reject(err); } }
+    );
+  });
+}
+
 async function waitForTabComplete(tabId, timeoutMs = 10000, isCancelled = null) {
   if (isCancelled && isCancelled()) return false;
   try {
     const initial = await chrome.tabs.get(tabId);
-    if (!initial) return false;
-    if (initial.status === 'complete' && !initial.discarded) return true;
+    if (!initial || initial.discarded) return false;
+    if (initial.status === 'complete') return true;
   } catch {
     return false;
   }
@@ -1919,6 +2087,11 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
         await waitForTabComplete(aiTabId, 6000, isCancelled);
         throwIfCancelled();
         const target = await chrome.tabs.get(aiTabId);
+        if (target.discarded) {
+          const e = new Error('That tab went to sleep — reload it or click Retry.');
+          e.retryable = false;
+          throw e;
+        }
         if (!P.urlMatchesProvider(target.url || target.pendingUrl || '', providerId, settings.customAiUrl)) {
           throw new Error('AI tab changed. Select the tab again.');
         }
@@ -1939,10 +2112,11 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
       throwIfCancelled();
       // Refocus composer before pressing real Enter so Enter never hits document.body
       await chrome.tabs.sendMessage(aiTabId, { type: 'GET_ENTER_TARGET' }).catch(() => {});
-      await sleep(4);
       await cdpEnter(aiTabId);
     } finally {
-      await detachTab(aiTabId);
+      if (!settings.enabled || !isAutoMode() || debuggerCanceled) {
+        await detachTab(aiTabId);
+      }
     }
     throwIfCancelled();
     res = await sendWithInject({
@@ -2026,10 +2200,11 @@ async function selectAiTab(provider, tabId, opening = false) {
   }
   if (provider !== getActiveProviderId()) throw new Error('AI provider changed.');
   if (settings.enabled) {
-    autoRunId++;
-    pendingQuestion = null;
+    cancelRuns();
+    pendingByTab.clear();
     stopActiveAiIfOpen();
     await saveSettings({ enabled: false });
+    await Promise.allSettled([...attachedTabs].map((tid) => detachTab(tid)));
     await emitStatus({ step: 'idle', text: 'Paused — check the AI tab, then start again.', error: '', startedAt: null, frozenMs: null });
   }
   if (opening) return;
@@ -2100,13 +2275,18 @@ async function openOrFocusAiTab(providerId, customAiUrlOverride, fresh = false) 
 }
 
 function drainPendingQuestion(failedSig = '', failedTabId = null) {
-  if (!pendingQuestion) return;
-  const next = pendingQuestion;
-  pendingQuestion = null;
-  if (!settings.enabled || !isAutoMode() || debuggerCanceled) return;
-  if ((next.tabId !== failedTabId || next.question.signature !== failedSig) &&
-      lastHandledByTab.get(next.tabId) !== next.question.signature) {
-    handleAutoQuestion(next.tabId, next.question);
+  if (!pendingByTab.size) return;
+  if (!settings.enabled || !isAutoMode() || debuggerCanceled) {
+    pendingByTab.clear();
+    return;
+  }
+  for (const [tabId, question] of pendingByTab.entries()) {
+    pendingByTab.delete(tabId);
+    if ((tabId !== failedTabId || question.signature !== failedSig) &&
+        lastHandledByTab.get(tabId) !== question.signature) {
+      handleAutoQuestion(tabId, question);
+      return;
+    }
   }
 }
 
@@ -2116,11 +2296,12 @@ async function handleAutoQuestion(tabId, question) {
   if (!settings.enabled || !isAutoMode() || debuggerCanceled) return;
   if (lastHandledByTab.get(tabId) === question.signature) return;
   if (busy) {
-    pendingQuestion = { tabId, question };
+    pendingByTab.set(tabId, question);
     return;
   }
   busy = true;
   activeRunTabId = tabId;
+  activeRunSig = question.signature;
   const myRunId = ++autoRunId;
   activeInputRun = myRunId;
   const provId = getActiveProviderId();
@@ -2140,8 +2321,13 @@ async function handleAutoQuestion(tabId, question) {
     let askRetriesLeft = 2;
     let parseRetriesLeft = 1;
 
+    let lastAiMs = null;
     while (true) {
       if (isCancelled()) return;
+      if (lastQuestionByTab.get(tabId)?.signature !== question.signature) {
+        if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
+        return;
+      }
       const isRetry = askRetriesLeft < 2 || parseRetriesLeft < 1;
       await emitStatus({
         step: isRetry ? 'retrying' : 'asking',
@@ -2150,13 +2336,18 @@ async function handleAutoQuestion(tabId, question) {
         progress,
         qType,
         startedAt,
-        frozenMs: null
+        frozenMs: null,
+        aiMs: null,
+        fillMs: null
       }, tabId);
 
       let rawAnswer;
+      const askStartedAt = Date.now();
       try {
         rawAnswer = await askAiTab(promptToSend, stopFirst, isCancelled, provId, runCustomUrl);
+        lastAiMs = Date.now() - askStartedAt;
       } catch (askErr) {
+        lastAiMs = Date.now() - askStartedAt;
         if (isCancelled()) return;
         if (askErr.cancelled) {
           if (askRetriesLeft <= 0) throw askErr;
@@ -2196,9 +2387,9 @@ async function handleAutoQuestion(tabId, question) {
       }
 
       if (isCancelled()) return;
-      await emitStatus({ step: 'filling', text: `Filling ${qType}…`, error: '', progress, qType, startedAt, frozenMs: null }, tabId);
+      await emitStatus({ step: 'filling', text: `Filling ${qType}…`, error: '', progress, qType, startedAt, frozenMs: null, aiMs: lastAiMs, fillMs: null }, tabId);
       try {
-        await applyParsedAnswer(tabId, question, parsed, startedAt, true, myRunId);
+        await applyParsedAnswer(tabId, question, parsed, startedAt, true, myRunId, lastAiMs);
       } catch (applyErr) {
         if (isCancelled()) return;
         // One quiet retry on transient DOM/animation misses during fill
@@ -2206,7 +2397,7 @@ async function handleAutoQuestion(tabId, question) {
         if (/disappeared|stayed empty|did not accept|not ready|submit button not found/i.test(em) && !/already placed/i.test(em)) {
           await sleep(180);
           if (isCancelled()) return;
-          await applyParsedAnswer(tabId, question, parsed, startedAt, true, myRunId);
+          await applyParsedAnswer(tabId, question, parsed, startedAt, true, myRunId, lastAiMs);
         } else {
           throw applyErr;
         }
@@ -2230,12 +2421,11 @@ async function handleAutoQuestion(tabId, question) {
   } finally {
     // Keep quiz tab debugger attached while Auto stays enabled across Q1->Q15 (eliminates attach/detach overhead!)
     if (!settings.enabled || !isAutoMode() || debuggerCanceled || failedSig) {
-      await detachTab(tabId);
+      await Promise.allSettled([...new Set([tabId, ...attachedTabs])].map((tid) => detachTab(tid)));
     }
-    if (activeRunTabId === tabId) activeRunTabId = null;
-    busy = false;
-    activeInputRun = null;
-    drainPendingQuestion(failedSig, tabId);
+    if (activeRunTabId === tabId) { activeRunTabId = null; activeRunSig = null; }
+    releaseBusy();
+    Promise.resolve().then(() => { if (!busy) drainPendingQuestion(failedSig, tabId); });
   }
 }
 
@@ -2269,7 +2459,7 @@ async function handleFillFromClipboard(candidateTabId, clipboardTextOverride) {
   const targetTabId = await resolveQuizTabId(candidateTabId);
   if (!targetTabId) {
     await emitStatus({ step: 'error', text: 'No quiz tab', error: 'Open a G3Q quiz tab first.', progress: '', qType: '', startedAt: null, frozenMs: null });
-    return;
+    return { ok: false, error: 'Open a G3Q quiz tab first.' };
   }
   if (busy) {
     return { ok: false, busy: true, error: 'Busy — wait for the current step to finish.' };
@@ -2279,12 +2469,12 @@ async function handleFillFromClipboard(candidateTabId, clipboardTextOverride) {
     if (t && t.discarded) {
       setLastQuizTabId(null);
       await emitStatus({ step: 'error', text: 'Quiz tab asleep', error: 'Focus or reload your G3Q quiz tab (tab was asleep).', startedAt: null, frozenMs: null }, targetTabId);
-      return;
+      return { ok: false, error: 'Focus or reload your G3Q quiz tab (tab was asleep).' };
     }
   } catch {
     setLastQuizTabId(null);
     await emitStatus({ step: 'error', text: 'No quiz tab', error: 'Open a G3Q quiz tab first.', startedAt: null, frozenMs: null });
-    return;
+    return { ok: false, error: 'Open a G3Q quiz tab first.' };
   }
 
   // Another request may have acquired the run during tabs.get().
@@ -2324,26 +2514,29 @@ async function handleFillFromClipboard(candidateTabId, clipboardTextOverride) {
 
     const progress = questionProgress(question);
     lastHandledByTab.set(targetTabId, question.signature);
-    await emitStatus({ step: 'filling', text: 'Filling from clipboard…', error: '', progress, qType: question.type, startedAt, frozenMs: null }, targetTabId);
+    activeRunSig = question.signature;
+    await emitStatus({ step: 'filling', text: 'Filling from clipboard…', error: '', progress, qType: question.type, startedAt, frozenMs: null, aiMs: null, fillMs: null }, targetTabId);
     const parsed = self.G3QBridgeParser.parseAnswer(question, text);
-    await applyParsedAnswer(targetTabId, question, parsed, startedAt, false, myRunId);
+    await applyParsedAnswer(targetTabId, question, parsed, startedAt, false, myRunId, null);
+    return { ok: true };
   } catch (err) {
     console.warn('[G3Q Fill]', err);
     lastHandledByTab.delete(targetTabId);
-    if (debuggerCanceled || myRunId !== autoRunId) return;
+    if (debuggerCanceled || myRunId !== autoRunId) return { ok: false, cancelled: true };
+    const errMsg = toUserError(err);
     await emitStatus({
       step: 'error',
       text: 'Fill failed',
-      error: toUserError(err),
+      error: errMsg,
       startedAt: null,
       frozenMs: Date.now() - startedAt
     }, targetTabId);
+    return { ok: false, error: errMsg };
   } finally {
     await detachTab(targetTabId);
-    if (activeRunTabId === targetTabId) activeRunTabId = null;
-    busy = false;
-    activeInputRun = null;
-    drainPendingQuestion();
+    if (activeRunTabId === targetTabId) { activeRunTabId = null; activeRunSig = null; }
+    releaseBusy();
+    Promise.resolve().then(() => { if (!busy) drainPendingQuestion(); });
   }
 }
 
@@ -2352,16 +2545,16 @@ async function handleRetryCurrentQuestion(candidateTabId, clipboardTextOverride)
   const targetTabId = await resolveQuizTabId(candidateTabId);
   if (!targetTabId) {
     await emitStatus({ step: 'error', text: 'No quiz tab', error: 'Open a G3Q quiz tab first.', progress: '', qType: '', startedAt: null, frozenMs: null });
-    return;
+    return { ok: false, error: 'Open a G3Q quiz tab first.' };
   }
   if (!isAutoMode()) {
-    await handleFillFromClipboard(targetTabId, clipboardTextOverride);
-    return;
+    return await handleFillFromClipboard(targetTabId, clipboardTextOverride);
   }
-  const retryRun = ++autoRunId;
+  cancelRuns();
+  const retryRun = autoRunId;
   debuggerCanceled = false;
   lastHandledByTab.delete(targetTabId);
-  pendingQuestion = null;
+  pendingByTab.delete(targetTabId);
   if (busy) stopActiveAiIfOpen();
 
   let q = null;
@@ -2387,14 +2580,11 @@ async function handleRetryCurrentQuestion(candidateTabId, clipboardTextOverride)
     // Sync HUD button/settings without firing a competing checkForNewQuestion
     await saveSettings({ enabled: true }, { skipCheck: true });
   }
-  // Wait briefly for any previous cancelled run's finally block to clear busy
-  const waitBusy = Date.now();
-  while (busy && Date.now() - waitBusy < 1200) {
-    if (retryRun !== autoRunId) return;
-    await sleep(40);
-  }
-  if (retryRun !== autoRunId) return;
+  // Wait instantaneously via busyResolvers for any previous cancelled run's finally block to clear busy
+  await waitForBusyClear(1500);
+  if (retryRun !== autoRunId) return { ok: true };
   await handleAutoQuestion(targetTabId, q);
+  return { ok: true };
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -2410,6 +2600,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       setLastQuizTabId(senderTabId);
       if (sender.tab?.url) lastQuizPathByTab.set(senderTabId, getUrlPathname(sender.tab.url));
       if (msg.question) lastQuestionByTab.set(senderTabId, msg.question);
+      if (msg.question?.signature && senderTabId === activeRunTabId && msg.question.signature !== activeRunSig) {
+        nextGoneCancel?.();
+      }
     }
     stateReady.then(() => {
       if (senderTabId != null && settings.enabled && isAutoMode()) {
@@ -2437,16 +2630,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'QUIZ_RESULT_PAGE') {
     if (!isQuizSender) return;
-    if (senderTabId === activeRunTabId && activeAiTabId != null) {
-      autoRunId++;
+    if (senderTabId === activeRunTabId) {
+      cancelRuns();
       stopActiveAiIfOpen();
+      for (const tid of [...attachedTabs]) detachTab(tid);
     }
     if (senderTabId != null) {
       lastHandledByTab.delete(senderTabId);
       lastQuestionByTab.delete(senderTabId);
+      pendingByTab.delete(senderTabId);
       detachTab(senderTabId);
     }
-    if (!pendingQuestion || pendingQuestion.tabId === senderTabId) pendingQuestion = null;
     const frozenMs = typeof msg.frozenMs === 'number'
       ? msg.frozenMs
       : (lastStatusObj.startedAt ? Date.now() - lastStatusObj.startedAt : lastStatusObj.frozenMs);
@@ -2457,54 +2651,56 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'SET_ENABLED') {
     if (!isPopup && !isQuizSender) return;
-    pendingQuestion = null;
-    if (msg.enabled) {
-      debuggerCanceled = false;
-      lastHandledByTab.clear();
-      if (!busy) {
-        emitStatus({ step: 'idle', text: 'Watching questions…', error: '', startedAt: null, frozenMs: null });
+    stateReady.then(() => {
+      if (msg.enabled) {
+        debuggerCanceled = false;
+        lastHandledByTab.clear();
+        if (busy && activeInputRun === autoRunId && activeRunTabId != null && activeRunSig) {
+          lastHandledByTab.set(activeRunTabId, activeRunSig);
+        } else {
+          pendingByTab.clear();
+          emitStatus({ step: 'idle', text: 'Watching questions…', error: '', startedAt: null, frozenMs: null });
+        }
+      } else {
+        settings.enabled = false;
+        pendingByTab.clear();
+        cancelRuns();
+        stopActiveAiIfOpen();
+        for (const tid of [...attachedTabs]) detachTab(tid);
       }
-    } else {
-      autoRunId++;
-      stopActiveAiIfOpen();
-      const detachId = activeRunTabId ?? lastQuizTabId;
-      if (detachId != null) detachTab(detachId);
-    }
-    saveSettings({ enabled: !!msg.enabled })
-      .then((s) => {
+      return saveSettings({ enabled: !!msg.enabled }).then((s) => {
         if (!settings.enabled) {
           emitStatus({ step: 'idle', text: 'Paused', error: '', startedAt: null, frozenMs: null });
         }
         sendResponse({ ok: true, settings: s });
-      })
-      .catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
+      });
+    }).catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
     return true;
   }
 
   if (msg.type === 'UPDATE_SETTINGS') {
     if (!isPopup && !isQuizSender) return;
     const patch = msg.patch || {};
-    const prevProv = getActiveProviderId();
-    const prevCustom = settings.customAiUrl || '';
-    const nextSettings = sanitizeSettings(patch, settings);
-    const nextProv = getActiveProviderId(nextSettings);
-    const nextCustom = nextSettings.customAiUrl || '';
-    const providerChanged = prevProv !== nextProv || (nextProv === 'custom' && prevCustom !== nextCustom);
-    const switchingOffAuto = nextProv === 'clipboard';
-    if (providerChanged || switchingOffAuto) {
-      autoRunId++;
-      pendingQuestion = null;
-      lastHandledByTab.clear();
-      stopActiveAiIfOpen();
-      if (prevProv !== nextProv && prevProv === 'custom') {
-        setLastAiTabId('custom', null);
-      } else if (nextProv === 'custom' && prevCustom !== nextCustom) {
-        setLastAiTabId('custom', null);
+    stateReady.then(() => {
+      const prevProv = getActiveProviderId();
+      const prevCustom = settings.customAiUrl || '';
+      const nextSettings = sanitizeSettings(patch, settings);
+      const nextProv = getActiveProviderId(nextSettings);
+      const nextCustom = nextSettings.customAiUrl || '';
+      const providerChanged = prevProv !== nextProv || (nextProv === 'custom' && prevCustom !== nextCustom);
+      const switchingOffAuto = providerChanged && nextProv === 'clipboard';
+      if (providerChanged || switchingOffAuto) {
+        cancelRuns();
+        pendingByTab.clear();
+        lastHandledByTab.clear();
+        stopActiveAiIfOpen();
+        for (const tid of [...attachedTabs]) detachTab(tid);
+        if ((prevProv !== nextProv && prevProv === 'custom') || (nextProv === 'custom' && prevCustom !== nextCustom)) {
+          setLastAiTabId('custom', null);
+        }
+        if (activeAiTabId != null) activeAiTabId = null;
       }
-      if (activeAiTabId != null) activeAiTabId = null;
-    }
-    saveSettings(patch)
-      .then((s) => {
+      return saveSettings(patch).then((s) => {
         if (switchingOffAuto) {
           emitStatus({ step: 'idle', text: 'Clipboard mode ready', error: '', startedAt: null, frozenMs: null });
         } else if (providerChanged) {
@@ -2513,8 +2709,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           emitStatus({ step: 'idle', text, error: '', startedAt: null, frozenMs: null });
         }
         sendResponse({ ok: true, settings: s });
-      })
-      .catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
+      });
+    }).catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
     return true;
   }
 
@@ -2588,7 +2784,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const targetId = isPopup ? msg.tabId : senderTabId;
     const overrideText = (isPopup && typeof msg.text === 'string') ? msg.text : undefined;
     handleRetryCurrentQuestion(targetId, overrideText)
-      .then(() => sendResponse({ ok: true }))
+      .then((res) => sendResponse(res && res.ok === false ? res : { ok: true }))
       .catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
     return true;
   }

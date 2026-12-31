@@ -56,6 +56,9 @@
     '[role="status"]',
     '[role="tablist"]',
     '[role="tab"]',
+    '[role="complementary"]',
+    '#rhs',
+    '#botstuff',
     'nav',
     'header',
     'footer',
@@ -75,7 +78,7 @@
   ].join(', ');
 
   const TERMINAL_TURN_STATES = new Set(['complete', 'completed', 'error', 'failed', 'stopped', 'cancelled', 'canceled', 'aborted', 'done', 'finished', 'idle']);
-  const GENERIC_ROOT_IDS = new Set(['root', 'app', '__next', 'main', 'content', 'rcnt', 'center_col', 'search', 'wrapper', 'page']);
+  const GENERIC_ROOT_IDS = new Set(['root', 'app', '__next', 'main', 'content', 'rcnt', 'center_col', 'rso', 'botstuff', 'rhs', 'search', 'wrapper', 'page', 'chat', 'messages', 'thread', 'conversation']);
 
   const queryAllDeep = (root, selector, forceShadow = false) => {
     let found = [];
@@ -190,11 +193,13 @@
         '.related-question-pair',
         '.source-card',
         '.citation-pill',
-        'sup',
+        'sup:has(a, button, [role="button"], [data-citation], [data-attrid*="source" i], [class*="citation" i], [class*="source" i])',
+        'sup.citation',
+        'sup[data-citation]',
         'cite',
         'form'
       ].join(', '),
-      proseNoiseLineRe: /^(?:show\s+more|show\s+less|view\s+all|see\s+more|read\s+more|copy(?:\s+code|\s+response|\s+link)?|good\s+response|bad\s+response|positive\s+feedback|negative\s+feedback|thank\s+you\s+for\s+your\s+feedback|export(?:\s+to\s+docs)?|share|sources?(?:\s*:.*)?|all\s+sources|\d+\s+sites?|learn\s+more|use\s+code\s+with\s+caution\.?|ai\s+(?:responses?|mode)\s+(?:may\s+include|can\s+make)\s+mistakes.*|generative\s+ai\s+is\s+experimental.*|this\s+is\s+for\s+informational\s+purposes.*|ask\s+a\s+follow[- ]?up|dive\s+deeper|would\s+you\s+like\s+to\s+know\s+more\??)$/i,
+      proseNoiseLineRe: /^(?:show\s+more|show\s+less|view\s+all|see\s+more|read\s+more|copy(?:\s+code|\s+response|\s+link)?|good\s+response|bad\s+response|positive\s+feedback|negative\s+feedback|thank\s+you\s+for\s+your\s+feedback|export(?:\s+to\s+docs)?|share|sources?(?:\s*:.*)?|all\s+sources|\d+\s+sites?|learn\s+more|use\s+code\s+with\s+caution\.?|ai\s+(?:responses?|mode|overview)\s+(?:may\s+include|can\s+make)\s+mistakes.*|ai\s+overview|check\s+important\s+info.*|generative\s+ai\s+is\s+experimental.*|this\s+is\s+for\s+informational\s+purposes.*|ask\s+a\s+follow[- ]?up|dive\s+deeper|would\s+you\s+like\s+to\s+know\s+more\??)$/i,
       headingPrefixRe: /^(?:AI\s*(?:Mode|Overview)\s*:?\s*|Thinking\.{0,3}\s*|Searching\.{0,3}\s*)/i,
       preferStableMs: 95,
       fallbackStableMs: 300,
@@ -205,7 +210,7 @@
         return nodes.filter((el) => {
           if (!el || !main.contains(el)) return false;
           if (composer && (el === composer || el.contains(composer) || composer.contains(el))) return false;
-          if (el.closest('header, footer, nav, [role="navigation"], [role="tablist"], [role="search"], form, [data-attrid="source"], [data-subtree*="aimq"], [data-attrid="related_questions"], .related-question-pair')) return false;
+          if (el.closest('header, footer, nav, [role="navigation"], [role="tablist"], [role="search"], [role="complementary"], #rhs, #botstuff, #tads, #tadsb, form, [data-attrid="source"], [data-attrid*="people_also_ask" i], [data-attrid*="follow" i], [data-attrid*="refine" i], [data-attrid*="suggest" i], [data-subtree*="aimq"], [data-attrid="related_questions"], .related-question-pair')) return false;
           // Exclude bare nav/filter containers or huge page wrappers
           if (el.matches('div[data-hveid]')) {
             const txt = normCompact(el.textContent || '');
@@ -290,11 +295,11 @@
       preferStableMs: 80,
       fallbackStableMs: 220,
       filterAssistantNodes(nodes) {
+        const composer = getComposer();
         return nodes.filter((el) => {
           if (!el || !el.isConnected) return false;
-          // Skip DeepSeek-R1 reasoning/thinking drawers without eating legitimate quiz containers
-          // whose class happens to contain "thinking" (e.g. .answer-thinking-quiz).
-          if (el.closest('.ds-think-content, .ds-think, .ds-think-drawer, .ds-reasoning-content, [class*="ds-think" i], [class*="think-content" i], [class*="think-box" i], [class*="think-drawer" i], [class*="think-block" i], [class*="thinking-content" i], [class*="thinking-process" i], [class*="reasoning-content" i], [class*="reasoning-block" i], details')) {
+          if (composer && (el === composer || el.contains(composer) || composer.contains(el))) return false;
+          if (el.closest('.ds-think-content, .ds-think, .ds-think-drawer, .ds-reasoning-content, [class*="ds-think" i], [class*="think-content" i], [class*="think-box" i], [class*="think-drawer" i], [class*="think-block" i], [class*="thinking-content" i], [class*="thinking-process" i], [class*="reasoning-content" i], [class*="reasoning-block" i], details, [data-role="user"], [data-message-author-role="user"], .ds-message--user')) {
             return false;
           }
           return true;
@@ -341,7 +346,12 @@
         '[class*="thought" i]',
         '[class*="code-block__header" i]',
         '[data-testid*="artifact" i]',
-        '[data-testid*="citation" i]'
+        '[class*="artifact" i]',
+        '[class*="citation" i]',
+        '[class*="source" i]',
+        '[data-testid*="citation" i]',
+        'sup:has(a, button, [role="button"], [data-citation])',
+        'details'
       ].join(', '),
       headingPrefixRe: /^(?:Claude\s*:?\s*)/i,
       preferStableMs: 80,
@@ -397,7 +407,16 @@
         '.thought-header',
         '.code-block-decoration',
         '.header-formatted',
-        '[class*="thought" i]:not(.has-thoughts)',
+        '[data-test-id*="thought" i]',
+        '[data-test-id*="thinking" i]',
+        '[data-test-id*="source" i]',
+        '[data-test-id*="citation" i]',
+        'source-footnote',
+        'sources-footer',
+        'source-citation',
+        'search-entry-point',
+        'message-actions',
+        '.thoughts-content, .thought-content, .thinking-content, .thoughts-container',
         'sources-carousel',
         'sources-carousel-inline',
         'source-inline-chip',
@@ -455,8 +474,11 @@
         '[class*="source-card" i]',
         '[class*="source-pill" i]',
         '[class*="citation" i]',
-        'sup'
+        'sup:has(a, button, [role="button"], [data-citation], [data-attrid*="source" i], [class*="citation" i], [class*="source" i])',
+        'sup.citation',
+        'sup[data-citation]'
       ].join(', '),
+      proseNoiseLineRe: /^(?:sources?(?:\s*:.*)?|related|follow[- ]?ups?|ask\s+follow[- ]?up|show\s+more|show\s+less|view\s+all|see\s+more|read\s+more|copy(?:\s+code|\s+response)?|\d+\s+sites?|use\s+code\s+with\s+caution\.?|would\s+you\s+like\s+to\s+know\s+more\??)$/i,
       headingPrefixRe: /^(?:Answer\s*:?\s*|Perplexity\s*:?\s*)/i,
       preferStableMs: 85,
       fallbackStableMs: 230,
@@ -555,13 +577,16 @@
 
   const getAdapter = () => ADAPTERS[getHostKind()] || ADAPTERS.generic;
 
-  const isRealStopButton = (btn) => {
+  const STOP_ACTION_EXCLUDE_RE = /(?:read|aloud|audio|voice|dictat|record|shar|screen|playback|video|camera|mic|copy|regen|retry|like|dislike|thumb|sidebar|new\s*chat|attach|upload|think|search|menu|more|model|edit)/i;
+  const isRealStopButton = (btn, scope = null) => {
     if (!isVisible(btn)) return false;
     if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
     const r = btn.getBoundingClientRect();
     if (r.width <= 2 || r.height <= 2) return false;
-    const meta = `${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('data-testid') || ''} ${btn.getAttribute('data-xid') || ''}`;
-    if (STOP_EXCLUDE_RE.test(meta)) return false;
+    const meta = `${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('data-testid') || ''} ${btn.getAttribute('data-xid') || ''} ${(btn.textContent || '').trim()}`;
+    if (STOP_ACTION_EXCLUDE_RE.test(meta) || STOP_EXCLUDE_RE.test(meta)) return false;
+    // Require explicit stop metadata unless inside the active composer bar (protects DeepSeek's :has(svg rect))
+    if (!/\b(?:stop|cancel|pause|abort)\b/i.test(meta) && (!scope || !scope.contains(btn))) return false;
     return true;
   };
 
@@ -579,21 +604,28 @@
 
   const getComposer = () => {
     const adapter = getAdapter();
-    const candidates = queryAllDeep(document, adapter.composerSel).filter((el) => {
+    const isGoogleAi = getHostKind() === 'google-ai';
+    const filterValid = (list) => list.filter((el) => {
       if (!isVisible(el)) return false;
       if (el.readOnly || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
       const t = (el.getAttribute('type') || '').toLowerCase();
-      if (t === 'hidden' || t === 'password' || (t === 'search' && getHostKind() !== 'google-ai')) return false;
+      if (t === 'hidden' || t === 'password' || (t === 'search' && !isGoogleAi)) return false;
       return true;
     });
+    const isAskBox = (el) => {
+      const meta = `${el.getAttribute('placeholder') || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('data-placeholder') || ''}`;
+      return /\b(?:ask|follow[- ]?up)\b/i.test(meta);
+    };
+    let candidates = filterValid(queryAllDeep(document, adapter.composerSel));
+    if (isGoogleAi && !candidates.some(isAskBox)) {
+      const deep = filterValid(queryAllDeep(document, adapter.composerSel, true));
+      if (deep.length) candidates = deep;
+    }
     if (!candidates.length) return null;
     if (candidates.length === 1) return candidates[0];
     // Prefer explicit "Ask anything" / "Ask a follow-up" / "Ask" composers over generic search inputs (e.g. Google top bar).
-    if (getHostKind() === 'google-ai') {
-      const askBoxes = candidates.filter((el) => {
-        const meta = `${el.getAttribute('placeholder') || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('data-placeholder') || ''}`;
-        return /\b(?:ask|follow[- ]?up)\b/i.test(meta);
-      });
+    if (isGoogleAi) {
+      const askBoxes = candidates.filter(isAskBox);
       if (askBoxes.length) {
         askBoxes.sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
         return askBoxes[0];
@@ -632,6 +664,7 @@
       composer.closest('[class*="input" i]') ||
       composer.parentElement?.parentElement?.parentElement ||
       composer.parentElement ||
+      (typeof ShadowRoot !== 'undefined' && composer.getRootNode?.() instanceof ShadowRoot ? composer.getRootNode() : null) ||
       null
     );
   };
@@ -650,7 +683,7 @@
         const meta = `${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.getAttribute('mattooltip') || ''} ${b.getAttribute('data-testid') || ''} ${b.getAttribute('data-xid') || ''} ${(b.textContent || '').trim()}`;
         const testid = b.getAttribute('data-testid') || '';
         if (testid === 'send-button' || testid === 'composer-submit-button') return true;
-        if (isDeepSeekIconSend(b)) return !SEND_EXCLUDE_RE.test(meta);
+        if (isDeepSeekIconSend(b)) return !SEND_EXCLUDE_RE.test(meta) && !/^\s*search\s*$/i.test(meta);
         if (b.tagName !== 'BUTTON' && !/(?:send|submit|ask|go)/i.test(meta)) return false;
         return !SEND_EXCLUDE_RE.test(meta);
       });
@@ -670,20 +703,24 @@
       if (readyFallback) return readyFallback;
       if (explicit.some(isVisible)) return null;
     }
-    return [...document.querySelectorAll('button[data-testid="send-button"], button[data-testid="composer-submit-button"], button[aria-label*="Send prompt" i], button[aria-label*="Send message" i], button[aria-label*="Submit" i][data-xid]')]
+    const fallbackRoot = composer?.getRootNode?.() || document;
+    return [...fallbackRoot.querySelectorAll('button[data-testid="send-button"], button[data-testid="composer-submit-button"], button[aria-label*="Send prompt" i], button[aria-label*="Send message" i], button[aria-label*="Submit" i][data-xid]')]
       .find(isReadySendButton) || null;
   };
 
-  const getStopButton = () => {
+  const getStopButton = (scopeHint = null) => {
     const adapter = getAdapter();
-    if (cachedStopBtn?.matches(adapter.stopSel) && isRealStopButton(cachedStopBtn)) return cachedStopBtn;
+    if (cachedStopBtn?.isConnected && cachedStopBtn.matches(adapter.stopSel)) {
+      const scope = scopeHint || (getHostKind() === 'deepseek' ? getComposerScope(getComposer()) : null);
+      if (isRealStopButton(cachedStopBtn, scope)) return cachedStopBtn;
+    }
     const allStops = document.querySelectorAll(adapter.stopSel);
     if (!allStops.length) {
       cachedStopBtn = null;
       return null;
     }
-    const found = [...allStops].find(isRealStopButton) || null;
-    cachedStopBtn = found;
+    const scope = scopeHint || getComposerScope(getComposer());
+    cachedStopBtn = [...allStops].find((b) => isRealStopButton(b, scope)) || null;
     return cachedStopBtn;
   };
 
@@ -728,9 +765,9 @@
     // A TreeWalker never filters its own root, including a code block in a source card.
     nodes = nodes.filter((el) => !el.closest(adapter.skipChromeSel));
     if (adapter.dedupeMode === 'innermost-code-or-turn') {
-      // Remove outer wrappers when a more specific Google AI Mode container is nested inside.
+      // Only drop div[data-hveid] / pre when paired with a nested/enclosing specific node (never erase Q2!).
       const specific = nodes.filter((el) => !el.matches('div[data-hveid], [role="main"] pre'));
-      const pool = specific.length ? specific : nodes;
+      const pool = nodes.filter((el) => !el.matches('div[data-hveid], [role="main"] pre') || !specific.some((s) => el.contains(s) || s.contains(el)));
       return filterOutNested(pool);
     }
     return filterOutNested(nodes);
@@ -761,8 +798,8 @@
     return !!beforeEl && el !== beforeEl;
   };
 
-  const isTurnStillStreaming = (el) => {
-    if (getStopButton()) return true;
+  const isTurnStillStreaming = (el, knownStop = null) => {
+    if (knownStop === null ? getStopButton() : knownStop) return true;
     const active = '[data-is-streaming="true"], [data-streaming="true"], [data-status="in_progress"], .result-streaming, .streaming-animation, .ds-loading';
     if (el) {
       if (el.closest(active)) return true;
@@ -779,13 +816,28 @@
     return false;
   };
 
+  const FAILURE_TURN_STATES = new Set(['error', 'failed', 'stopped', 'cancelled', 'canceled', 'aborted']);
+  const NON_RETRYABLE_ERR_RE = /(?:reached|hit|exceeded)\s+(?:your\s+|the\s+)?(?:\w+\s+){0,4}(?:limit|cap)\b|usage\s+limit\s+reached|quota\s+exceeded|verify\s+you\s+are\s+human|session\s+(?:has\s+)?expired|log\s*in\s+to\s+continue|sign\s+in\s+to\s+continue/i;
   const hasExplicitCompleteState = (el) => {
     if (!el) return false;
     const turn = el.closest?.('[data-talvt-turn-state]');
-    if (turn && String(turn.getAttribute('data-talvt-turn-state') || '').toLowerCase() === 'complete') return true;
-    const ds = el.getAttribute('data-is-streaming');
-    if (ds === 'false') return true;
-    return false;
+    const turnSt = turn ? String(turn.getAttribute('data-talvt-turn-state') || '').toLowerCase() : '';
+    if (turnSt && !FAILURE_TURN_STATES.has(turnSt) && TERMINAL_TURN_STATES.has(turnSt)) return true;
+    if (el.getAttribute('data-is-streaming') === 'false' || el.closest?.('[data-is-streaming="false"]')) return true;
+    if (el.getAttribute('data-streaming') === 'false') return true;
+    const st = String(el.getAttribute('data-status') || '').toLowerCase();
+    return st === 'completed' || st === 'complete' || st === 'done';
+  };
+
+  const hasCompleteCodeFence = (text, fromCodeBlock) => {
+    if (fromCodeBlock) return true;
+    const fences = text.match(/(?:^|\n)```/g);
+    return !!fences && fences.length >= 2 && fences.length % 2 === 0;
+  };
+  const hasUnclosedCodeFence = (text, fromCodeBlock) => {
+    if (fromCodeBlock) return false;
+    const fences = text.match(/(?:^|\n)```/g);
+    return !!fences && fences.length % 2 === 1;
   };
 
   const stripHeadingPrefix = (s) => {
@@ -902,11 +954,20 @@
 
     // 3. Fallback to clean prose extraction (preserving newlines, skipping citations/sources/thinking).
     let prose = stripHeadingPrefix(collectCleanText(el, skipSel));
-    const noiseLineRe = adapter.proseNoiseLineRe || /^(?:use\s+code\s+with\s+caution\.?|would\s+you\s+like\s+to\s+know\s+more\??|\d+\s+sites?|sources?|references?)$/i;
+    const noiseLineRe = adapter.proseNoiseLineRe || /^(?:use\s+code\s+with\s+caution\.?|ai\s+(?:responses?|mode|overview)\s+(?:may\s+include|can\s+make)\s+mistakes.*|check\s+important\s+info.*|show\s+more|read\s+more|ask\s+a\s+follow[- ]?up|would\s+you\s+like\s+to\s+know\s+more\??|\d+\s+sites?|sources?|references?)$/i;
+    const inlineNoiseRe = /(?:^|[.!?•·|]\s*|\s{2,})(?:use\s+code\s+with\s+caution\.?|ai\s+(?:responses?|mode|overview)\s+(?:may\s+include|can\s+make)\s+mistakes\.?|ai\s+can\s+make\s+mistakes[^.]*\.?|generative\s+ai\s+is\s+experimental\.?|this\s+is\s+for\s+informational\s+purposes(?:\s+only)?\.?|would\s+you\s+like\s+to\s+know\s+more\??|ask\s+a\s+follow[- ]?up|dive\s+deeper|copy\s+(?:code|response)|\d+\s+sites?|show\s+more|show\s+less|view\s+all|see\s+more|read\s+more|learn\s+more)\s*$/i;
     if (prose) {
       prose = prose
         .split(/\r?\n/)
-        .map((line) => line.replace(/\s*(?:use\s+code\s+with\s+caution\.?|\d+\s+sites?|show\s+more|show\s+less|view\s+all|learn\s+more)\s*$/i, ''))
+        .map((line) => {
+          let s = line;
+          let prev;
+          do {
+            prev = s;
+            s = s.replace(inlineNoiseRe, '');
+          } while (s !== prev);
+          return s;
+        })
         .filter((line) => {
           const t = line.trim();
           return !t || !noiseLineRe.test(t);
@@ -953,7 +1014,14 @@
     return String(composer.innerText ?? composer.textContent ?? '');
   };
 
-  const isComposerEmpty = (composer) => normCompact(getComposerText(composer)).replace(/\s+/g, '').length === 0;
+  const isComposerEmpty = (composer) => {
+    if (!composer) return true;
+    if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
+      return stripInvisible(composer.value || '').replace(/\s+/g, '').length === 0;
+    }
+    if (stripInvisible(composer.textContent || '').replace(/\s+/g, '').length === 0) return true;
+    return normCompact(getComposerText(composer)).replace(/\s+/g, '').length === 0;
+  };
 
   const setNativeValue = (el, value) => {
     const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
@@ -963,13 +1031,19 @@
   };
 
   const insertPromptText = async (composer, text) => {
+    if (!composer || !composer.isConnected) return false;
     composer.focus();
     const wanted = normCompact(text);
     const head = wanted.slice(0, 32);
     const tail = wanted.length > 32 ? wanted.slice(-24) : head;
     const matchesText = () => {
+      if (composer.tagName !== 'TEXTAREA' && composer.tagName !== 'INPUT') {
+        const tc = normCompact(composer.textContent || '');
+        if (!tc) return !wanted;
+        if (tc.length >= Math.min(wanted.length, 4) && Math.abs(tc.length - wanted.length) <= Math.max(2, wanted.length * 0.02) && tc.includes(head) && tc.includes(tail)) return true;
+      }
       const cur = normCompact(getComposerText(composer));
-      return cur.length >= Math.min(wanted.length, 4) && cur.includes(head) && cur.includes(tail);
+      return cur.length >= Math.min(wanted.length, 4) && Math.abs(cur.length - wanted.length) <= Math.max(2, wanted.length * 0.02) && cur.includes(head) && cur.includes(tail);
     };
 
     if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
@@ -1021,11 +1095,15 @@
         composer.dispatchEvent(pasteEv);
         if (matchesText()) return true;
         if (pasteEv.defaultPrevented) {
-          const waited = Date.now();
-          while (Date.now() - waited < 200) {
-            await sleep(20);
-            if (matchesText()) return true;
-          }
+          const ok = await new Promise((resolve) => {
+            let done = false;
+            const finish = (v) => { if (!done) { done = true; clearTimeout(t); obs.disconnect(); resolve(v); } };
+            const obs = new MutationObserver(() => { if (matchesText()) finish(true); });
+            obs.observe(composer, { childList: true, subtree: true, characterData: true });
+            const t = setTimeout(() => finish(matchesText()), 200);
+            if (matchesText()) finish(true);
+          });
+          if (ok) return true;
         }
       } catch {}
 
@@ -1112,24 +1190,41 @@
     return false;
   };
 
-  // Throttled MutationObserver wake helper so fast ~1s Google AI Mode replies exit immediately.
+  // Throttled MutationObserver wake helper (18ms coalescing, instant flush on terminal state flips!)
   const createDomWake = (maxWaitMs = 50) => {
     let wakeFn = null;
     let timer = null;
-    let pending = false;
-    const obs = new MutationObserver(() => {
-      if (wakeFn && !pending) {
-        pending = true;
-        queueMicrotask(() => {
-          pending = false;
-          if (wakeFn) {
-            const fn = wakeFn;
-            wakeFn = null;
-            if (timer) { clearTimeout(timer); timer = null; }
-            fn();
-          }
-        });
+    let throttle = null;
+    const flush = () => {
+      if (throttle) { clearTimeout(throttle); throttle = null; }
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (wakeFn) {
+        const fn = wakeFn;
+        wakeFn = null;
+        fn();
       }
+    };
+    const obs = new MutationObserver((muts) => {
+      if (!wakeFn) return;
+      for (let i = 0; i < muts.length; i++) {
+        const m = muts[i];
+        if (m.type === 'attributes') {
+          const v = m.target?.getAttribute?.(m.attributeName);
+          if (v === 'complete' || v === 'false' || v === 'completed' || v === 'done' || v === 'finished' || v === 'idle' || (v === null && (m.attributeName === 'disabled' || m.attributeName === 'aria-disabled'))) {
+            flush();
+            return;
+          }
+        } else if (cachedStopBtn && m.removedNodes.length) {
+          for (let j = 0; j < m.removedNodes.length; j++) {
+            const rn = m.removedNodes[j];
+            if (rn === cachedStopBtn || rn.contains?.(cachedStopBtn)) {
+              flush();
+              return;
+            }
+          }
+        }
+      }
+      if (!throttle) throttle = setTimeout(flush, 8);
     });
     const root = document.body || document.documentElement;
     if (root) obs.observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-is-streaming', 'data-streaming', 'data-talvt-turn-state', 'data-status', 'hidden', 'aria-hidden', 'disabled', 'aria-disabled'] });
@@ -1140,6 +1235,7 @@
           timer = setTimeout(() => {
             if (wakeFn === resolve) wakeFn = null;
             timer = null;
+            if (throttle) { clearTimeout(throttle); throttle = null; }
             resolve();
           }, ms);
         });
@@ -1147,6 +1243,7 @@
       disconnect() {
         wakeFn = null;
         if (timer) { clearTimeout(timer); timer = null; }
+        if (throttle) { clearTimeout(throttle); throttle = null; }
         obs.disconnect();
       }
     };
@@ -1164,22 +1261,26 @@
     let lastErrText = null;
     let sawStreaming = false;
     let lastPageErrCheckAt = 0;
+    let lastCaptchaCheckAt = 0;
+    let lastText = '';
+    let lastChildCount = -1;
+    let lastIsStreaming = null;
     const domWake = createDomWake(35);
 
     try {
       while (Date.now() - started < timeoutMs) {
         checkNotCancelled(requestId);
 
-        // Non-retryable CAPTCHA / unusual-traffic check (Google /sorry/)
-        if (/^\/sorry(?:\/|$)/i.test(location.pathname) || document.querySelector('#captcha-form, iframe[src*="recaptcha"]')) {
+        const hasStopNow = !!getStopButton();
+        const nowCheck = Date.now();
+        // Non-retryable CAPTCHA / unusual-traffic check (Google /sorry/, reCAPTCHA, Cloudflare Turnstile)
+        if (/^\/sorry(?:\/|$)/i.test(location.pathname) || (!hasStopNow && nowCheck - lastCaptchaCheckAt >= 500 && ((lastCaptchaCheckAt = nowCheck), document.querySelector('#captcha-form, #challenge-form, #cf-challenge-running, iframe[src*="recaptcha"], iframe[src*="challenges.cloudflare.com"]')))) {
           const e = new Error(`${adapter.name} asked for CAPTCHA / human verification. Solve it in the AI tab, then click Retry.`);
           e.retryable = false;
           throw e;
         }
 
         // Fast-fail on newly-appeared page-level error / rate-limit banners (throttled to 250ms)
-        const hasStopNow = !!getStopButton();
-        const nowCheck = Date.now();
         if (!hasStopNow && nowCheck - lastPageErrCheckAt >= 250) {
           lastPageErrCheckAt = nowCheck;
           const pageErr = detectErrorBanner(null, false, snap.beforeAlertTexts);
@@ -1199,20 +1300,14 @@
         let cachedCurExtract = null;
         const inPlaceChanged = !!last && hostKind === 'google-ai' && snap.beforeCount > 0 && last === snap.beforeLastEl && (() => {
           cachedCurExtract = extractAnswerFromMessage(last);
-          return !!cachedCurExtract.text && cachedCurExtract.text !== snap.beforeLastText;
+          return !!cachedCurExtract.text && normCompact(cachedCurExtract.text) !== normCompact(snap.beforeLastText);
         })();
 
         // Prevent re-reading the previous answer on follow-up sends in the same Google AI Mode thread.
-        const userMsgs = getUserMessages();
-        const lastUser = userMsgs[userMsgs.length - 1] || null;
-        const userAdvanced = (
-          hostKind !== 'google-ai' ||
-          snap.beforeUserCount === 0 ||
-          userMsgs.length > snap.beforeUserCount ||
-          isDifferentTurn(lastUser, getMessageIdentity(lastUser), snap.beforeLastUserEl, snap.beforeLastUserId) ||
-          countGrew ||
-          inPlaceChanged
-        );
+        const needUserCheck = hostKind === 'google-ai' && snap.beforeUserCount > 0;
+        let userMsgs = needUserCheck ? getUserMessages() : null;
+        const lastUser = userMsgs ? (userMsgs[userMsgs.length - 1] || null) : null;
+        const userAdvanced = !needUserCheck || userMsgs.length > snap.beforeUserCount || (!!snap.beforeLastUserEl && isDifferentTurn(lastUser, getMessageIdentity(lastUser), snap.beforeLastUserEl, snap.beforeLastUserId));
 
         const hasNewNode = (countGrew || nodeChanged || inPlaceChanged) && userAdvanced;
 
@@ -1220,54 +1315,81 @@
           if (last !== lastSeenEl) {
             lastSeenEl = last;
             lastRawSig = '';
+            lastText = '';
+            lastChildCount = -1;
+            lastIsStreaming = null;
             candidate = '';
             stableSince = 0;
           }
 
-          const isStreaming = isTurnStillStreaming(last);
+          const isStreaming = isTurnStillStreaming(last, hasStopNow);
           if (isStreaming) sawStreaming = true;
-          const curSig = `${last.textContent || ''}\0${last.childElementCount}\0${isStreaming}`;
-          if (curSig !== lastRawSig || !lastExtracted.text) {
-            lastRawSig = curSig;
+          const tc = last.textContent || '';
+          const cc = last.childElementCount;
+          if (tc !== lastText || cc !== lastChildCount || isStreaming !== lastIsStreaming) {
+            lastText = tc;
+            lastChildCount = cc;
+            lastIsStreaming = isStreaming;
             lastExtracted = cachedCurExtract || extractAnswerFromMessage(last);
-            lastErrText = detectErrorBanner(last, lastExtracted.fromCodeBlock, snap.beforeAlertTexts, lastExtracted.text);
+            lastErrText = isStreaming
+              ? null
+              : detectErrorBanner(last, lastExtracted.fromCodeBlock, snap.beforeAlertTexts, lastExtracted.text);
+            if (!isStreaming) lastPageErrCheckAt = nowCheck;
           }
 
-          // Never return the exact stale previous text from a reused/remounted node on follow-ups.
-          if (snap.beforeLastText && lastExtracted.text === snap.beforeLastText && (!countGrew || last === snap.beforeLastEl || !isDifferentTurn(last, lastId, snap.beforeLastEl, snap.beforeLastId))) {
+          // Never return the exact stale previous text from a reused/remounted node on follow-ups (allow identical answers on confirmed new turns).
+          if (snap.beforeLastText && lastExtracted.text === snap.beforeLastText && (!(countGrew || (userMsgs ?? (userMsgs = getUserMessages())).length > snap.beforeUserCount) || last === snap.beforeLastEl || !isDifferentTurn(last, lastId, snap.beforeLastEl, snap.beforeLastId))) {
             await domWake.wait(35);
             continue;
           }
 
           if (lastErrText && !isStreaming) {
             const e = new Error(`${adapter.name} error: ${lastErrText}`);
+            e.retryable = !NON_RETRYABLE_ERR_RE.test(lastErrText);
+            throw e;
+          }
+
+          const turnEl = last.closest?.('[data-talvt-turn-state]');
+          const turnSt = turnEl ? String(turnEl.getAttribute('data-talvt-turn-state') || '').toLowerCase() : '';
+          if (!isStreaming && FAILURE_TURN_STATES.has(turnSt)) {
+            const e = new Error(`${adapter.name} generation ${turnSt} before completing.`);
             e.retryable = true;
             throw e;
           }
 
           if (lastExtracted.text && !isPlaceholderOnly(lastExtracted.text, lastExtracted.fromCodeBlock)) {
             if (!isStreaming) {
-              const explicitDone = hasExplicitCompleteState(last) || (sawStreaming && hostKind === 'google-ai');
-              const requiredStableMs = explicitDone
-                ? (adapter.preferStableMs || 120)
-                : (adapter.fallbackStableMs || 350);
+              const completeCode = hasCompleteCodeFence(lastExtracted.text, lastExtracted.fromCodeBlock);
+              const unclosedCode = hasUnclosedCodeFence(lastExtracted.text, lastExtracted.fromCodeBlock);
+              const explicitComplete = hasExplicitCompleteState(last);
+              const explicitDone = explicitComplete || sawStreaming;
+              const requiredStableMs = explicitComplete
+                ? (completeCode && !unclosedCode ? 20 : Math.min(adapter.preferStableMs || 55, 40))
+                : unclosedCode
+                  ? (adapter.fallbackStableMs || 160)
+                  : (sawStreaming && completeCode)
+                    ? 40
+                    : explicitDone
+                      ? (adapter.preferStableMs || 55)
+                      : (adapter.fallbackStableMs || 160);
               if (lastExtracted.text === candidate) {
                 if (Date.now() - stableSince >= requiredStableMs) {
                   // Recheck attribution after attribute-only DOM updates.
                   if (extractAnswerFromMessage(last).text !== candidate) {
-                    lastRawSig = '';
+                    lastText = '';
+                    lastChildCount = -1;
                     candidate = '';
                     continue;
                   }
                   return lastExtracted.text;
                 }
                 const remaining = Math.max(4, requiredStableMs - (Date.now() - stableSince));
-                await domWake.wait(Math.min(remaining, 40));
+                await domWake.wait(Math.min(remaining, requiredStableMs <= 60 ? requiredStableMs : 45));
                 continue;
               }
               candidate = lastExtracted.text;
               stableSince = Date.now();
-              await domWake.wait(Math.min(requiredStableMs, 45));
+              await domWake.wait(requiredStableMs <= 60 ? requiredStableMs : 45);
               continue;
             }
             candidate = lastExtracted.text;
@@ -1325,6 +1447,7 @@
       (async () => {
         if (msg.stopFirst || getStopButton()) {
           const stopped = await stopActiveStream(2500, requestId);
+          checkNotCancelled(requestId);
           if (!stopped) {
             const e = new Error(`${getAdapter().name} is still stopping the previous reply.`);
             e.retryable = true;
@@ -1343,15 +1466,17 @@
 
         const snap = captureSnapshot();
 
-        let inserted = await insertPromptText(composer, msg.prompt);
+        let activeComposer = composer;
+        let inserted = await insertPromptText(activeComposer, msg.prompt);
         checkNotCancelled(requestId);
         if (!inserted) {
           await sleep(120);
-          const freshComposer = getComposer() || composer;
-          inserted = await insertPromptText(freshComposer, msg.prompt);
+          const freshComposer = getComposer();
+          if (freshComposer) activeComposer = freshComposer;
+          inserted = await insertPromptText(activeComposer, msg.prompt);
           checkNotCancelled(requestId);
         }
-        if (!inserted) {
+        if (!inserted || !activeComposer.isConnected) {
           const e = new Error(`Could not enter prompt into ${getAdapter().name} input box.`);
           e.retryable = true;
           throw e;
@@ -1365,10 +1490,11 @@
         try {
           while (Date.now() - waitSendStart < waitSendLimit) {
             checkNotCancelled(requestId);
-            sendBtn = getSendButton(composer);
+            sendBtn = getSendButton(activeComposer);
             if (sendBtn) break;
             await sendWake.wait(25);
           }
+          if (!sendBtn) sendBtn = getSendButton(activeComposer);
         } finally {
           sendWake.disconnect();
         }
@@ -1376,7 +1502,7 @@
         if (sendBtn) {
           sendBtn.click();
         } else {
-          composer.focus();
+          activeComposer.focus();
           pendingRequestState = { requestId, snap };
           sendResponse({
             ok: false,
@@ -1388,10 +1514,10 @@
           return;
         }
 
-        const didSend = await confirmSent(composer, snap, 1100, requestId);
+        const didSend = await confirmSent(activeComposer, snap, 1100, requestId);
         checkNotCancelled(requestId);
         if (!didSend) {
-          composer.focus();
+          activeComposer.focus();
           pendingRequestState = { requestId, snap };
           sendResponse({
             ok: false,

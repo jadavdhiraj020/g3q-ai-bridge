@@ -124,6 +124,105 @@ test('buildRetryPrompt forbids citations, URLs, Source:, follow-up', () => {
   assert.ok(/\[1\]/.test(p) && /Source:/i.test(p) && /URLs/i.test(p) && /follow-up/i.test(p));
 });
 
+test('R2: Grouped-comma equivalence (127500 matches 1,27,500)', () => {
+  const q = { type: 'Fill in the blank', question: 'Amount ___ 1.', options: ['1,27,500', '5,000'], expectedBlankCount: 1 };
+  assert.strictEqual(P.parseAnswer(q, 'Blank 1: 127500').picks[0].optionText, '1,27,500');
+});
+
+test('R2: preserveFenceInfo keeps JSON/SQL option on first line of code fence', () => {
+  const q = { type: 'Fill in the blank', question: '___ 1 and ___ 2', options: ['JSON', 'SQL', 'XML'], expectedBlankCount: 2 };
+  const r = P.parseAnswer(q, '```JSON\nSQL\n```');
+  sameArr(r.picks.map((p) => p.optionText), ['JSON', 'SQL']);
+});
+
+test('R2: Superscript citation strips Paris¹² but keeps math exponents x² and m²', () => {
+  const q1 = { type: 'Multiple choice', question: 'Capital?', options: ['Paris', 'London'] };
+  assert.strictEqual(P.parseAnswer(q1, 'Paris¹²').optionText, 'Paris');
+  const q2 = { type: 'Multiple choice', question: 'Formula?', options: ['x²', 'x', 'x³'] };
+  assert.strictEqual(P.parseAnswer(q2, 'x² [1]').optionText, 'x²');
+  const q3 = { type: 'Fill in the blank', question: 'Unit ___ 1', options: ['m²', 'm'], expectedBlankCount: 1 };
+  assert.strictEqual(P.parseAnswer(q3, 'Blank 1: m² [1]').picks[0].optionText, 'm²');
+});
+
+test('R2: Answer: B index fallback works after prefix stripping', () => {
+  const q = { type: 'Multiple choice', question: 'Pick one', options: ['Alpha', 'Beta', 'Gamma'] };
+  assert.strictEqual(P.parseAnswer(q, 'Answer: B').optionText, 'Beta');
+  assert.strictEqual(P.parseAnswer(q, 'Option 2 [1]').optionText, 'Beta');
+});
+
+test('R2: Unicode fractions stay distinct (½ vs ¼)', () => {
+  assert.strictEqual(P.findBestOptionIndex('Add ½ cup sugar', ['Add ¼ cup', 'Add ¾ cup']), -1);
+});
+
+test('R2: Negative decimal and fraction preserved (- .5, - ½)', () => {
+  assert.strictEqual(P.parseAnswer({ type: 'Multiple choice', options: ['0.5', '-0.5'] }, '- .5').optionText, '-0.5');
+  assert.strictEqual(P.parseAnswer({ type: 'Multiple choice', options: ['½', '-½'] }, '- ½').optionText, '-½');
+});
+
+test('R2: Multiline answer starting with "Source code" is not truncated', () => {
+  const q = { type: 'Fill in the blank', question: '___ 1 and ___ 2', options: ['Data', 'Source code'], expectedBlankCount: 2 };
+  const r = P.parseAnswer(q, 'Data\nSource code');
+  sameArr(r.picks.map((p) => p.optionText), ['Data', 'Source code']);
+});
+
+test('R2: providers.js www/apex sibling allows grok.com <-> www.grok.com, blocks www.co.uk/www.localhost', () => {
+  const pCtx = { self: {}, URL };
+  vm.createContext(pCtx);
+  vm.runInContext(fs.readFileSync(require('path').resolve(__dirname, '..', 'shared', 'providers.js'), 'utf8'), pCtx);
+  const PR = pCtx.self.G3QProviders;
+  assert.strictEqual(PR.urlMatchesProvider('https://www.grok.com/chat', 'custom', 'https://grok.com/'), true);
+  assert.strictEqual(PR.urlMatchesProvider('https://grok.com/', 'custom', 'https://www.grok.com/'), true);
+  assert.strictEqual(PR.urlMatchesProvider('https://co.uk/', 'custom', 'https://www.co.uk/'), false);
+  assert.strictEqual(PR.urlMatchesProvider('http://localhost:3000/', 'custom', 'http://www.localhost:3000/'), false);
+});
+
+test('R4: Answer prefix preserves > 10, <div>, ANSI C, and __init__', () => {
+  assert.strictEqual(P.parseAnswer({ type: 'Multiple choice', options: ['> 10', '< 10', '10'] }, 'Answer: > 10').optionText, '> 10');
+  assert.strictEqual(P.parseAnswer({ type: 'Multiple choice', options: ['div', '<div>'] }, 'Answer: <div>').optionText, '<div>');
+  assert.strictEqual(P.parseAnswer({ type: 'Multiple choice', options: ['I C', 'ANSI C'] }, 'Answer: ANSI C').optionText, 'ANSI C');
+  assert.strictEqual(P.parseAnswer({ type: 'Multiple choice', options: ['init', '__init__'] }, 'Answer: __init__').optionText, '__init__');
+});
+
+test('R4: Multiline MC option matched verbatim (HTML\\nCSS)', () => {
+  assert.strictEqual(P.parseAnswer({ type: 'Multiple choice', options: ['CSS', 'HTML\nCSS'] }, '```\nHTML\nCSS\n```').optionText, 'HTML\nCSS');
+});
+
+test('R4: Unit exponent meters² preserved & Indic citations stripped (મુંબઈ¹, दिल्ली¹²)', () => {
+  assert.strictEqual(P.parseAnswer({ type: 'Multiple choice', options: ['meters', 'meters²'] }, 'meters² [1]').optionText, 'meters²');
+  assert.strictEqual(P.parseAnswer({ type: 'Multiple choice', options: ['મુંબઈ', 'દિલ્હી'] }, 'મુંબઈ¹').optionText, 'મુંબઈ');
+  assert.strictEqual(P.parseAnswer({ type: 'Multiple choice', options: ['दिल्ली', 'मुंबई'] }, 'दिल्ली¹²').optionText, 'दिल्ली');
+});
+
+test('R4: Single-line numbered Fill pairs & negated Reorder lines', () => {
+  const f = P.parseAnswer({ type: 'Fill in the blank', expectedBlankCount: 2, options: ['Paris', 'Lyon', 'Rome'] }, '1: Paris, 2: Lyon');
+  sameArr(f.picks.map((p) => p.optionText), ['Paris', 'Lyon']);
+  const r = P.parseAnswer({ type: 'Reorder', items: ['A', 'B', 'C', 'D'], itemIds: [1, 2, 3, 4] }, 'Correct order:\n4 -> 2 -> 3 -> 1\nNot:\n1 -> 2 -> 3 -> 4');
+  sameArr(r.orderNumbers, [4, 2, 3, 1]);
+  const r2 = P.parseAnswer({ type: 'Reorder', items: ['A', 'B', 'C', 'D'], itemIds: [1, 2, 3, 4] }, 'The correct order is 4->2->3->1, not the order 1->2->3->4.');
+  sameArr(r2.orderNumbers, [4, 2, 3, 1]);
+});
+
+test('R4: Math negation symbols (¬, ∉, ≈) and True/False concluding verdict', () => {
+  assert.strictEqual(P.findBestOptionIndex('¬valid', ['valid', 'invalid']), -1);
+  assert.strictEqual(P.findBestOptionIndex('∉ {10, 20}', ['{10, 20}', '{30, 40}']), -1);
+  assert.strictEqual(P.parseAnswer({ type: 'True/False', options: ['True', 'False'] }, 'Although some think it is true, the statement is false.').optionText, 'False');
+  assert.strictEqual(P.parseAnswer({ type: 'True/False', options: ['સાચું', 'ખોટું'] }, 'આ વિધાન સાચું છે.').optionText, 'સાચું');
+});
+
+test('R4: providers.js handles localhost:3000, LAN IP, #state?udm=50, /en/login, exact custom /shared/chat', () => {
+  const pCtx = { self: {}, URL, URLSearchParams };
+  vm.createContext(pCtx);
+  vm.runInContext(fs.readFileSync(require('path').resolve(__dirname, '..', 'shared', 'providers.js'), 'utf8'), pCtx);
+  const PR = pCtx.self.G3QProviders;
+  assert.strictEqual(PR.normalizeCustomUrl('localhost:3000').url, 'http://localhost:3000/');
+  assert.strictEqual(PR.normalizeCustomUrl('192.168.1.10:3000').url, 'http://192.168.1.10:3000/');
+  assert.strictEqual(PR.normalizeCustomUrl('http://localhost:0').ok, false);
+  assert.strictEqual(PR.scoreTabForProvider('https://www.google.com/search?q=test#state?udm=50', 'google-ai'), 100);
+  assert.strictEqual(PR.scoreTabForProvider('https://www.google.com/search?q=test&udm=14', 'google-ai'), 0);
+  assert.strictEqual(PR.scoreTabForProvider('https://grok.com/en/login', 'custom', 'https://grok.com/'), 0);
+  assert.strictEqual(PR.scoreTabForProvider('http://localhost:8080/shared/chat', 'custom', 'http://localhost:8080/shared/chat'), 100);
+});
+
 let pass = 0;
 let fail = 0;
 for (const t of tests) {

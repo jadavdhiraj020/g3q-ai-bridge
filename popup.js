@@ -29,6 +29,7 @@ const liveProgress = document.getElementById('liveProgress');
 const liveType = document.getElementById('liveType');
 const liveTimer = document.getElementById('liveTimer');
 const liveDetail = document.getElementById('liveDetail');
+const liveSpeed = document.getElementById('liveSpeed');
 const liveErrBox = document.getElementById('liveErrBox');
 const liveErrText = document.getElementById('liveErrText');
 
@@ -65,19 +66,21 @@ function populateProviders() {
   const existing = [...providerEl.options].map((o) => o.value).join(',');
   const wanted = P.PROVIDERS.map((p) => p.id).join(',');
   if (existing === wanted) return;
-  providerEl.innerHTML = '';
-  for (const p of P.PROVIDERS) {
+  const opts = P.PROVIDERS.map((p) => {
     const opt = document.createElement('option');
     opt.value = p.id;
     opt.textContent = p.label;
-    providerEl.appendChild(opt);
-  }
+    return opt;
+  });
+  providerEl.replaceChildren(...opts);
 }
 populateProviders();
 
 function formatDuration(ms) {
   if (ms == null || ms < 0) return '';
-  const totalSec = Math.floor(ms / 1000);
+  if (ms < 10000) return `${(ms / 1000).toFixed(1)}s`;
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
   return `${Math.floor(totalSec / 60)}:${String(totalSec % 60).padStart(2, '0')}`;
 }
 
@@ -178,6 +181,7 @@ function showLocalError(detailText, opts = {}) {
   liveProgress.textContent = '';
   liveType.textContent = '';
   liveTimer.textContent = '';
+  setTextIfChanged(liveSpeed, '');
   liveDetail.textContent = detailText;
   liveErrBox.hidden = false;
   liveErrText.textContent = detailText;
@@ -195,11 +199,12 @@ function renderTabChoices(state, available) {
   aiTabSelect.hidden = newAiTab.hidden;
   if (aiTabSelect.hidden) return;
 
+  const clipTitle = (t) => { const s = String(t || '').trim() || 'AI tab'; return s.length > 34 ? `${s.slice(0, 33)}…` : s; };
   const active = tabs.find(tab => tab.id === state.aiTabId);
-  const choices = [['auto', selected == null && active ? `Auto · ${active.title}` : 'Choose automatically']];
+  const choices = [['auto', selected == null && active ? `Auto · ${clipTitle(active.title)}` : 'Choose automatically']];
   if (missing) choices.push([String(selected), 'Tab unavailable — choose another']);
   for (const tab of tabs) {
-    choices.push([String(tab.id), `${tab.discarded ? 'Asleep · ' : ''}${tab.title} · #${tab.id}`]);
+    choices.push([String(tab.id), `${tab.discarded ? 'Asleep · ' : ''}${clipTitle(tab.title)} · #${tab.id}`]);
   }
   const key = JSON.stringify(choices);
   if (aiTabSelect.dataset.key !== key) {
@@ -210,6 +215,14 @@ function renderTabChoices(state, available) {
   aiTabSelect.title = aiTabSelect.selectedOptions[0]?.text || '';
 }
 
+function syncPresetChips() {
+  const val = customAiUrlEl.value.trim().replace(/\/+$/, '');
+  document.querySelectorAll('.preset-chip[data-url]').forEach((chip) => {
+    const target = (chip.getAttribute('data-url') || '').replace(/\/+$/, '');
+    chip.setAttribute('aria-pressed', String(!!val && val === target));
+  });
+}
+
 function updateDraftControls() {
   const dirty = providerEl.value === 'custom' && customDraftDirty;
   openAiBtn.disabled = dirty;
@@ -217,10 +230,13 @@ function updateDraftControls() {
   newAiTab.disabled = dirty;
   retryBtn.disabled = dirty;
   toggleAuto.disabled = togglePending || (dirty && !currentSettings?.enabled);
+  toggleAuto.setAttribute('aria-busy', String(togglePending));
 }
 
 function markDraft() {
   customDraftDirty = customAiUrlEl.value.trim() !== (currentSettings?.customAiUrl || '');
+  customAiUrlEl.removeAttribute('aria-invalid');
+  syncPresetChips();
   setCustomMsg(customDraftDirty ? 'Unsaved URL. Click Save & Connect to use it.' : '');
   updateDraftControls();
   if (lastState && getEffectiveProvider(lastState.settings) === 'custom') renderAiConnection(lastState, 'custom');
@@ -232,7 +248,6 @@ function renderAiConnection(state, providerId) {
   const isCustom = !!meta.isCustom;
   const isClipboard = !!meta.isClipboard;
   const validCustom = !isCustom || (P ? P.normalizeCustomUrl(customUrl).ok : !!customUrl);
-  renderTabChoices(state, !isClipboard && validCustom && state.aiPermissionGranted !== false);
 
   customUrlRow.hidden = !isCustom;
   if (isCustom && !customDraftDirty && document.activeElement !== customAiUrlEl) {
@@ -242,6 +257,7 @@ function renderAiConnection(state, providerId) {
   setTextIfChanged(aiLabel, isClipboard ? 'Clipboard mode' : meta.short);
 
   if (isClipboard) {
+    renderTabChoices({}, false);
     setTextIfChanged(chatBadge, 'Sidebar / Manual');
     if (chatBadge.className !== 'badge info') chatBadge.className = 'badge info';
     chatBadge.title = 'Copy prompt, paste into any AI sidebar, then click Fill Answer';
@@ -254,7 +270,7 @@ function renderAiConnection(state, providerId) {
 
   if (isCustom && customDraftDirty) {
     setTextIfChanged(chatBadge, 'Unsaved URL');
-    chatBadge.className = 'badge warn';
+    if (chatBadge.className !== 'badge warn') chatBadge.className = 'badge warn';
     chatBadge.title = 'Auto uses the saved URL until you save this change.';
     openAiBtn.hidden = true;
     renderTabChoices({}, false);
@@ -263,6 +279,7 @@ function renderAiConnection(state, providerId) {
   }
 
   if (isCustom && !validCustom) {
+    renderTabChoices({}, false);
     setTextIfChanged(chatBadge, 'Enter URL');
     if (chatBadge.className !== 'badge warn') chatBadge.className = 'badge warn';
     chatBadge.title = 'Enter a custom AI website URL and click Save & Connect';
@@ -285,6 +302,7 @@ function renderAiConnection(state, providerId) {
   const hasPerm = meta.builtIn
     ? true
     : (statePermKnown ? state.aiPermissionGranted : (permissionCheckKey === permKey ? lastKnownPermission !== false : true));
+  renderTabChoices(state, hasPerm);
 
   const tabOpen = typeof state.aiTabOpen === 'boolean' ? state.aiTabOpen : !!state.chatGptTabOpen;
   const tabDiscarded = typeof state.aiTabDiscarded === 'boolean' ? state.aiTabDiscarded : !!state.chatGptTabDiscarded;
@@ -372,6 +390,12 @@ function render(state) {
     timerText = formatDuration(Date.now() - s.startedAt);
   }
   setTextIfChanged(liveTimer, timerText);
+  const speedParts = [];
+  if (typeof s.aiMs === 'number' && s.aiMs >= 0) speedParts.push(`AI ${formatDuration(s.aiMs)}`);
+  if (typeof s.fillMs === 'number' && s.fillMs >= 0) speedParts.push(`Fill ${formatDuration(s.fillMs)}`);
+  if (s.step === 'done' && typeof s.lastTotalMs === 'number' && s.lastTotalMs >= 0) speedParts.push(`Total ${formatDuration(s.lastTotalMs)}`);
+  if (s.qDone > 0 && typeof s.avgMs === 'number' && s.avgMs >= 0) speedParts.push(`Avg ${formatDuration(s.avgMs)} (${s.qDone})`);
+  setTextIfChanged(liveSpeed, speedParts.join(' · '));
 
   const hasErr = s.step === 'error' || (label === 'Paused' && !!s.error);
   const isCopyErr = hasErr && /copy failed|copy prompt|click.*copy again/i.test(`${s.text || ''} ${s.error || ''}`);
@@ -383,6 +407,7 @@ function render(state) {
 }
 
 let pollTimer = null;
+let pollDueAt = 0;
 let revision = 0;
 let pendingWrites = 0;
 let choosingProvider = false;
@@ -391,9 +416,16 @@ let refreshPending = false;
 let lastStep = 'idle';
 const ACTIVE_STEPS = new Set(['copying', 'asking', 'retrying', 'filling', 'checking']);
 
-function schedulePoll(ms) {
+function schedulePoll(ms, force = false) {
+  const due = Date.now() + ms;
+  if (!force && pollTimer && pollDueAt <= due) return;
   if (pollTimer) clearTimeout(pollTimer);
-  pollTimer = setTimeout(refresh, ms);
+  pollDueAt = due;
+  pollTimer = setTimeout(() => {
+    pollTimer = null;
+    pollDueAt = 0;
+    refresh();
+  }, ms);
 }
 
 function refresh() {
@@ -414,7 +446,7 @@ function refresh() {
       refreshPending = false;
       schedulePoll(50);
     } else {
-      schedulePoll(ACTIVE_STEPS.has(lastStep) ? 500 : 1500);
+      schedulePoll(ACTIVE_STEPS.has(lastStep) ? 500 : 1500, true);
     }
   });
 }
@@ -453,8 +485,11 @@ newAiTab.addEventListener('click', () => {
 
 function openAiTab(providerId, customAiUrl, fresh = false, onDone = null) {
   sendChange({ type: 'OPEN_AI_TAB', provider: providerId, customAiUrl, fresh }, (res) => {
-    setTimeout(refresh, 300);
-    setTimeout(refresh, 900);
+    const sameUrl = providerId !== 'custom' || (lastState?.settings?.customAiUrl || '') === (customAiUrl || '');
+    if (lastState && getEffectiveProvider(lastState.settings) === providerId && sameUrl) {
+      lastState = { ...lastState, aiPermissionGranted: true, aiTabOpen: true };
+    }
+    schedulePoll(300);
     if (onDone) onDone(res);
   }, (err) => { if (onDone) onDone({ ok: false, error: err?.error || 'Could not open AI tab.' }); });
 }
@@ -468,11 +503,18 @@ document.querySelectorAll('.preset-chip[data-url]').forEach((chip) => {
   });
 });
 
+let providerSwitchSeq = 0;
 providerEl.addEventListener('change', () => {
   const nextProvider = providerEl.value;
   revision++;
+  const switchToken = ++providerSwitchSeq;
   choosingProvider = false;
   renderTabChoices({}, false);
+  setTextIfChanged(aiLabel, getProviderMeta(nextProvider).short);
+  setTextIfChanged(chatBadge, nextProvider === 'clipboard' ? 'Sidebar / Manual' : 'Checking…');
+  chatBadge.className = nextProvider === 'clipboard' ? 'badge info' : 'badge warn';
+  if (fastTip) fastTip.hidden = true;
+  if (manualHint) manualHint.hidden = nextProvider !== 'clipboard';
   updateDraftControls();
   setCustomMsg('');
   permissionCheckKey = '';
@@ -513,14 +555,14 @@ providerEl.addEventListener('change', () => {
   let permGranted = false;
   const finishProviderSwitch = () => {
     if (!permDone || !saveDone) return;
-    if (providerEl.value !== nextProvider) return;
+    if (switchToken !== providerSwitchSeq || providerEl.value !== nextProvider) return;
     choosingProvider = false;
     if (!saveOk) { refresh(); return; }
     lastKnownPermission = permGranted;
     permissionCheckKey = `${nextProvider}|`;
     if (permGranted) {
       safeMsg({ type: 'GET_STATE' }, (st) => {
-        if (providerEl.value !== nextProvider) return;
+        if (switchToken !== providerSwitchSeq || providerEl.value !== nextProvider) return;
         const isOpen = st && (typeof st.aiTabOpen === 'boolean' ? st.aiTabOpen : st.chatGptTabOpen);
         if (st && !isOpen && st.selectedAiTabId == null) openAiTab(nextProvider, '');
       });
@@ -556,14 +598,18 @@ connectAiBtn.addEventListener('click', () => {
   const raw = customAiUrlEl.value.trim();
   const norm = P ? P.normalizeCustomUrl(raw) : { ok: !!raw, url: raw, matchPattern: '', error: 'Enter a valid URL.' };
   if (!norm.ok) {
+    customAiUrlEl.setAttribute('aria-invalid', 'true');
     setCustomMsg(norm.error || 'Enter a valid https:// URL.', 'err');
     customAiUrlEl.focus();
     return;
   }
+  customAiUrlEl.removeAttribute('aria-invalid');
   customAiUrlEl.value = norm.url;
   markDraft();
   permissionCheckKey = `custom|${norm.url}`;
   connectAiBtn.disabled = true;
+  connectAiBtn.setAttribute('aria-busy', 'true');
+  setTextIfChanged(connectAiBtn, 'Connecting…');
 
   // Request permission synchronously inside click gesture while saving URL in parallel
   let permDone = false;
@@ -573,7 +619,9 @@ connectAiBtn.addEventListener('click', () => {
   const finishConnect = () => {
     if (!permDone || !saveDone) return;
     connectAiBtn.disabled = false;
-    if (providerEl.value !== 'custom' || customAiUrlEl.value !== norm.url) return;
+    connectAiBtn.removeAttribute('aria-busy');
+    setTextIfChanged(connectAiBtn, 'Save & Connect');
+    if (providerEl.value !== 'custom' || customAiUrlEl.value.trim() !== norm.url) return;
     if (!saveOk) {
       refresh();
       return;
@@ -651,10 +699,31 @@ toggleAuto.addEventListener('click', () => {
     return;
   }
   localNoticeUntil = 0;
-  togglePending = true;
-  updateDraftControls();
   const next = !currentSettings.enabled;
+  const settledSameProvider = lastState && !pendingWrites && !choosingProvider
+    && getEffectiveProvider(currentSettings) === providerEl.value
+    && (!lastState.aiProvider || lastState.aiProvider === providerEl.value);
+  if (next && settledSameProvider && currentSettings.mode !== 'clipboard-only') {
+    const provId = getEffectiveProvider(currentSettings);
+    const meta = getProviderMeta(provId);
+    if (!meta.isClipboard) {
+      if (lastState.aiPermissionGranted === false) {
+        showLocalError(`Click Grant Access for ${meta.short} first.`);
+        return;
+      }
+      if (!lastState.aiTabOpen && !lastState.chatGptTabOpen && !lastState.aiTabDiscarded) {
+        showLocalError(lastState.selectedAiTabId != null ? 'Selected AI tab is missing — choose another or click Open.' : `Click Open to launch ${meta.short} first.`);
+        return;
+      }
+    }
+  }
+  togglePending = true;
+  revision++;
+  pendingWrites++;
+  updateDraftControls();
   safeMsg({ type: 'SET_ENABLED', enabled: next }, (res) => {
+    pendingWrites--;
+    revision++;
     togglePending = false;
     updateDraftControls();
     if (res && res.ok === false) showLocalError(res.error || 'Could not update Auto mode');
@@ -681,7 +750,7 @@ retryBtn.addEventListener('click', async () => {
       return;
     }
     const tab = tabs && tabs[0];
-    safeMsg({ type: 'RETRY_CURRENT_QUESTION', tabId: tab?.id, text: clipText || undefined }, () => setTimeout(refresh, 150));
+    safeMsg({ type: 'RETRY_CURRENT_QUESTION', tabId: tab?.id, text: clipText || undefined }, () => schedulePoll(150));
   });
 });
 
@@ -724,7 +793,7 @@ copyBtn.addEventListener('click', () => {
       }
       localNoticeUntil = 0;
       lastLocalErrorKind = '';
-      setTimeout(refresh, 150);
+      schedulePoll(150);
     });
   });
 });
@@ -749,7 +818,7 @@ fillBtn.addEventListener('click', () => {
     } catch {}
     safeMsg({ type: 'FILL_FROM_CLIPBOARD', tabId: tab.id, text: clipText || undefined }, (res) => {
       if (res && res.ok === false) showLocalError(res.error || 'Could not fill answer');
-      setTimeout(refresh, 200);
+      schedulePoll(200);
     });
   });
 });
