@@ -1374,13 +1374,23 @@ function getNextOrAdvanceState(expectedQNum) {
   return null;
 }
 
-function getReorderIds(withPositions = false) {
+function getReorderIds(withPositions = false, withMeta = false) {
   const sample = () => {
     const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
     if (!card) return null;
     const items = [...card.querySelectorAll('li[data-item-id]')];
     const ids = items.map(li => li.dataset.itemId);
-    if (!withPositions) return ids;
+    if (!withPositions) {
+      if (!withMeta) return ids;
+      const explicitHandleSel = '[data-handle], [data-drag-handle], [aria-label*="drag" i], [aria-label*="reorder" i], [class*="grab" i], [class*="handle" i]';
+      const hasExplicitHandle = items.length > 0 && items.some((li) => {
+        const el = li.querySelector(explicitHandleSel);
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        return r.width >= 6 && r.height >= 6;
+      });
+      return { ids, hasExplicitHandle };
+    }
     const boxes = items.map(li => li.getBoundingClientRect());
     const aligned = boxes.every((box, i) => {
       if (!i) return true;
@@ -1587,25 +1597,24 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   let preSubmitWatchHandle = null;
   let preSubmitRes = null;
   let preSubmitFromBeforeClick = false;
+  const startEarlySubmitWatch = () => {
+    if (preSubmitWatchHandle || preSubmitRes) return;
+    if (!settings.autoSubmit || Number(settings.delaySec || 0) > 0) return;
+    preSubmitWatchHandle = createTabWatch(tabId, 'submit', null, 8000, shouldStop);
+    preSubmitWatchHandle.promise.catch(() => {});
+  };
   if (shouldStop()) return;
   await verifyPage(state.completedFills.size > 0 || state.completedPairs.size > 0);
   if (shouldStop()) return;
+  try {
   if (parsed.type === 'pick') {
     if (!state.pickClicked) {
       const pos = await execInTab(tabId, getOptionCoords, [parsed.optionText, false]);
       if (shouldStop()) return;
       if (!pos) throw new Error(`Option button not found: "${parsed.optionText}"`);
       if (!pos.isSelected) {
-        if (settings.autoSubmit && !(Number(settings.delaySec || 0) > 0) && pos.submitState === 'disabled') {
-          preSubmitWatchHandle = createTabWatch(tabId, 'submit', null, 8000, shouldStop);
-          preSubmitWatchHandle.promise.catch(() => {});
-        }
-        try {
-          await cdpClick(tabId, pos.x, pos.y);
-        } catch (err) {
-          preSubmitWatchHandle?.cancel();
-          throw err;
-        }
+        if (pos.submitState === 'disabled') startEarlySubmitWatch();
+        await cdpClick(tabId, pos.x, pos.y);
       }
       if (settings.autoSubmit && !(Number(settings.delaySec || 0) > 0) && pos.submitState === 'ready' && pos.submitPos && (pos.isSelected || !pos.didScroll)) {
         preSubmitRes = pos.submitPos;
@@ -1614,9 +1623,11 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       state.pickClicked = true;
     }
   } else if (parsed.type === 'fill') {
-    for (const p of parsed.picks) {
+    for (let pickIdx = 0; pickIdx < parsed.picks.length; pickIdx++) {
+      const p = parsed.picks[pickIdx];
       if (state.completedFills.has(p.blankNumber)) continue;
-      if (shouldStop()) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+      if (shouldStop()) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+      const isLastFill = parsed.picks.slice(pickIdx + 1).every((x) => state.completedFills.has(x.blankNumber));
       let filled = false;
       for (let attempt = 0; attempt < 2 && !filled; attempt++) {
         if (attempt === 0) {
@@ -1655,6 +1666,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
             }
             blankTarget = br;
           }
+          if (isLastFill) startEarlySubmitWatch();
           await cdpClick(tabId, blankTarget.x, blankTarget.y);
         } else {
           // Verify late render didn't already fill the blank before touching any chip
@@ -1682,6 +1694,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           if (!blankRes || blankRes.state !== 'ready') {
             throw new Error(`Blank slot "___ ${p.blankNumber}" not ready`);
           }
+          if (isLastFill) startEarlySubmitWatch();
           await cdpClick(tabId, blankRes.x, blankRes.y);
         }
 
@@ -1689,16 +1702,18 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
         if (verified === 'card-missing') throw new Error('Question card disappeared during fill.');
         filled = verified === 'filled';
       }
-      if (shouldStop()) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+      if (shouldStop()) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
       if (!filled) throw new Error(`Blank slot "___ ${p.blankNumber}" stayed empty after clicking "${p.optionText}".`);
       state.completedFills.add(p.blankNumber);
     }
   } else if (parsed.type === 'match') {
     const totalRows = Array.isArray(question?.rows) ? question.rows.length : null;
-    for (const pair of parsed.pairs) {
+    for (let pairIdx = 0; pairIdx < parsed.pairs.length; pairIdx++) {
+      const pair = parsed.pairs[pairIdx];
       const pairKey = `${pair.rowIndex}|${pair.rowText}|${pair.optionText}`;
       if (state.completedPairs.has(pairKey)) continue;
-      if (shouldStop()) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+      if (shouldStop()) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+      const isLastPair = parsed.pairs.slice(pairIdx + 1).every((x) => state.completedPairs.has(`${x.rowIndex}|${x.rowText}|${x.optionText}`));
       let placed = false;
       let beforeDrops = state.lastPairBeforeDrops.has(pairKey) ? state.lastPairBeforeDrops.get(pairKey) : -1;
       for (let attempt = 0; attempt < 2 && !placed; attempt++) {
@@ -1735,6 +1750,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
             }
             dropTarget = freshDrop;
           }
+          if (isLastPair) startEarlySubmitWatch();
           await cdpClick(tabId, dropTarget.x, dropTarget.y);
         } else {
           // Verify late render didn't already decrement empty drops before touching any chip
@@ -1765,26 +1781,28 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
             beforeDrops = dropPos.remainingDrops;
             state.lastPairBeforeDrops.set(pairKey, beforeDrops);
           }
+          if (isLastPair) startEarlySubmitWatch();
           await cdpClick(tabId, dropPos.x, dropPos.y);
         }
 
         const verified = await watchInTab(tabId, 'match-drop', beforeDrops, attempt === 0 ? 260 : 320, shouldStop);
         placed = !!verified;
       }
-      if (shouldStop()) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+      if (shouldStop()) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
       if (!placed) throw new Error(`Match row "${pair.rowText}" did not accept "${pair.optionText}".`);
       state.completedPairs.add(pairKey);
     }
   } else if (parsed.type === 'order') {
     const want = parsed.orderedIds;
-    let cur = await execInTab(tabId, getReorderIds);
+    const initialReorder = await execInTab(tabId, getReorderIds, [false, true]);
+    let cur = Array.isArray(initialReorder) ? initialReorder : initialReorder?.ids;
     if (!cur) throw new Error('Question card disappeared during reorder.');
     if (cur.length !== want.length || want.some((id) => !cur.includes(id))) {
       throw new Error(`Reorder items mismatch (expected ${want.length}, found ${cur.length}).`);
     }
 
     const idToNum = new Map(want.map((id, idx) => [id, parsed.orderNumbers[idx]]));
-    let preferredDragMode = null;
+    let preferredDragMode = (!Array.isArray(initialReorder) && initialReorder?.hasExplicitHandle) ? 'handle' : null;
     const orderByPreferred = (strategies) => {
       if (!preferredDragMode) return strategies;
       const idx = strategies.findIndex((s) => s.mode === preferredDragMode);
@@ -1814,6 +1832,11 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
         }
         const prevOrder = cur;
         lastPrevOrder = prevOrder;
+        if (!preSubmitWatchHandle && Array.isArray(cur) && cur.length === want.length) {
+          const simulated = cur.filter((id) => id !== itemId);
+          simulated.splice(targetIdx, 0, itemId);
+          if (sameOrder(simulated, want)) startEarlySubmitWatch();
+        }
         await cdpDrag(tabId, drag.x0, drag.y0, drag.x1, drag.y1, st.steps, st.holdMs, st.stepMs, st.holdEndMs);
         const nextOrder = await waitReorderChange(tabId, prevOrder, st.waitMs, shouldStop);
         if (shouldStop()) return { stopped: true };
@@ -1853,21 +1876,21 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     for (let pass = 0; pass < 4 && !isOrdered; pass++) {
       let passMoved = false;
       for (let i = 0; i < want.length; i++) {
-        if (shouldStop()) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+        if (shouldStop()) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
         const from = cur.indexOf(want[i]);
         if (from < 0) throw new Error('Question card disappeared during reorder.');
         if (from === i) continue;
 
         const firstTry = orderByPreferred(directStrategies);
         const direct = await tryDragStrategies(want[i], i, pass === 0 ? firstTry.slice(0, 1) : firstTry);
-        if (direct.stopped) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+        if (direct.stopped) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
         let movedThisItem = false;
         if (direct.moved) {
           movedThisItem = true;
           passMoved = true;
         } else if (!direct.tooTall && pass === 0) {
           const retryDirect = await tryDragStrategies(want[i], i, firstTry.slice(1));
-          if (retryDirect.stopped) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+          if (retryDirect.stopped) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
           if (retryDirect.moved) {
             movedThisItem = true;
             passMoved = true;
@@ -1877,20 +1900,20 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
         // If item moved partway (e.g. overshoot jumped 1 slot), immediately finish to target index i
         if (movedThisItem && cur.indexOf(want[i]) !== i) {
           const finishDirect = await tryDragStrategies(want[i], i, orderByPreferred(directStrategies));
-          if (finishDirect.stopped) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+          if (finishDirect.stopped) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
         }
 
         // Fallback: adjacent-swap step-by-step with winning mode -> remaining strategies
         if (!movedThisItem) {
           let guard = 0;
           while (guard++ < want.length + 2) {
-            if (shouldStop()) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+            if (shouldStop()) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
             const curIdx = cur.indexOf(want[i]);
             if (curIdx < 0) throw new Error('Question card disappeared during reorder.');
             if (curIdx === i) break;
             const stepIdx = curIdx > i ? curIdx - 1 : curIdx + 1;
             const adj = await tryDragStrategies(want[i], stepIdx, adjStrategies);
-            if (adj.stopped) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+            if (adj.stopped) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
             if (!adj.moved) break;
             passMoved = true;
             if (sameOrder(cur, want)) break;
@@ -1906,6 +1929,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     }
 
     if (shouldStop()) {
+      preSubmitWatchHandle?.cancel();
       await stopBail('Paused');
       return;
     }
@@ -1917,6 +1941,10 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
         throw new Error(`Reorder did not match expected order: ${parsed.orderNumbers.join(' -> ')} (got: ${gotNums})`);
       }
     }
+  }
+  } catch (fillErr) {
+    preSubmitWatchHandle?.cancel();
+    throw fillErr;
   }
 
   const fillMs = Date.now() - fillStartedAt;
@@ -2199,7 +2227,8 @@ async function findAiTab(providerId = getActiveProviderId(), customAiUrl = setti
 
 let nextWaitSeq = 0;
 function watchQuizCondition(mode, arg, timeoutMs, waitId) {
-  if (window.__g3qWaitCleanup) { try { window.__g3qWaitCleanup(); } catch {} }
+  const waiters = (window.__g3qWaiters = window.__g3qWaiters || {});
+  if (waiters[mode]) { try { waiters[mode].cancel(); } catch {} }
   const toAscii = (s) => String(s ?? '').replace(/[૦-૯०-९]/g, (ch) => {
     const g = '૦૧૨૩૪૫૬૭૮૯'.indexOf(ch); if (g >= 0) return String(g);
     const d = '०१२३४५६७८९'.indexOf(ch); return d >= 0 ? String(d) : ch;
@@ -2297,7 +2326,7 @@ function watchQuizCondition(mode, arg, timeoutMs, waitId) {
       clearTimeout(timer);
       obs.disconnect();
       if (mode === 'next') window.removeEventListener('popstate', check);
-      if (window.__g3qWaitId === waitId) { delete window.__g3qWaitCleanup; delete window.__g3qWaitId; }
+      if (waiters[mode]?.id === waitId) delete waiters[mode];
     };
     const onCancel = () => { cleanup(); resolve(null); };
     const check = () => { const v = evalOnce(); if (v) { cleanup(); resolve(v); } };
@@ -2305,8 +2334,7 @@ function watchQuizCondition(mode, arg, timeoutMs, waitId) {
     obs.observe(document.body || document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['disabled', 'aria-disabled', 'hidden', 'class', 'style'] });
     if (mode === 'next') window.addEventListener('popstate', check);
     const timer = setTimeout(() => { cleanup(); resolve(mode === 'submit' ? { state: lastSubState } : (mode === 'blank' ? lastBlankState : null)); }, timeoutMs);
-    window.__g3qWaitId = waitId;
-    window.__g3qWaitCleanup = onCancel;
+    waiters[mode] = { id: waitId, cancel: onCancel };
   });
 }
 
@@ -2320,7 +2348,15 @@ function createTabWatch(tabId, mode, arg, timeoutMs, shouldStop) {
       if (!done) {
         done = true;
         stopWaiters.delete(onStop);
-        execInTab(tabId, (id) => { try { if (window.__g3qWaitId === id) window.__g3qWaitCleanup?.(); } catch {} }, [waitId]).catch(() => {});
+        execInTab(tabId, (id) => {
+          try {
+            const ws = window.__g3qWaiters;
+            if (!ws) return;
+            for (const k of Object.keys(ws)) {
+              if (ws[k]?.id === id) { ws[k].cancel(); break; }
+            }
+          } catch {}
+        }, [waitId]).catch(() => {});
         resolve(null);
       }
     };

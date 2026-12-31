@@ -23,6 +23,7 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
     const context = await browser.newContext();
     const pages = new Map();
     const sessions = new Map();
+    let activeTabId = 1;
     const event = { addListener() {}, removeListener() {} };
     const tab = id => ({ id, url: pages.get(id).url(), status: 'complete' });
     let receive;
@@ -37,7 +38,13 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
           assert.equal(url, 'https://chatgpt.com/');
           assert.equal(active, false);
           assert(!pages.has(2), 'duplicate AI tab');
+          const prevActive = active === false ? pages.get(activeTabId) : null;
           await mount(2, url, buildMockChatGptHtml(), ['chatgpt-content.js']);
+          if (active === false && prevActive && !prevActive.isClosed()) {
+            await prevActive.bringToFront();
+          } else {
+            activeTabId = 2;
+          }
           return tab(2);
         },
         sendMessage: async (id, msg) => {

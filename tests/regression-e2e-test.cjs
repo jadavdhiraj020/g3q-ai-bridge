@@ -1,4 +1,4 @@
-﻿const fs = require('fs');
+const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
@@ -597,6 +597,10 @@ async function readHud(page) {
     await popupPage.check('#autoSubmit');
     await popupPage.check('#autoNext');
     await popupPage.fill('#delaySec', '0');
+    await popupPage.waitForFunction(() => {
+      const btn = document.getElementById('toggleAuto');
+      return !!btn && !btn.disabled;
+    }, null, { timeout: 10000 });
     await popupPage.click('#toggleAuto');
 
     await quizPage.bringToFront();

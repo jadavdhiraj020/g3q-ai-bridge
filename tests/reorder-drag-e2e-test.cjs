@@ -230,8 +230,8 @@ const CASES = [
     targetIds: ['i4', 'i1', 'i3', 'i2'],
     orderNumbers: [4, 1, 3, 2],
     verifyStats(stats) {
-      assert(stats.bodyDownsIgnored >= 1, 'handle layout fixture must ignore body drags');
-      assert(stats.commits >= 1, 'handle layout should recover via grip handle');
+      assert.equal(stats.bodyDownsIgnored, 0, 'handle layout should target grip handle directly without wasted body drags');
+      assert(stats.commits >= 1, 'handle layout should commit via grip handle');
     }
   }
 ];
