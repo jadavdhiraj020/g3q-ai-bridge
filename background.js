@@ -2132,7 +2132,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   let preSubmitFromBeforeClick = false;
   const startEarlySubmitWatch = () => {
     if (preSubmitWatchHandle || preSubmitRes) return;
-    if (!settings.autoSubmit || Number(settings.delaySec || 0) > 0) return;
+    if (state.reviewDisagreement || !settings.autoSubmit || Number(settings.delaySec || 0) > 0) return;
     preSubmitWatchHandle = createTabWatch(tabId, 'submit', null, 8000, shouldStop);
     preSubmitWatchHandle.promise.catch(() => {});
   };
@@ -2187,7 +2187,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           }
         }
       }
-      if (!preSubmitRes && settings.autoSubmit && !(Number(settings.delaySec || 0) > 0) && pos.submitState === 'ready' && pos.submitPos && (pos.isSelected || !pos.didScroll)) {
+      if (!preSubmitRes && !state.reviewDisagreement && settings.autoSubmit && !(Number(settings.delaySec || 0) > 0) && pos.submitState === 'ready' && pos.submitPos && (pos.isSelected || !pos.didScroll)) {
         preSubmitRes = pos.submitPos;
         preSubmitFromBeforeClick = !pos.isSelected;
         preSubmitWatchHandle?.cancel();
@@ -2741,11 +2741,11 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     return;
   }
 
-  if (!settings.autoSubmit) {
+  if (state.reviewDisagreement || !settings.autoSubmit) {
     preSubmitWatchHandle?.cancel();
     const totalMs = Date.now() - questionStartedAt;
     logTiming(totalMs);
-    await emitStatus({ step: 'done', text: 'Filled! Review & click Submit.', error: '', startedAt: null, frozenMs: totalMs, aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
+    await emitStatus({ step: 'done', text: state.reviewDisagreement ? 'AI answers disagree. Review before submitting.' : 'Filled! Review & click Submit.', error: '', startedAt: null, frozenMs: totalMs, aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
     return;
   }
 
@@ -4097,6 +4097,10 @@ async function handleAutoQuestion(tabId, question) {
     let askRetriesLeft = 2;
     let parseRetriesLeft = 2;
     let retryReason = '';
+    // Retain the original disagreement through format retries. A failed
+    // tie-break must not turn the first guess into a verified answer.
+    let disputedAnswers = null;
+    let failedTieBreak = false;
 
     let lastAiMs = null;
     while (true) {
@@ -4246,7 +4250,7 @@ async function handleAutoQuestion(tabId, question) {
               // Fast consensus! Both AIs agree — fill immediately!
               parsed = p1;
             } else {
-              // Disagreement! Run ONE deep/web fallback prompt strictly on Primary AI (AI 1).
+              disputedAnswers = [p1, p2];
               await emitStatus({
                 step: 'retrying',
                 text: `${provShort} ≠ ${secShort} · Deep check on ${provShort}…`,
@@ -4271,7 +4275,7 @@ async function handleAutoQuestion(tabId, question) {
                 parsed = self.G3QBridgeParser.parseAnswer(question, fbRaw, { strictAuto: true });
               } catch (fbErr) {
                 if (isCancelled()) return;
-                if (fbErr.awaitingReply) throw fbErr;
+                if (fbErr.awaitingReply || fbErr.cancelled) throw fbErr;
                 if (fbErr.conflicting) {
                   if (parseRetriesLeft <= 0) throw fbErr;
                   parseRetriesLeft--;
@@ -4280,7 +4284,7 @@ async function handleAutoQuestion(tabId, question) {
                   stopFirst = false;
                   continue;
                 }
-                console.warn('[G3Q Fallback] Keeping Primary answer:', fbErr?.message || fbErr);
+                failedTieBreak = true;
                 parsed = p1;
               } finally {
                 lastAiMs += (Date.now() - fbStartedAt);
@@ -4368,7 +4372,10 @@ async function handleAutoQuestion(tabId, question) {
       // Once filling begins, stop adopting reloads so verifyPage() still catches mid-fill/pre-submit refreshes.
       activeRunCanAdoptReload = false;
       if (!known) await emitStatus({ step: 'filling', text: `Filling ${qType}…`, error: '', progress, qType, startedAt, frozenMs: null, aiMs: lastAiMs, fillMs: null }, tabId);
+      const reviewDisagreement = !known && disputedAnswers !== null && (failedTieBreak ||
+        !disputedAnswers.some(answer => self.G3QBridgeParser.isSameParsedAnswer(question, parsed, answer)));
       const progressState = {
+        reviewDisagreement,
         completedFills: new Set(),
         seenFillBlanks: new Set(),
         completedPairs: new Set(),
