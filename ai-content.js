@@ -667,6 +667,7 @@
 
   let cachedStopBtn = null;
   let activeRequestId = 0;
+  let activePairToken = null;
   let pendingRequestState = null;
   let ownsActiveStream = false;
 
@@ -2061,6 +2062,12 @@
     }
 
     if (msg.type === 'STOP_CHATGPT' || msg.type === 'STOP_AI') {
+      // A delayed stop must not interrupt a different request in this tab.
+      if (msg.pairToken && msg.pairToken !== activePairToken) {
+        sendResponse({ ok: false });
+        return;
+      }
+      activePairToken = null;
       const stopReqId = ++activeRequestId;
       pendingRequestState = null;
       if (!ownsActiveStream) {
@@ -2118,6 +2125,7 @@
     }
 
     if (msg.type === 'ASK_CHATGPT' || msg.type === 'ASK_AI') {
+      activePairToken = msg.pairToken || null;
       const requestId = ++activeRequestId;
       pendingRequestState = null;
       (async () => {

@@ -23,6 +23,10 @@ Extract **g3q-ai-bridge.zip** and keep the folder containing `manifest.json`. Ea
    - **Pause Auto** cancels pending work. Auto retries temporary failures and asks for clarification on conflicting English option labels. If the AI page reloads, Auto looks for the matching request ID and waits for a stable reply. Check the quiz and AI chat first if delivery or submission is uncertain. Pause before leaving the quiz if you want Auto off for the next one.
 4. **Updating:** Click **Reload** (`↻`) on `chrome://extensions`, then press **F5** on open quiz and AI tabs.
 
+### Choose speed or a second opinion
+
+When a second AI is selected, choose **Verify** (default) or **Fast** in the popup. Both providers receive the question together. After the first complete, usable reply, Verify waits up to 6.5 seconds for the other provider. Fast allows 0.35 seconds and may miss a correction. Both modes compare replies if both arrive in time. Changes apply from the next question. Expand the quiz widget to see the answer and its source.
+
 ### When two AI answers disagree
 
 Auto asks the primary AI to recheck both answers. If the recheck confirms either answer, your normal submit settings apply. If it gives a third answer or the recheck fails without a usable reply, Auto leaves the suggested answer on the quiz for review. Check it and submit manually. A cancelled or unverified send can stop Auto before filling.

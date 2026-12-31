@@ -26,6 +26,8 @@ const secondaryCustomUrlMsg = document.getElementById('secondaryCustomUrlMsg');
 const secondaryAiLabel = document.getElementById('secondaryAiLabel');
 const secondaryChatBadge = document.getElementById('secondaryChatBadge');
 const openSecondaryAiBtn = document.getElementById('openSecondaryAiBtn');
+const dualModeRow = document.getElementById('dualModeRow');
+const dualMode = document.getElementById('dualMode');
 const dualTip = document.getElementById('dualTip');
 
 const liveCard = document.getElementById('liveCard');
@@ -410,7 +412,14 @@ function renderSecondaryConnection(state, primaryProviderId) {
   const secId = state.settings.secondaryProvider || 'none';
   if (secondaryProviderEl.value !== secId) secondaryProviderEl.value = secId;
   const isOff = secId === 'none' || secId === 'clipboard';
-  if (dualTip) dualTip.hidden = isOff;
+  if (dualModeRow) dualModeRow.hidden = isOff;
+  if (dualMode) {
+    const mode = state.settings.fastDual ? 'fast' : 'verify';
+    if (dualMode.value !== mode) dualMode.value = mode;
+    setTextIfChanged(dualTip, mode === 'fast'
+      ? 'Waits 0.35 s after the first usable answer. A slower second opinion may be missed.'
+      : 'Waits up to 6.5 s for a second opinion. Rechecks disagreements.');
+  }
 
   if (isOff) {
     if (secondaryCustomUrlRow) secondaryCustomUrlRow.hidden = true;
@@ -899,6 +908,10 @@ openAiBtn.addEventListener('click', () => {
     else showLocalError(`Site access for ${meta.short} was denied.`);
     refresh();
   });
+});
+
+dualMode?.addEventListener('change', () => {
+  update({ fastDual: dualMode.value === 'fast' });
 });
 
 if (secondaryProviderEl) {

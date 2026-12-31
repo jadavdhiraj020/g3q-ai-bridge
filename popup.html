@@ -271,7 +271,7 @@
 
     <div id="secondarySection">
       <div class="ai-divider"></div>
-      <label class="field-label" for="secondaryProvider">Second AI (Verifier)</label>
+      <label class="field-label" for="secondaryProvider">Second AI</label>
       <select id="secondaryProvider" class="ai-select">
         <option value="none">Off (Single AI)</option>
         <option value="google-ai">Google AI Mode (Fast)</option>
@@ -298,7 +298,14 @@
           <button id="openSecondaryAiBtn" class="mini-btn" type="button" hidden>Open</button>
         </div>
       </div>
-      <div id="dualTip" class="dual-tip" hidden>Runs both AIs together. If they disagree, Primary AI does a deep web check.</div>
+      <div id="dualModeRow" hidden>
+        <label class="field-label" for="dualMode">When both AIs are connected</label>
+        <select id="dualMode" class="ai-select" aria-describedby="dualTip">
+          <option value="verify">Verify · Compare both answers</option>
+          <option value="fast">Fast · First usable answer</option>
+        </select>
+        <div id="dualTip" class="dual-tip"></div>
+      </div>
     </div>
   </div>
 

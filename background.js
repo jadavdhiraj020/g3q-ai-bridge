@@ -5,6 +5,7 @@ const DEFAULT_SETTINGS = {
   mode: 'auto-chatgpt', // 'auto-chatgpt' | 'clipboard-only'
   provider: 'chatgpt', // 'google-ai' | 'chatgpt' | 'deepseek' | 'claude' | 'gemini' | 'perplexity' | 'custom' | 'clipboard'
   customAiUrl: '',
+  fastDual: false,
   secondaryProvider: 'google-ai', // 'none' | any AI provider except 'clipboard'
   secondaryCustomAiUrl: '',
   autoCopy: true,
@@ -472,6 +473,7 @@ function sanitizeSettings(raw, fallback = DEFAULT_SETTINGS) {
   const out = { ...DEFAULT_SETTINGS, ...(fallback && typeof fallback === 'object' && !Array.isArray(fallback) ? fallback : {}) };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   if (typeof raw.enabled === 'boolean') out.enabled = raw.enabled;
+  if (typeof raw.fastDual === 'boolean') out.fastDual = raw.fastDual;
   if (typeof raw.autoCopy === 'boolean') out.autoCopy = raw.autoCopy;
   if (typeof raw.autoSubmit === 'boolean') out.autoSubmit = raw.autoSubmit;
   if (typeof raw.autoNext === 'boolean') out.autoNext = raw.autoNext;
@@ -610,14 +612,16 @@ function questionProgress(q) {
 
 function emitStatus(patch, tabId = lastQuizTabId) {
   statusMutated = true;
-  const nextPatch = { ...patch };
+  // Answer previews belong only to this quiz tab, not shared session status.
+  const { answerLine, ...nextPatch } = patch;
   if (nextPatch.result === undefined && /^(?:idle|copying|asking|retrying|filling|error)$/.test(nextPatch.step || '')) {
     nextPatch.result = '';
   }
   lastStatusObj = { ...lastStatusObj, ...nextPatch, manualReview: nextPatch.text === 'Check submission' };
   persistSessionStatus(lastStatusObj);
   if (tabId != null) {
-    chrome.tabs.sendMessage(tabId, { type: 'BRIDGE_STATUS', status: lastStatusObj, text: lastStatusObj.text }).catch(() => {});
+    const status = answerLine === undefined ? lastStatusObj : { ...lastStatusObj, answerLine };
+    chrome.tabs.sendMessage(tabId, { type: 'BRIDGE_STATUS', status, text: lastStatusObj.text }).catch(() => {});
   }
 }
 
@@ -3343,7 +3347,7 @@ async function waitForTabComplete(tabId, timeoutMs = 10000, isCancelled = null) 
   });
 }
 
-async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, providerId, customAiUrl = settings.customAiUrl, trackReply = false) {
+async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, providerId, customAiUrl = settings.customAiUrl, trackReply = false, pairToken = null) {
   const throwIfCancelled = () => {
     if (isCancelled && isCancelled()) {
       const e = new Error('Cancelled');
@@ -3448,7 +3452,7 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
       throw new Error('AI tab changed before sending. Check the selected tab.');
     }
   }
-  let res = await sendWithInject({ type: askType, prompt, stopFirst, timeoutMs: 45000 });
+  let res = await sendWithInject({ type: askType, prompt, stopFirst, pairToken, timeoutMs: 45000 });
 
   if (res && !res.ok && res.needRealEnter) {
     throwIfCancelled();
@@ -3646,7 +3650,7 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
       : prompt;
     const res = await withAiTabLock(aiTab.id, () => {
       if (isCancelled?.()) throw Object.assign(new Error('Cancelled'), { cancelled: true });
-      return sendToAiTabWithFallback(aiTab.id, effectivePrompt, stopFirst, isCancelled, info.id, customAiUrl, true);
+      return sendToAiTabWithFallback(aiTab.id, effectivePrompt, stopFirst, isCancelled, info.id, customAiUrl, true, opts.pairToken);
     });
     if (!res || !res.ok) {
       const errMsg = res?.error || `${info.short || info.label} returned no answer.`;
@@ -4101,6 +4105,12 @@ async function handleAutoQuestion(tabId, question) {
     // tie-break must not turn the first guess into a verified answer.
     let disputedAnswers = null;
     let failedTieBreak = false;
+    // Apply mode changes only to the next question, never mid-comparison.
+    const fastDual = settings.fastDual === true;
+    const previewAnswer = (source, answer) => {
+      const summary = self.G3QBridgeParser.formatParsedForVerify?.(question, answer) || '';
+      return summary ? source + ' · ' + summary.replace(/\n/g, ' / ').slice(0, 240) : '';
+    };
 
     let lastAiMs = null;
     while (true) {
@@ -4113,10 +4123,9 @@ async function handleAutoQuestion(tabId, question) {
       const known = question.practiceQuiz ? readPracticeKey(tabId, question) : null;
       const isRetry = askRetriesLeft < 2 || parseRetriesLeft < 2;
       let parsed = known;
+      let answerSource = known ? 'Practice' : provShort;
       if (known) {
         lastAiMs = 0;
-        await emitStatus({ progress, qType, startedAt, frozenMs: null, aiMs: 0, fillMs: null,
-          step: 'filling', text: 'Using saved practice answer…', error: '' }, tabId);
       } else {
         const secProvId = (!isRetry && settings.secondaryProvider && settings.secondaryProvider !== 'none' && settings.secondaryProvider !== 'clipboard')
           ? settings.secondaryProvider
@@ -4174,8 +4183,9 @@ async function handleAutoQuestion(tabId, question) {
           }
           if (isCancelled()) return;
 
-          const pOpts = { preferShortFollowUp: promptToSend === question.prompt, question, forcedTab: tabA, quietStatus: true };
-          const sOpts = tabB ? { preferShortFollowUp: promptToSend === question.prompt, question, forcedTab: tabB, role: 'secondary', quietStatus: true } : null;
+          const pairToken = globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2);
+          const pOpts = { pairToken, preferShortFollowUp: promptToSend === question.prompt, question, forcedTab: tabA, quietStatus: true };
+          const sOpts = tabB ? { pairToken, preferShortFollowUp: promptToSend === question.prompt, question, forcedTab: tabB, role: 'secondary', quietStatus: true } : null;
           let pairFinished = false;
           const pairCancelled = () => pairFinished || isCancelled();
           const runPrimary = askAiTab(promptToSend, stopFirst, pairCancelled, provId, runCustomUrl, pOpts)
@@ -4184,9 +4194,9 @@ async function handleAutoQuestion(tabId, question) {
             ? askAiTab(promptToSend, false, pairCancelled, secInfo.id, secCustomUrl, sOpts)
               .then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason }))
             : Promise.resolve({ status: 'rejected', reason: new Error('Secondary tab unavailable') });
-          // Straggler guard: once one AI returns a parseable answer, give the other max 6.5s.
+          // Start the grace period only after a complete, parseable reply.
           // Hook stopWaiters so Stop/Restart immediately unblocks without waiting for the hung tab.
-          const STRAGGLER_MS = 6500;
+          const STRAGGLER_MS = fastDual ? 350 : 6500;
           const parseCache = new WeakMap();
           const parseOnce = (r) => {
             if (!r || r.status !== 'fulfilled') return { parsed: null, err: null };
@@ -4212,23 +4222,29 @@ async function handleAutoQuestion(tabId, question) {
               pairFinished = true;
               if (stragglerTimer) clearTimeout(stragglerTimer);
               stopWaiters.delete(onStop);
-              if (!res1 && tabA?.id != null) chrome.tabs.sendMessage(tabA.id, { type: 'STOP_CHATGPT' }).catch(() => {});
-              if (!res2 && tabB?.id != null) chrome.tabs.sendMessage(tabB.id, { type: 'STOP_CHATGPT' }).catch(() => {});
+              if (!res1 && tabA?.id != null) chrome.tabs.sendMessage(tabA.id, { type: 'STOP_CHATGPT', pairToken }).catch(() => {});
+              if (!res2 && tabB?.id != null) chrome.tabs.sendMessage(tabB.id, { type: 'STOP_CHATGPT', pairToken }).catch(() => {});
               const mkErr = (msg) => Object.assign(new Error(msg), { retryable: true, straggler: true });
               resolve([
                 res1 || { status: 'rejected', reason: mkErr('Primary timed out waiting for straggler') },
                 res2 || { status: 'rejected', reason: mkErr('Secondary timed out waiting for straggler') }
               ]);
             };
-            const maybeStartTimer = (r) => {
+            const maybeStartTimer = (r, name, other) => {
               if (stragglerTimer || done || r.status !== 'fulfilled') return;
-              if (!parseOnce(r).parsed) return;
+              const firstAnswer = parseOnce(r).parsed;
+              if (!firstAnswer) return;
+              if (isCancelled()) { finish(); return; }
               stragglerTimer = setTimeout(finish, STRAGGLER_MS);
+              emitStatus({
+                text: fastDual ? 'Fast · first reply ready' : 'Waiting for ' + other + ' to compare…',
+                answerLine: previewAnswer(name, firstAnswer)
+              }, tabId);
             };
             stopWaiters.add(onStop);
             if (isCancelled()) { finish(); return; }
-            runPrimary.then((r) => { res1 = r; if (res2) finish(); else maybeStartTimer(r); });
-            runSecondary.then((r) => { res2 = r; if (res1) finish(); else maybeStartTimer(r); });
+            runPrimary.then((r) => { res1 = r; if (res2) finish(); else maybeStartTimer(r, provShort, secShort); });
+            runSecondary.then((r) => { res2 = r; if (res1) finish(); else maybeStartTimer(r, secShort, provShort); });
           });
           lastAiMs = Date.now() - askStartedAt;
           if (isCancelled()) return;
@@ -4247,13 +4263,15 @@ async function handleAutoQuestion(tabId, question) {
 
           if (p1 && p2) {
             if (self.G3QBridgeParser.isSameParsedAnswer(question, p1, p2)) {
-              // Fast consensus! Both AIs agree — fill immediately!
+              answerSource = 'Both agree';
               parsed = p1;
             } else {
+              answerSource = 'Recheck';
               disputedAnswers = [p1, p2];
               await emitStatus({
                 step: 'retrying',
                 text: `${provShort} ≠ ${secShort} · Deep check on ${provShort}…`,
+                answerLine: '',
                 error: '',
                 progress,
                 qType,
@@ -4284,6 +4302,7 @@ async function handleAutoQuestion(tabId, question) {
                   stopFirst = false;
                   continue;
                 }
+                answerSource = provShort;
                 failedTieBreak = true;
                 parsed = p1;
               } finally {
@@ -4293,6 +4312,7 @@ async function handleAutoQuestion(tabId, question) {
           } else if (p1) {
             parsed = p1;
           } else if (p2) {
+            answerSource = secShort;
             parsed = p2;
           } else {
             const unresolved = [r1, r2].find(r => r.reason?.awaitingReply);
@@ -4371,7 +4391,9 @@ async function handleAutoQuestion(tabId, question) {
       adoptSameQuestionReload();
       // Once filling begins, stop adopting reloads so verifyPage() still catches mid-fill/pre-submit refreshes.
       activeRunCanAdoptReload = false;
-      if (!known) await emitStatus({ step: 'filling', text: `Filling ${qType}…`, error: '', progress, qType, startedAt, frozenMs: null, aiMs: lastAiMs, fillMs: null }, tabId);
+      const answerLine = previewAnswer(answerSource, parsed);
+      emitStatus({ step: 'filling', text: known ? 'Using saved practice answer…' : 'Filling ' + qType + '…',
+        answerLine, error: '', progress, qType, startedAt, frozenMs: null, aiMs: lastAiMs, fillMs: null }, tabId);
       const reviewDisagreement = !known && disputedAnswers !== null && (failedTieBreak ||
         !disputedAnswers.some(answer => self.G3QBridgeParser.isSameParsedAnswer(question, parsed, answer)));
       const progressState = {

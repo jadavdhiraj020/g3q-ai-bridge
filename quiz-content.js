@@ -939,7 +939,8 @@
     .chip.result.is-incorrect { background: rgba(220, 38, 38, 0.28); color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.35); }
     .chip.score { margin-left: auto; background: rgba(255,255,255,0.08); color: #e2e8f0; border: 1px solid rgba(148,163,184,0.22); font-variant-numeric: tabular-nums; }
     .subtext { font-size: 11.5px; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-    .subtext:empty { display: none; }
+    .answer-preview { color: #a7f3d0; font-size: 11.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .answer-preview:empty, .subtext:empty { display: none; }
     .timing-row { font-size: 10.5px; color: #94a3b8; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .timing-row:empty { display: none; }
     .error-box { background: rgba(127,29,29,0.52); border: 1px solid rgba(248,113,113,0.45); border-radius: 9px; padding: 7px 9px; display: flex; flex-direction: column; gap: 6px; }
@@ -1020,6 +1021,7 @@
     metaRow.append(progress, qType, resultBadge, scoreChip);
 
     const subtext = makeEl('div', { class: 'subtext', id: 'hudSubtext' });
+    const answerPreview = makeEl('div', { class: 'answer-preview', id: 'hudAnswer' });
     const timing = makeEl('div', { class: 'timing-row', id: 'hudTiming' });
 
     const errorBox = makeEl('div', { class: 'error-box', id: 'hudErrorBox', hidden: '' });
@@ -1032,7 +1034,7 @@
     const restartBtn = makeEl('button', { class: 'btn btn-restart', id: 'hudRestartBtn', type: 'button', 'aria-label': 'Restart G3Q Auto (Alt+C)', 'aria-keyshortcuts': 'Alt+C', title: 'Restart Auto on current question (Alt+C)' }, 'Restart (Alt+C)');
     controls.append(startBtn, stopBtn, restartBtn);
 
-    body.append(metaRow, subtext, timing, errorBox, controls);
+    body.append(metaRow, subtext, answerPreview, timing, errorBox, controls);
     root.append(toggle, body);
 
     shadow.append(style, root);
@@ -1049,6 +1051,7 @@
       resultBadge,
       scoreChip,
       subtext,
+      answerPreview,
       timing,
       errorBox,
       errorText,
@@ -1212,6 +1215,9 @@
     setHudText(hudRefs.scoreChip, scoreText);
     setHudText(hudRefs.subtext, s.text || '');
     if (hudRefs.subtext.title !== (s.text || '')) hudRefs.subtext.title = s.text || '';
+    const preview = s.answerLine || '';
+    setHudText(hudRefs.answerPreview, preview);
+    if (hudRefs.answerPreview.title !== preview) hudRefs.answerPreview.title = preview;
     if (hudRefs.timing) {
       const tParts = [];
       if (typeof s.aiMs === 'number' && s.aiMs >= 0) tParts.push(`AI ${formatDuration(s.aiMs)}`);
@@ -1254,6 +1260,10 @@
     if (tornDown) return;
     const nextStep = patch.step ?? statusObj.step;
     const clearResult = patch.result === undefined && /^(?:idle|copying|asking|retrying|filling|error)$/.test(nextStep);
+    if (patch.answerLine === undefined && (['asking', 'copying', 'idle', 'error'].includes(nextStep) ||
+        (patch.progress !== undefined && patch.progress !== statusObj.progress) || /^Quiz complete/.test(patch.text || ''))) {
+      statusObj.answerLine = '';
+    }
     statusObj = { ...statusObj, ...patch, ...(clearResult ? { result: '' } : {}) };
     lastTimerKey = '';
     renderHud();
@@ -1627,6 +1637,7 @@
     if (q.questionNumber?.current > maxSeenQNum) {
       maxSeenQNum = q.questionNumber.current;
     }
+    if (q.signature !== lastSignature) statusObj.answerLine = '';
     lastSignature = q.signature;
     lastResultPath = '';
     lastQKey = curQKey;

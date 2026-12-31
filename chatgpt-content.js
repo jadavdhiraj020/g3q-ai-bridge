@@ -24,6 +24,7 @@
 
   let cachedStopBtn = null;
   let activeRequestId = 0;
+  let activePairToken = null;
   let pendingRequestState = null;
 
   const STOP_SEL = [
@@ -1269,6 +1270,12 @@
     }
 
     if (msg.type === 'STOP_CHATGPT') {
+      // A delayed stop must not interrupt a different request in this tab.
+      if (msg.pairToken && msg.pairToken !== activePairToken) {
+        sendResponse({ ok: false });
+        return;
+      }
+      activePairToken = null;
       // Bump activeRequestId FIRST so waitForNewAnswer cancels instead of returning a partial answer!
       const stopReqId = ++activeRequestId;
       pendingRequestState = null;
@@ -1301,6 +1308,7 @@
     }
 
     if (msg.type === 'ASK_CHATGPT') {
+      activePairToken = msg.pairToken || null;
       const requestId = ++activeRequestId;
       pendingRequestState = null;
       (async () => {
