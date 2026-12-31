@@ -310,7 +310,7 @@
 
   function formatFollowUpPrompt(q) {
     const lines = [
-      'New question (answer this question independently). Reply with ONLY the accurate, correct answer in ONE plain-text code block. Do not restate the question or add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve quotes, symbols, and punctuation if part of the exact answer.',
+      'New question (independent). ONE plain-text code block only; no notes, [1], URLs, Source:. Keep quotes/symbols/punctuation.',
       `Format: ${buildFormatSpec(q)}`,
       `Type: ${q.type}`,
       `Q: ${q.question}`
@@ -1416,6 +1416,20 @@
       const rowCap = maxRowLen + 80;
       const optCap = maxOptLen + 80;
 
+      const makeBestCache = (list) => {
+        const cache = new Map();
+        return (s) => {
+          const raw = String(s ?? '').trim();
+          if (!raw) return -1;
+          if (cache.has(raw)) return cache.get(raw);
+          const idx = findBestOptionIndex(raw, list);
+          cache.set(raw, idx);
+          return idx;
+        };
+      };
+      const bestRow = makeBestCache(rowTexts);
+      const bestOpt = makeBestCache(optTexts);
+
       const splitBest = (tokens, seps) => {
         let bestSplit = 1;
         let bestHit = -1;
@@ -1432,10 +1446,17 @@
           if (rLen > optCap) continue;
           const lRaw = joinRange(tokens, seps, 0, s).trim();
           const rRaw = joinRange(tokens, seps, s, tokens.length).trim();
-          const liExact = rowIdx.exact(lRaw) >= 0 ? 2 : (findBestOptionIndex(lRaw, rowTexts) >= 0 ? 1 : 0);
-          const riExact = optIdx.exact(rRaw) >= 0 ? 2 : (findBestOptionIndex(rRaw, optTexts) >= 0 ? 1 : 0);
-          const hit = liExact + riExact;
-          if (hit > bestHit) { bestHit = hit; bestSplit = s; }
+          let li = rowIdx.exact(lRaw) >= 0 ? 2 : 0;
+          if (li === 0 && bestHit < 3) li = bestRow(lRaw) >= 0 ? 1 : 0;
+          if (bestHit >= 2 && li === 0) continue;
+          let ri = optIdx.exact(rRaw) >= 0 ? 2 : 0;
+          if (ri === 0 && bestHit < 3 && !(bestHit === 2 && li === 1)) ri = bestOpt(rRaw) >= 0 ? 1 : 0;
+          const hit = li + ri;
+          if (hit > bestHit) {
+            bestHit = hit;
+            bestSplit = s;
+            if (bestHit === 4) break;
+          }
         }
         return [
           joinRange(tokens, seps, 0, bestSplit).trim(),

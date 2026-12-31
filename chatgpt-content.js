@@ -706,7 +706,7 @@
     return texts;
   };
 
-  const detectErrorBanner = (el, fromCodeBlock, beforeAlertTexts) => {
+  const detectErrorBanner = (el, fromCodeBlock, beforeAlertTexts, extractedText = null) => {
     // 1. Newly-appeared page-level alert / error / rate-limit toast
     const alerts = getVisibleAlertTexts();
     for (const txt of alerts) {
@@ -716,7 +716,7 @@
     }
     // 2. Assistant message / turn-level error text (never falsely match a real code-block quiz answer)
     if (!el || fromCodeBlock) return null;
-    const text = extractAnswerFromMessage(el).text.replace(/\s+/g, ' ').trim();
+    const text = String(extractedText ?? extractAnswerFromMessage(el).text).replace(/\s+/g, ' ').trim();
     if (text && text.length < 240 && MESSAGE_ERROR_RE.test(text)) {
       return text;
     }
@@ -1140,7 +1140,7 @@
 
             // Always run error check when errDirty (even if streaming stopped between polls)
             if (errDirty && !isStreaming) {
-              lastErrText = detectErrorBanner(last, lastExtracted.fromCodeBlock, snap.beforeAlertTexts);
+              lastErrText = detectErrorBanner(last, lastExtracted.fromCodeBlock, snap.beforeAlertTexts, lastExtracted.text);
               errDirty = false;
             }
 
@@ -1183,7 +1183,7 @@
                       errDirty = true;
                       continue;
                     }
-                    const finalErr = detectErrorBanner(last, lastExtracted.fromCodeBlock, snap.beforeAlertTexts);
+                    const finalErr = detectErrorBanner(last, lastExtracted.fromCodeBlock, snap.beforeAlertTexts, candidate);
                     if (finalErr) throw makeChatGptError(finalErr);
                     return lastExtracted.text;
                   }

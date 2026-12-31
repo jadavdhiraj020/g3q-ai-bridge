@@ -1049,8 +1049,17 @@ function getFillStepState(optionText, blankNumber) {
   if (!card) return { blankState: 'missing', opt: null };
 
   const allVisibleBtns = [...card.querySelectorAll('button')].filter((b) => b.offsetParent !== null);
+  const textCache = new Map();
+  const getText = (b) => {
+    let t = textCache.get(b);
+    if (t === undefined) {
+      t = clean(b.innerText);
+      textCache.set(b, t);
+    }
+    return t;
+  };
   const blankRe = new RegExp('^___\\s*' + String(blankNumber) + '$');
-  const blankEl = allVisibleBtns.find((b) => blankRe.test(toAscii(clean(b.innerText))));
+  const blankEl = allVisibleBtns.find((b) => blankRe.test(toAscii(getText(b))));
   if (!blankEl) return { blankState: 'missing', opt: null };
   if (blankEl.disabled || blankEl.getAttribute('aria-disabled') === 'true') return { blankState: 'disabled', opt: null };
 
@@ -1065,7 +1074,7 @@ function getFillStepState(optionText, blankNumber) {
   const enabled = allVisibleBtns.filter(isEnabled);
   const nonSlot = enabled.filter((b) => {
     if (isSlotButton(b)) return false;
-    const t = clean(b.innerText);
+    const t = getText(b);
     return t && !isSubmit(t) && !isDrop(t) && !isBlank(t);
   });
   const draggables = nonSlot.filter((b) => b.getAttribute('draggable') === 'true');
@@ -1073,8 +1082,11 @@ function getFillStepState(optionText, blankNumber) {
   const wantRaw = clean(optionText);
   const wantNorm = norm(wantRaw);
   const findAll = (list) => {
-    const exact = list.filter((b) => clean(b.innerText) === wantRaw);
-    return exact.length ? exact : list.filter((b) => norm(b.innerText) === wantNorm && sameSymbols(b.innerText, wantRaw));
+    const exact = list.filter((b) => getText(b) === wantRaw);
+    return exact.length ? exact : list.filter((b) => {
+      const t = getText(b);
+      return norm(t) === wantNorm && sameSymbols(t, wantRaw);
+    });
   };
 
   const matches = findAll(pool);
@@ -1092,7 +1104,7 @@ function getFillStepState(optionText, blankNumber) {
       if (p.querySelectorAll('button').length === 1 && p.parentElement) p = p.parentElement;
       const draggables = [...p.querySelectorAll('button[draggable="true"]')].filter((x) => isEnabled(x) && !isSlotButton(x)).length;
       if (draggables > 0) return draggables;
-      return [...p.querySelectorAll('button')].filter((x) => isEnabled(x) && !isSlotButton(x) && !isDrop(x) && !isBlank(clean(x.innerText)) && !isSubmit(clean(x.innerText))).length;
+      return [...p.querySelectorAll('button')].filter((x) => isEnabled(x) && !isSlotButton(x) && !isDrop(x) && !isBlank(getText(x)) && !isSubmit(getText(x))).length;
     };
     matches.sort((a, b) => {
       const selDiff = Number(isSelectedBtn(a)) - Number(isSelectedBtn(b));
@@ -1114,16 +1126,48 @@ function getFillStepState(optionText, blankNumber) {
   const br = blankEl.getBoundingClientRect();
   const vw = window.innerWidth;
   const blankInView = br.top >= 0 && br.bottom <= window.innerHeight && br.left >= 0 && br.right <= vw;
+  const bx = br.left + br.width / 2;
+  const by = br.top + br.height / 2;
+  let blankIdentity = null;
+  if (!didScroll && blankInView) {
+    const hitTarget = document.elementFromPoint(bx, by)?.closest('button');
+    if (hitTarget && card.contains(hitTarget) && hitTarget.offsetParent !== null) {
+      const hitText = String(hitTarget.innerText || hitTarget.textContent || '')
+        .replace(/[૦-૯]/g, (c) => String(c.charCodeAt(0) - 0x0ae6))
+        .replace(/[०-९]/g, (c) => String(c.charCodeAt(0) - 0x0966))
+        .trim();
+      const placeholder = hitText.match(/^_+\s*(\d+)$/);
+      if (placeholder) {
+        if (Number(placeholder[1]) !== Number(blankNumber)) {
+          blankIdentity = { kind: 'wrong-target' };
+        } else {
+          const buttons = [...card.querySelectorAll('button')];
+          if (hitTarget.id && buttons.filter((el) => el.id === hitTarget.id).length === 1) {
+            blankIdentity = { kind: 'id', value: hitTarget.id };
+          } else {
+            const dataBlank = hitTarget.getAttribute('data-blank');
+            if (dataBlank !== null && buttons.filter((el) => el.getAttribute('data-blank') === dataBlank).length === 1) {
+              blankIdentity = { kind: 'data', value: dataBlank };
+            } else if (hitTarget.classList.contains('blank-btn')) {
+              const blanks = [...card.querySelectorAll('button.blank-btn')];
+              blankIdentity = { kind: 'ordinal', index: blanks.indexOf(hitTarget), count: blanks.length };
+            }
+          }
+        }
+      }
+    }
+  }
   return {
     blankState: 'ready',
     opt: {
       x: or.left + or.width / 2,
       y: or.top + or.height / 2,
-      text: clean(optEl.innerText),
+      text: getText(optEl),
       isSelected: isSelectedBtn(optEl),
       didScroll
     },
-    blankPos: blankInView ? { x: br.left + br.width / 2, y: br.top + br.height / 2 } : null
+    blankPos: blankInView ? { x: bx, y: by } : null,
+    blankIdentity
   };
 }
 
@@ -1294,11 +1338,20 @@ function getMatchStepState(optionText, rowText, rowIndex, totalRows) {
   };
 
   const allVisibleBtns = [...card.querySelectorAll('button')].filter((b) => b.offsetParent !== null);
-  const allVisibleDropCount = allVisibleBtns.filter((b) => isDropText(clean(b.innerText))).length;
+  const textCache = new Map();
+  const getText = (b) => {
+    let t = textCache.get(b);
+    if (t === undefined) {
+      t = clean(b.innerText);
+      textCache.set(b, t);
+    }
+    return t;
+  };
+  const allVisibleDropCount = allVisibleBtns.filter((b) => isDropText(getText(b))).length;
   const enabled = allVisibleBtns.filter(isEnabled);
   const nonSlot = enabled.filter((b) => {
     if (isSlotButton(b)) return false;
-    const t = clean(b.innerText);
+    const t = getText(b);
     return t && !isSubmit(t) && !isDropText(t) && !isBlank(t);
   });
   const draggables = nonSlot.filter((b) => b.getAttribute('draggable') === 'true');
@@ -1306,8 +1359,11 @@ function getMatchStepState(optionText, rowText, rowIndex, totalRows) {
   const wantRaw = clean(optionText);
   const wantNorm = norm(wantRaw);
   const findAll = (list) => {
-    const exact = list.filter((b) => clean(b.innerText) === wantRaw);
-    return exact.length ? exact : list.filter((b) => norm(b.innerText) === wantNorm && sameSymbols(b.innerText, wantRaw));
+    const exact = list.filter((b) => getText(b) === wantRaw);
+    return exact.length ? exact : list.filter((b) => {
+      const t = getText(b);
+      return norm(t) === wantNorm && sameSymbols(t, wantRaw);
+    });
   };
 
   let opt = null;
@@ -1324,7 +1380,7 @@ function getMatchStepState(optionText, rowText, rowIndex, totalRows) {
         if (p.querySelectorAll('button').length === 1 && p.parentElement) p = p.parentElement;
         const draggables = [...p.querySelectorAll('button[draggable="true"]')].filter((x) => isEnabled(x) && !isSlotButton(x)).length;
         if (draggables > 0) return draggables;
-        return [...p.querySelectorAll('button')].filter((x) => isEnabled(x) && !isSlotButton(x) && !isDropText(clean(x.innerText)) && !isBlank(clean(x.innerText)) && !isSubmit(clean(x.innerText))).length;
+        return [...p.querySelectorAll('button')].filter((x) => isEnabled(x) && !isSlotButton(x) && !isDropText(getText(x)) && !isBlank(getText(x)) && !isSubmit(getText(x))).length;
       };
       matches.sort((a, b) => {
         const selDiff = Number(isSelectedBtn(a)) - Number(isSelectedBtn(b));
@@ -1345,13 +1401,13 @@ function getMatchStepState(optionText, rowText, rowIndex, totalRows) {
     opt = {
       x: or.left + or.width / 2,
       y: or.top + or.height / 2,
-      text: clean(optEl.innerText),
+      text: getText(optEl),
       isSelected: isSelectedBtn(optEl),
       didScroll
     };
   }
 
-  const drops = enabled.filter((b) => isDropText(clean(b.innerText)));
+  const drops = enabled.filter((b) => isDropText(getText(b)));
   if (!drops.length) return { opt, drop: null };
 
   const sortTopLeft = (arr) => [...arr].sort((a, b) => {
@@ -1958,7 +2014,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
               preSubmitWatchHandle?.cancel();
               return;
             }
-            if (earlyRes && earlyRes.state === 'ready') {
+            if (earlyRes && earlyRes.state === 'ready' && !pos.didScroll) {
               preSubmitRes = earlyRes;
               preSubmitFromBeforeClick = false;
               preSubmitWatchHandle = null;
@@ -2031,7 +2087,9 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
             }
             blankTarget = br;
           }
-          const identity = await execInTab(tabId, captureBlankPlacement, [blankTarget.x, blankTarget.y, p.blankNumber]);
+          const identity = (!step.opt.didScroll && step.blankPos && step.blankIdentity)
+            ? step.blankIdentity
+            : await execInTab(tabId, captureBlankPlacement, [blankTarget.x, blankTarget.y, p.blankNumber]);
           if (shouldStop()) { preSubmitWatchHandle?.cancel(); await stopBail('Paused'); return; }
           if (identity?.kind === 'wrong-target') throw new Error('Blank placement target changed. Review the quiz before retrying.');
           if (identity) state.lastBlankTargets.set(p.blankNumber, identity);
@@ -3391,28 +3449,25 @@ let prewarmPromise = null;
 async function prewarmAiTab(providerId = null, customAiUrl = null, opts = {}) {
   const allowWhenDisabled = !!(opts && opts.allowWhenDisabled);
   if (prewarmPromise) return prewarmPromise;
-  prewarmPromise = (async () => {
+  const canRun = () => isAutoMode() && !debuggerCanceled && (allowWhenDisabled || settings.enabled);
+  const triggerBgPrime = (tab, targetInfo, targetCustomUrl, stopBgPrime = () => !canRun()) => {
+    if (!tab || tab.id == null || !targetInfo || targetInfo.id === 'chatgpt') return;
+    if (typeof chrome?.tabs?.get !== 'function' || typeof chrome?.tabs?.sendMessage !== 'function') return;
+    if (typeof self.G3QBridgeParser?.buildMasterPrompt !== 'function') return;
+    (async () => {
+      try {
+        const ready = await waitForTabComplete(tab.id, 10000, stopBgPrime);
+        if (!ready || stopBgPrime()) return;
+        const current = await chrome.tabs.get(tab.id);
+        if (!current || current.discarded || current.pendingUrl || !P.scoreTabForProvider(current.url, targetInfo.id, targetCustomUrl)) return;
+        await primeAiTabIfNeeded(current, targetInfo, targetCustomUrl, stopBgPrime);
+      } catch {}
+    })();
+  };
+  const pPromise = (async () => {
     try {
       await stateReady;
-      const canRun = () => isAutoMode() && !debuggerCanceled && (allowWhenDisabled || settings.enabled);
       if (!canRun()) return { action: 'skipped', reason: 'disabled' };
-      const prewarmSecondary = () => {
-        if (!settings.secondaryProvider || settings.secondaryProvider === 'none' || !canRun()) return;
-        (async () => {
-          try {
-            const secId = settings.secondaryProvider;
-            const secUrl = settings.secondaryCustomAiUrl || '';
-            const secInfo = getProviderInfo(secId);
-            if (!secInfo || secInfo.isClipboard) return;
-            const secPerm = await hasHostPermissionForProvider(secId, secUrl);
-            if (!secPerm) return;
-            const primaryTab = await findAiTab(providerId || getActiveProviderId(), customAiUrl ?? settings.customAiUrl).catch(() => null);
-            const exclude = primaryTab?.id != null ? new Set([primaryTab.id]) : null;
-            await ensureRoleAiTab('secondary', secId, secUrl, exclude, () => !isAutoMode() || debuggerCanceled, true).catch(() => {});
-          } catch {}
-        })();
-      };
-      prewarmSecondary();
       const effectiveProviderId = providerId || getActiveProviderId();
       const effectiveCustomUrl = customAiUrl ?? settings.customAiUrl;
       const info = getProviderInfo(effectiveProviderId);
@@ -3420,29 +3475,14 @@ async function prewarmAiTab(providerId = null, customAiUrl = null, opts = {}) {
       if (typeof chrome?.tabs?.create !== 'function') return { action: 'skipped', reason: 'no-tabs-api' };
       const permOk = await hasHostPermissionForProvider(info.id, effectiveCustomUrl);
       if (!permOk) return { action: 'skipped', reason: 'no-permission' };
-      const triggerBgPrime = (tab) => {
-        if (!tab || tab.id == null) return;
-        if (typeof chrome?.tabs?.get !== 'function' || typeof chrome?.tabs?.sendMessage !== 'function') return;
-        if (typeof self.G3QBridgeParser?.buildMasterPrompt !== 'function') return;
-        const stopBgPrime = () => !canRun();
-        (async () => {
-          try {
-            const ready = await waitForTabComplete(tab.id, 10000, stopBgPrime);
-            if (!ready || stopBgPrime()) return;
-            const current = await chrome.tabs.get(tab.id);
-            if (!current || current.discarded || current.pendingUrl || !P.scoreTabForProvider(current.url, info.id, effectiveCustomUrl)) return;
-            await primeAiTabIfNeeded(current, info, effectiveCustomUrl, stopBgPrime);
-          } catch {}
-        })();
-      };
       const existing = await findAiTab(info.id, effectiveCustomUrl);
       if (existing) {
         if (existing.discarded && typeof chrome.tabs.reload === 'function') {
           await chrome.tabs.reload(existing.id).catch(() => {});
-          triggerBgPrime(existing);
+          triggerBgPrime(existing, info, effectiveCustomUrl);
           return { action: 'woke', tabId: existing.id };
         }
-        triggerBgPrime(existing);
+        triggerBgPrime(existing, info, effectiveCustomUrl);
         return { action: 'reused', tabId: existing.id };
       }
       if (selectedTabs.has(info.id)) return { action: 'skipped', reason: 'pinned-missing' };
@@ -3452,7 +3492,7 @@ async function prewarmAiTab(providerId = null, customAiUrl = null, opts = {}) {
       const created = await chrome.tabs.create({ url, active: false });
       if (created && created.id != null) {
         setLastAiTabId(info.id, created.id);
-        triggerBgPrime(created);
+        triggerBgPrime(created, info, effectiveCustomUrl);
       }
       return { action: 'created', tabId: created?.id ?? null };
     } catch {
@@ -3461,7 +3501,33 @@ async function prewarmAiTab(providerId = null, customAiUrl = null, opts = {}) {
       prewarmPromise = null;
     }
   })();
-  return prewarmPromise;
+  prewarmPromise = pPromise;
+  // Also pre-warm Secondary AI tab after Primary resolves/loads settings so Dual-AI never races stateReady or tab exclusion.
+  (async () => {
+    try {
+      const primaryRes = await pPromise.catch(() => null);
+      if (!canRun()) return;
+      const secId = settings.secondaryProvider;
+      if (!secId || secId === 'none') return;
+      const secUrl = settings.secondaryCustomAiUrl || '';
+      const secInfo = getProviderInfo(secId);
+      if (!secInfo || secInfo.isClipboard) return;
+      const secPerm = await hasHostPermissionForProvider(secId, secUrl);
+      if (!secPerm || !canRun()) return;
+      let excludeId = primaryRes?.tabId ?? null;
+      if (excludeId == null) {
+        const primaryTab = await findAiTab(providerId || getActiveProviderId(), customAiUrl ?? settings.customAiUrl).catch(() => null);
+        excludeId = primaryTab?.id ?? null;
+      }
+      const exclude = excludeId != null ? new Set([excludeId]) : null;
+      const stopSec = () => !canRun() || settings.secondaryProvider !== secId || (settings.secondaryCustomAiUrl || '') !== secUrl;
+      const secTab = await ensureRoleAiTab('secondary', secId, secUrl, exclude, stopSec, true).catch(() => null);
+      if (secTab && secTab.id != null && !stopSec() && secInfo.id !== 'chatgpt') {
+        triggerBgPrime(secTab, secInfo, secUrl, stopSec);
+      }
+    } catch {}
+  })();
+  return pPromise;
 }
 
 async function prewarmQuizDebugger() {
@@ -3828,6 +3894,19 @@ async function handleAutoQuestion(tabId, question) {
           // Straggler guard: once one AI returns a parseable answer, give the other max 6.5s.
           // Hook stopWaiters so Stop/Restart immediately unblocks without waiting for the hung tab.
           const STRAGGLER_MS = 6500;
+          const parseCache = new WeakMap();
+          const parseOnce = (r) => {
+            if (!r || r.status !== 'fulfilled') return { parsed: null, err: null };
+            if (parseCache.has(r)) return parseCache.get(r);
+            let out;
+            try {
+              out = { parsed: self.G3QBridgeParser.parseAnswer(question, r.value), err: null };
+            } catch (e) {
+              out = { parsed: null, err: e };
+            }
+            parseCache.set(r, out);
+            return out;
+          };
           const [r1, r2] = await new Promise((resolve) => {
             let res1 = null;
             let res2 = null;
@@ -3849,7 +3928,7 @@ async function handleAutoQuestion(tabId, question) {
             };
             const maybeStartTimer = (r) => {
               if (stragglerTimer || done || r.status !== 'fulfilled') return;
-              try { self.G3QBridgeParser.parseAnswer(question, r.value); } catch { return; }
+              if (!parseOnce(r).parsed) return;
               stragglerTimer = setTimeout(finish, STRAGGLER_MS);
             };
             stopWaiters.add(onStop);
@@ -3865,16 +3944,12 @@ async function handleAutoQuestion(tabId, question) {
             return;
           }
 
-          let p1 = null;
-          let p2 = null;
-          let p1ParseErr = null;
-          let p2ParseErr = null;
-          if (r1.status === 'fulfilled') {
-            try { p1 = self.G3QBridgeParser.parseAnswer(question, r1.value); } catch (e) { p1ParseErr = e; }
-          }
-          if (r2.status === 'fulfilled') {
-            try { p2 = self.G3QBridgeParser.parseAnswer(question, r2.value); } catch (e) { p2ParseErr = e; }
-          }
+          const c1 = parseOnce(r1);
+          const c2 = parseOnce(r2);
+          let p1 = c1.parsed;
+          let p2 = c2.parsed;
+          let p1ParseErr = c1.err;
+          let p2ParseErr = c2.err;
 
           if (p1 && p2) {
             if (self.G3QBridgeParser.isSameParsedAnswer(question, p1, p2)) {

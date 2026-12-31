@@ -5,10 +5,13 @@ const path = require('node:path');
 
 const event = { addListener() {} };
 
-function makeWorker({ permOk = true, existingTab = null, mode = 'auto-chatgpt', provider = 'chatgpt', pinned = false } = {}) {
+function makeWorker({ permOk = true, existingTab = null, mode = 'auto-chatgpt', provider = 'chatgpt', secondaryProvider = 'none', pinned = false, withPrimeApis = false } = {}) {
   const created = [];
   const reloaded = [];
-  let savedSettings = { enabled: true, mode, provider, aiProvider: provider, secondaryProvider: 'none', customAiUrl: '' };
+  const primed = [];
+  const ensureCalls = [];
+  const tabsById = new Map();
+  let savedSettings = { enabled: true, mode, provider, aiProvider: provider, secondaryProvider, secondaryCustomAiUrl: '', customAiUrl: '' };
   const chrome = {
     runtime: { id: 'test', onMessage: event },
     debugger: { onDetach: event },
@@ -24,15 +27,23 @@ function makeWorker({ permOk = true, existingTab = null, mode = 'auto-chatgpt', 
       onActivated: event,
       onRemoved: event,
       create: async (opts) => {
-        const tab = { id: 100 + created.length, url: opts.url, active: opts.active };
+        const tab = { id: 100 + created.length, url: opts.url, active: opts.active, status: 'complete', discarded: false };
         created.push(opts);
+        tabsById.set(tab.id, tab);
         return tab;
       },
-      reload: async (id) => { reloaded.push(id); }
+      reload: async (id) => { reloaded.push(id); },
+      ...(withPrimeApis ? {
+        get: async (id) => tabsById.get(id) || { id, url: 'https://gemini.google.com/app', status: 'complete', discarded: false },
+        sendMessage: async () => ({ ok: true })
+      } : {})
     }
   };
   const ctx = vm.createContext({ chrome, URL, URLSearchParams, console, setTimeout, clearTimeout });
   ctx.self = ctx;
+  if (withPrimeApis) {
+    ctx.G3QBridgeParser = { buildMasterPrompt: () => 'MASTER' };
+  }
   ctx.importScripts = (...files) => files.forEach((file) => {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), ctx, { filename: file });
   });
@@ -40,8 +51,23 @@ function makeWorker({ permOk = true, existingTab = null, mode = 'auto-chatgpt', 
   ctx.hasHostPermissionForProvider = async () => permOk;
   ctx.findAiTab = async () => existingTab;
   ctx.setLastAiTabId = () => {};
+  if (withPrimeApis) {
+    ctx.waitForTabComplete = async () => true;
+    ctx.primeAiTabIfNeeded = async (tab, info) => { primed.push({ tabId: tab.id, provider: info.id }); return true; };
+    const origEnsure = ctx.ensureRoleAiTab;
+    ctx.ensureRoleAiTab = async (role, provId, customUrl, exclude, ...rest) => {
+      ensureCalls.push({ role, provId, exclude: exclude ? [...exclude] : null });
+      if (role === 'secondary') {
+        const url = provId === 'chatgpt' ? 'https://chatgpt.com/' : provId === 'deepseek' ? 'https://chat.deepseek.com/' : 'https://gemini.google.com/app';
+        const tab = { id: 200 + ensureCalls.length, url, active: false, status: 'complete', discarded: false };
+        tabsById.set(tab.id, tab);
+        return tab;
+      }
+      return origEnsure(role, provId, customUrl, exclude, ...rest);
+    };
+  }
   if (pinned) vm.runInContext(`selectedTabs.set('${provider}', 999);`, ctx);
-  return { ctx, created, reloaded };
+  return { ctx, created, reloaded, primed, ensureCalls };
 }
 
 (async () => {
@@ -89,5 +115,41 @@ function makeWorker({ permOk = true, existingTab = null, mode = 'auto-chatgpt', 
     assert.equal(pinned.created.length, 0);
   }
 
-  console.log('Pre-warm AI tab: 4 checks passed');
+  // 5. Dual-AI prewarms and primes non-ChatGPT secondary tab
+  {
+    const { ctx, primed, ensureCalls } = makeWorker({ provider: 'gemini', secondaryProvider: 'deepseek', withPrimeApis: true });
+    vm.runInContext(`settings.secondaryProvider = 'deepseek';`, ctx);
+    await ctx.prewarmAiTab();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(ensureCalls.length, 1);
+    assert.equal(ensureCalls[0].role, 'secondary');
+    assert.equal(ensureCalls[0].provId, 'deepseek');
+    assert.deepEqual(ensureCalls[0].exclude, [100], 'secondary excludes newly created primary tabId');
+    assert(primed.some((p) => p.provider === 'gemini' && p.tabId === 100), 'primary primed');
+    assert(primed.some((p) => p.provider === 'deepseek' && p.tabId === 201), 'secondary non-ChatGPT primed');
+  }
+
+  // 6. Dual-AI skips background prime for ChatGPT secondary tab
+  {
+    const { ctx, primed, ensureCalls } = makeWorker({ provider: 'gemini', secondaryProvider: 'chatgpt', withPrimeApis: true });
+    vm.runInContext(`settings.secondaryProvider = 'chatgpt';`, ctx);
+    await ctx.prewarmAiTab();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(ensureCalls.length, 1);
+    assert.equal(ensureCalls[0].provId, 'chatgpt');
+    assert(!primed.some((p) => p.provider === 'chatgpt'), 'ChatGPT secondary must skip background prime');
+  }
+
+  // 7. Dual-AI same-provider excludes primary tabId to prevent collision
+  {
+    const { ctx, primed, ensureCalls } = makeWorker({ provider: 'gemini', secondaryProvider: 'gemini', withPrimeApis: true });
+    vm.runInContext(`settings.secondaryProvider = 'gemini';`, ctx);
+    await ctx.prewarmAiTab();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(ensureCalls.length, 1);
+    assert.deepEqual(ensureCalls[0].exclude, [100], 'same-provider secondary must exclude primary tab 100');
+    assert(primed.some((p) => p.tabId === 100) && primed.some((p) => p.tabId === 201), 'both same-provider tabs primed');
+  }
+
+  console.log('Pre-warm AI tab: 7 checks passed');
 })().catch((err) => { console.error(err); process.exitCode = 1; });
