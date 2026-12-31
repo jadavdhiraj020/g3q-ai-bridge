@@ -8,7 +8,6 @@ const DEFAULT_SETTINGS = {
   autoCopy: true,
   autoSubmit: true,
   autoNext: true,
-  doubleCheck: false,
   delaySec: 0
 };
 
@@ -448,7 +447,6 @@ function sanitizeSettings(raw, fallback = DEFAULT_SETTINGS) {
   if (typeof raw.autoCopy === 'boolean') out.autoCopy = raw.autoCopy;
   if (typeof raw.autoSubmit === 'boolean') out.autoSubmit = raw.autoSubmit;
   if (typeof raw.autoNext === 'boolean') out.autoNext = raw.autoNext;
-  if (typeof raw.doubleCheck === 'boolean') out.doubleCheck = raw.doubleCheck;
   if (raw.delaySec !== undefined && raw.delaySec !== null && raw.delaySec !== '') {
     const n = Number(raw.delaySec);
     if (Number.isFinite(n)) out.delaySec = Math.max(0, Math.min(60, n));
@@ -3333,41 +3331,6 @@ async function handleAutoQuestion(tabId, question) {
 
         if (isCancelled()) return;
         adoptSameQuestionReload();
-
-        // A dated percentage can be well formatted but refer to the wrong fiscal year.
-        const datedShare = qType === 'Multiple choice' && /\b20\d{2}\b/.test(question.question) &&
-          question.options?.length && question.options.every(x => /%|percent/i.test(x));
-        const numericClaim = qType === 'True/False' && /[0-9૦-૯०-९]/.test(question.question);
-        const isTrickyType = numericClaim || datedShare || qType === 'Fill in the blank' || qType === 'Match' || qType === 'Reorder';
-        if (isTrickyType && typeof self.G3QBridgeParser?.buildVerifyPrompt === 'function' && settings.doubleCheck === true) {
-          if (lastQuestionByTab.get(tabId)?.signature !== question.signature) {
-            if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
-            return;
-          }
-          await emitStatus({ step: 'checking', text: `Double-checking ${qType}…`, error: '', progress, qType, startedAt, frozenMs: null, aiMs: lastAiMs, fillMs: null }, tabId);
-          const verifyStartedAt = Date.now();
-          try {
-            const verifyPrompt = self.G3QBridgeParser.buildVerifyPrompt(question, parsed);
-            const verifyRaw = await askAiTab(verifyPrompt, false, isCancelled, provId, runCustomUrl);
-            if (isCancelled()) return;
-            adoptSameQuestionReload();
-            if (lastQuestionByTab.get(tabId)?.signature !== question.signature) {
-              if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
-              return;
-            }
-            const verified = self.G3QBridgeParser.parseAnswer(question, verifyRaw);
-            if (verified && typeof self.G3QBridgeParser?.isSameParsedAnswer === 'function' &&
-                !self.G3QBridgeParser.isSameParsedAnswer(question, parsed, verified)) {
-              parsed = verified;
-            }
-          } catch (verifyErr) {
-            if (isCancelled()) return;
-            // Safe fallback: if double-check fails/times out/is unparseable, keep Pass 1's valid answer.
-            console.warn('[G3Q Verify] Keeping initial answer:', verifyErr?.message || verifyErr);
-          } finally {
-            lastAiMs = (lastAiMs || 0) + (Date.now() - verifyStartedAt);
-          }
-        }
       }
       if (isCancelled()) return;
       adoptSameQuestionReload();

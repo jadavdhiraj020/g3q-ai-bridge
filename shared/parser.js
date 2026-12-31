@@ -256,12 +256,17 @@
 
   function appendPromptLists(lines, q) {
     if (q.type === 'True/False' && /[0-9૦-૯०-९]/.test(q.question)) {
-      lines.push('For a reported target or projection, recall the announced figure, unit, location and period independently. A substituted figure is false even if it is a weaker lower bound (e.g. "over"). For pure math use literal inequalities.');
+      lines.push('Check the exact official figure, unit (crore/lakh/million/GW), date, location and period independently. A substituted figure or unit is False even with qualifiers like "over"/"up to". For pure math use literal inequalities.');
     }
-    if (q.type === 'Fill in the blank' && /\bFY\s*\d/i.test((q.options || []).join(' '))) {
-      lines.push('Check the year and amount as a pair. Put each in its sentence slot by unit, regardless of option order.');
+    if (q.type === 'Fill in the blank') {
+      const optStr = (q.options || []).join(' ');
+      if (/\bFY\s*\d/i.test(optStr)) {
+        lines.push('Verify each year and amount as a pair and place each slot by unit, regardless of option order.');
+      } else if (/[0-9૦-૯०-९]/.test(optStr) && /(?:crore|lakh|million|billion|GW|MW|km|%|rupee|budget|cost|worth|capacity)/i.test(`${q.question} ${optStr}`)) {
+        lines.push('Recall the exact official number and unit for the named project, city or scheme before choosing between close numeric options.');
+      }
     }
-    if (q.type === 'Multiple choice' && (q.options || []).every(x => /%|percent/i.test(x))) {
+    if (q.type === 'Multiple choice' && (q.options || []).length && (q.options || []).every(x => /%|percent/i.test(x))) {
       lines.push('Verify the exact reporting year, denominator and share. Distinguish share from growth rate.');
     }
     const indentItem = (s) => String(s ?? '').replace(/\n/g, '\n  ');
@@ -278,7 +283,9 @@
     }
     if (q.type === 'Reorder') {
       const count = (q.items || []).length;
-      if (/chronolog|growth|milestone/i.test(q.question)) lines.push('Distinguish intermediate actions from the final milestone.');
+      if (/chronolog|growth|milestone|stage|process|logical/i.test(q.question)) {
+        lines.push('Order strictly: planning/idea → list/approval → launch/implementation → completion/impact/future target.');
+      }
       lines.push(count > 0
         ? `Follow the exact direction asked and output all ${count} item indices (1-${count}) exactly once in order.`
         : 'Follow the exact direction asked and verify the item indices before answering.');
@@ -287,7 +294,7 @@
 
   function formatPrompt(q) {
     const lines = [
-      'Think twice silently and recheck once for maximum accuracy (this question only, never repeat a previous answer), then reply INSTANTLY with the final answer in ONE plain-text code block only. Do not restate the question. Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text.',
+      'Think twice silently and recheck once for maximum accuracy (this question only, never repeat a previous answer): recall the exact official fact, figure, unit, date, year, and negation (not/no/false/only), then reply INSTANTLY with the final answer in ONE plain-text code block only. Do not restate the question. Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text.',
       `Format: ${buildFormatSpec(q)}`,
       `Type: ${q.type}`,
       `Q: ${q.question}`
@@ -299,7 +306,7 @@
 
   function formatFollowUpPrompt(q) {
     const lines = [
-      'New question only. Recheck numbers, dates, units & negations silently; reply in ONE code block only (no explanation/added [1]/URL/Source:, keep literal text).',
+      'New question only. Recall exact fact/number/unit/date/negation silently and rule out close distractors; reply INSTANTLY in ONE code block only (no explanation/added [1]/URL/Source:, keep literal text).',
       `Format: ${buildFormatSpec(q)}`,
       `Type: ${q.type}`,
       `Q: ${q.question}`
@@ -389,10 +396,10 @@
 
   function buildMasterPrompt() {
     return [
-      'I will send quiz questions one at a time. Each message is a brand-new question — never repeat a previous answer.',
-      'For every question: think twice silently, recheck facts, dates, numbers, negations (not/no/false), units, and option wording once, then reply INSTANTLY in ONE plain-text code block only.',
+      'I will send quiz questions (including Gujarat/India GK & govt schemes) one at a time. Each message is a brand-new question — never repeat a previous answer.',
+      'For every question: think twice silently, recheck exact official facts, dates, FY years, numbers, units (crore/lakh/million/GW), locations, and negations (not/no/false/only) once, then reply INSTANTLY in ONE plain-text code block only.',
       'Do not print reasoning, explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text. Do not restate the question.',
-      'Copy option/row text verbatim in the original script. For Fill/Match, check every blank/row is matched once. For Reorder, verify logical order and output ASCII digits only.',
+      'Copy option/row text verbatim in the original script. For Fill/Match, check every blank/row is matched by meaning and unit without swapping. For Reorder, order logically (plan → approve → implement → impact) and output ASCII digits only.',
       '',
       'Examples:',
       '',
