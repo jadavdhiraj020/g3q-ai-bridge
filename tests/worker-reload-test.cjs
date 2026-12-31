@@ -8,7 +8,7 @@ const event = { addListener() {} };
 const chrome = {
   runtime: { id: 'test', onMessage: { addListener(fn) { receive = fn; } } },
   debugger: { onDetach: event }, commands: { onCommand: event },
-  storage: { local: { get: (_, cb) => queueMicrotask(() => cb({ g3qBridgeSettings: { enabled: true } })) } },
+  storage: { local: { get: (_, cb) => queueMicrotask(() => cb({ g3qBridgeSettings: { enabled: true, secondaryProvider: 'none' } })) } },
   tabs: { onUpdated: event, onActivated: event, onRemoved: event }
 };
 const worker = vm.createContext({ chrome, URL, URLSearchParams, console, setTimeout, clearTimeout });

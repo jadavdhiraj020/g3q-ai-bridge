@@ -8,7 +8,7 @@ const event = { addListener() {} };
 
 function makeWorker({ enabled = false, permOk = true, existingTab = null, mode = 'auto-chatgpt', provider = 'google-ai' } = {}) {
   const created = [];
-  const savedSettings = { enabled, mode, provider, aiProvider: provider, customAiUrl: '' };
+  const savedSettings = { enabled, mode, provider, aiProvider: provider, secondaryProvider: 'none', customAiUrl: '' };
   const chrome = {
     runtime: { id: 'test', onMessage: event },
     debugger: { onDetach: event },

@@ -1944,8 +1944,29 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
         await cdpClick(tabId, pos.x, pos.y);
         // Verify selection took effect (catches dropped React click); retry once with fresh coordinates!
         if (pos.submitState === 'disabled') {
-          await sleep(180);
-          if (!shouldStop()) {
+          if (preSubmitWatchHandle) {
+            let raceTimer = null;
+            const earlyRes = await Promise.race([
+              preSubmitWatchHandle.promise.then(
+                (r) => { if (raceTimer) { clearTimeout(raceTimer); raceTimer = null; } return r; },
+                () => { if (raceTimer) { clearTimeout(raceTimer); raceTimer = null; } return null; }
+              ),
+              new Promise((resolve) => { raceTimer = setTimeout(() => { raceTimer = null; resolve(null); }, 180); })
+            ]);
+            if (raceTimer) { clearTimeout(raceTimer); raceTimer = null; }
+            if (shouldStop()) {
+              preSubmitWatchHandle?.cancel();
+              return;
+            }
+            if (earlyRes && earlyRes.state === 'ready') {
+              preSubmitRes = earlyRes;
+              preSubmitFromBeforeClick = false;
+              preSubmitWatchHandle = null;
+            }
+          } else {
+            await sleep(180);
+          }
+          if (!preSubmitRes && !shouldStop()) {
             const recheck = await execInTab(tabId, getOptionCoords, [parsed.optionText, false]);
             if (recheck && !recheck.isSelected && recheck.submitState === 'disabled' && !recheck.obscured) {
               await cdpClick(tabId, recheck.x, recheck.y);
@@ -1956,9 +1977,11 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           }
         }
       }
-      if (settings.autoSubmit && !(Number(settings.delaySec || 0) > 0) && pos.submitState === 'ready' && pos.submitPos && (pos.isSelected || !pos.didScroll)) {
+      if (!preSubmitRes && settings.autoSubmit && !(Number(settings.delaySec || 0) > 0) && pos.submitState === 'ready' && pos.submitPos && (pos.isSelected || !pos.didScroll)) {
         preSubmitRes = pos.submitPos;
         preSubmitFromBeforeClick = !pos.isSelected;
+        preSubmitWatchHandle?.cancel();
+        preSubmitWatchHandle = null;
       }
       state.pickClicked = true;
     }
@@ -3310,6 +3333,7 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
   if (aiTab?.id != null) activeAiTabIds.add(aiTab.id);
   if (aiTab?.id != null && !isSecondary) activeAiTabId = aiTab.id;
   try {
+    let needsRefresh = !aiTab.url || aiTab.discarded || aiTab.status === 'loading' || !!aiTab.pendingUrl;
     if (aiTab.discarded) {
       await chrome.tabs.reload(aiTab.id).catch(() => {});
       const woke = await waitForTabComplete(aiTab.id, 10000, isCancelled);
@@ -3318,11 +3342,13 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
         e.fatal = true;
         throw e;
       }
+      needsRefresh = true;
     } else if (aiTab.status === 'loading' || aiTab.pendingUrl) {
       await waitForTabComplete(aiTab.id, 10000, isCancelled);
+      needsRefresh = true;
     }
     if (isCancelled?.()) throw Object.assign(new Error('Cancelled'), { cancelled: true });
-    const currentTab = await chrome.tabs.get(aiTab.id);
+    const currentTab = needsRefresh ? await chrome.tabs.get(aiTab.id) : aiTab;
     if (currentTab.pendingUrl || !P.scoreTabForProvider(currentTab.url, info.id, customAiUrl)) {
       throw new Error('AI tab changed or requires sign-in. Check the tab and retry.');
     }
@@ -3370,6 +3396,23 @@ async function prewarmAiTab(providerId = null, customAiUrl = null, opts = {}) {
       await stateReady;
       const canRun = () => isAutoMode() && !debuggerCanceled && (allowWhenDisabled || settings.enabled);
       if (!canRun()) return { action: 'skipped', reason: 'disabled' };
+      const prewarmSecondary = () => {
+        if (!settings.secondaryProvider || settings.secondaryProvider === 'none' || !canRun()) return;
+        (async () => {
+          try {
+            const secId = settings.secondaryProvider;
+            const secUrl = settings.secondaryCustomAiUrl || '';
+            const secInfo = getProviderInfo(secId);
+            if (!secInfo || secInfo.isClipboard) return;
+            const secPerm = await hasHostPermissionForProvider(secId, secUrl);
+            if (!secPerm) return;
+            const primaryTab = await findAiTab(providerId || getActiveProviderId(), customAiUrl ?? settings.customAiUrl).catch(() => null);
+            const exclude = primaryTab?.id != null ? new Set([primaryTab.id]) : null;
+            await ensureRoleAiTab('secondary', secId, secUrl, exclude, () => !isAutoMode() || debuggerCanceled, true).catch(() => {});
+          } catch {}
+        })();
+      };
+      prewarmSecondary();
       const effectiveProviderId = providerId || getActiveProviderId();
       const effectiveCustomUrl = customAiUrl ?? settings.customAiUrl;
       const info = getProviderInfo(effectiveProviderId);
@@ -3418,22 +3461,6 @@ async function prewarmAiTab(providerId = null, customAiUrl = null, opts = {}) {
       prewarmPromise = null;
     }
   })();
-  // Also pre-warm Secondary AI tab in parallel without blocking Primary.
-  if (settings.secondaryProvider && settings.secondaryProvider !== 'none' && isAutoMode() && (allowWhenDisabled || settings.enabled)) {
-    (async () => {
-      try {
-        const secId = settings.secondaryProvider;
-        const secUrl = settings.secondaryCustomAiUrl || '';
-        const secInfo = getProviderInfo(secId);
-        if (!secInfo || secInfo.isClipboard) return;
-        const secPerm = await hasHostPermissionForProvider(secId, secUrl);
-        if (!secPerm) return;
-        const primaryTab = await findAiTab(providerId || getActiveProviderId(), customAiUrl ?? settings.customAiUrl).catch(() => null);
-        const exclude = primaryTab?.id != null ? new Set([primaryTab.id]) : null;
-        await ensureRoleAiTab('secondary', secId, secUrl, exclude, () => !isAutoMode() || debuggerCanceled, true).catch(() => {});
-      } catch {}
-    })();
-  }
   return prewarmPromise;
 }
 
@@ -3764,9 +3791,22 @@ async function handleAutoQuestion(tabId, question) {
           let tabA = null;
           let tabB = null;
           try {
-            tabA = await ensureRoleAiTab('primary', provId, runCustomUrl, null, isCancelled, true);
-            const excludeSet = tabA?.id != null ? new Set([tabA.id]) : null;
-            tabB = await ensureRoleAiTab('secondary', secInfo.id, secCustomUrl, excludeSet, isCancelled, true).catch(() => null);
+            const canParallelTabs = !getProviderInfo(provId).isCustom && !secInfo.isCustom && provId !== secInfo.id;
+            if (canParallelTabs) {
+              let prepFailed = false;
+              const isSecondaryCancelled = () => isCancelled() || prepFailed;
+              [tabA, tabB] = await Promise.all([
+                ensureRoleAiTab('primary', provId, runCustomUrl, null, isCancelled, true).catch((err) => {
+                  prepFailed = true;
+                  throw err;
+                }),
+                ensureRoleAiTab('secondary', secInfo.id, secCustomUrl, null, isSecondaryCancelled, true).catch(() => null)
+              ]);
+            } else {
+              tabA = await ensureRoleAiTab('primary', provId, runCustomUrl, null, isCancelled, true);
+              const excludeSet = tabA?.id != null ? new Set([tabA.id]) : null;
+              tabB = await ensureRoleAiTab('secondary', secInfo.id, secCustomUrl, excludeSet, isCancelled, true).catch(() => null);
+            }
           } catch (prepErr) {
             if (isCancelled()) return;
             if (askRetriesLeft <= 0 || prepErr.fatal) throw prepErr;

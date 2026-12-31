@@ -21,7 +21,7 @@ async function check(kind, before, locations, expected) {
     }, disconnect: () => {} }),
     checkNotCancelled: () => { if (count >= 2) throw new Error('test complete'); },
     getStopButton: () => null, document: { querySelector: () => null },
-    detectErrorBanner: () => null, getAssistantMessages: () => [],
+    detectErrorBanner: () => null, detectDeepSeekInlineRateLimit: () => null, getAssistantMessages: () => [],
     getMessageIdentity: () => null, isDifferentTurn: () => false,
     NON_RETRYABLE_ERR_RE: /never/
   };

@@ -24,7 +24,7 @@ async function check(file, action) {
     waitForComposer: async () => composer, getComposerScope: () => null,
     captureSnapshot: () => ({ beforeUrl: chatGPT ? location.pathname : location.href }),
     insertPromptText: async (el, text) => { el.value = text; return true; },
-    getComposerText: el => el.value, normCompact: s => s.trim(),
+    getComposerText: el => el.value, normCompact: s => s.trim(), stripInvisible: s => String(s || ''),
     getHostKind: () => 'claude', getConversationKey: href => new URL(href).pathname,
     createDomWake: () => ({ disconnect() {} }), getSendButton: ready, waitForSendButton: ready,
     confirmSent: async () => true, waitForNewAnswer: async () => 'A',

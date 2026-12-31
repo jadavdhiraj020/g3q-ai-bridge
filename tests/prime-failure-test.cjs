@@ -12,7 +12,7 @@ async function run(reply) {
   const tab = { id: 1, url: 'https://google.com/search?udm=50', status: 'complete' };
   const context = {
     URL, console, masterPromptSentByTab: new Map(), masterPromptPromises: new Map(),
-    activeAiTabId: null, settings: { customAiUrl: '' },
+    activeAiTabId: null, activeAiTabIds: new Set(), settings: { customAiUrl: '' },
     chrome: { tabs: { get: async () => tab } }, P: { scoreTabForProvider: () => 1 },
     getProviderInfo: () => info, hasHostPermissionForProvider: async () => true,
     findAiTab: async () => tab, emitStatus: () => {},

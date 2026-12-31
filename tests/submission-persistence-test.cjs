@@ -19,7 +19,7 @@ async function scenario(fail) {
     submittedQuestionByTab: new Map(), lastQuestionByTab: new Map([[1, question]]),
     hasSessionStorage: () => true, Date, Set, Map, Object,
     execInTab: async () => ({ x: 1, y: 1, isSelected: false, submitState: 'ready' }),
-    getOptionCoords: () => {}, cdpClick: async (_tab, x) => { clicks.push(x); },
+    getOptionCoords: () => {}, ensureDebugger: async () => {}, cdpClick: async (_tab, x) => { clicks.push(x); },
     watchInTab: async () => ({ state: 'ready', x: 2, y: 2, hasNext: true }),
     emitStatus: async () => {}, recordQuestionDone: () => ({}), sleep: async () => {}
   };

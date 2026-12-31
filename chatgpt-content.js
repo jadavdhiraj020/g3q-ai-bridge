@@ -1125,18 +1125,14 @@
 
             // Guard against stale remounts without explicit messageId returning the previous turn's exact text
             // ONLY when the user turn itself has NOT provably advanced (so valid identical answers like Q1="True", Q2="True" ALWAYS pass!)
-            const userTurnConfirmedNew = (
-              msgs.length > snap.beforeCount ||
-              (!!snap.beforeLastId?.messageId && !!lastId?.messageId && snap.beforeLastId.messageId !== lastId.messageId) ||
-              (!!snap.beforeLastId?.turnKey && !!lastId?.turnKey && snap.beforeLastId.turnKey !== lastId.turnKey) ||
-              getUserMessages().length > snap.beforeUserCount
-            );
             if (
-              !userTurnConfirmedNew &&
               snap.beforeLastText &&
               msgs.length <= snap.beforeCount &&
               !lastId.messageId &&
-              lastExtracted.text === snap.beforeLastText
+              lastExtracted.text === snap.beforeLastText &&
+              !(snap.beforeLastId?.messageId && lastId?.messageId && snap.beforeLastId.messageId !== lastId.messageId) &&
+              !(snap.beforeLastId?.turnKey && lastId?.turnKey && snap.beforeLastId.turnKey !== lastId.turnKey) &&
+              !(getUserMessages().length > snap.beforeUserCount)
             ) {
               await wake.wait(nextSleepMs);
               continue;
@@ -1330,7 +1326,7 @@
             });
             return;
           }
-          throw makeError('Could not confirm the AI prompt was sent. Check the AI chat before retrying.', { retryable: true });
+          throw makeError('Could not confirm the AI prompt was sent. Check the AI chat before retrying.', { retryable: false });
         }
 
         const answer = await waitForNewAnswer(snap, requestId, msg.timeoutMs || 45000);

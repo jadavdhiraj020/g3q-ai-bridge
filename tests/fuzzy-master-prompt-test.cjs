@@ -21,15 +21,11 @@ const P = ctx.G3QBridgeParser;
   assert.match(mp, /Match/i);
   assert.match(mp, /Reorder/i);
   assert.match(mp, /Reply only:\s*READY/i);
-  assert.match(mp, /think twice silently/i);
-  assert.match(mp, /recheck/i);
-  assert.match(mp, /never repeat a previous answer/i);
-  assert.match(mp, /INSTANTLY/);
+  assert.match(mp, /accurate, correct answer/i);
+  assert.match(mp, /Answer each question independently/i);
   const fq = P.formatPrompt({ type: 'Multiple choice', question: 'Test?', options: ['A', 'B'] });
-  assert.match(fq, /think twice silently/i);
-  assert.match(fq, /recheck once/i);
-  assert.match(fq, /INSTANTLY/);
-  assert.match(fq, /never repeat a previous answer/i);
+  assert.match(fq, /accurate, correct answer/i);
+  assert.match(fq, /answer this question independently/i);
 }
 
 // 2. Fuzzy Match: partial / ~half text overlap succeeds cleanly (Screenshot 3 style rows/options)

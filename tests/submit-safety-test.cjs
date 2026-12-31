@@ -23,7 +23,7 @@ async function run(changeQuestion, reloadAt = 0, changedPrompt = false) {
       if (changeQuestion) lastQuestionByTab.set(1, { signature: 'q2' });
       return { x: 1, y: 1, isSelected: false, submitState: 'ready' };
     },
-    getOptionCoords: () => {}, cdpClick: async (_tab, x, y) => clicks.push([x, y]),
+    getOptionCoords: () => {}, ensureDebugger: async () => {}, cdpClick: async (_tab, x, y) => clicks.push([x, y]),
     watchInTab: async (_tab, mode) => mode === 'submit' ? { state: 'ready', x: 2, y: 2, hasNext: true } : null,
     emitStatus: async () => {}, sleep: async () => {}
   };

@@ -12,6 +12,7 @@ for (const file of ['ai-content.js', 'chatgpt-content.js']) {
   const context = {
     activeRequestId: 1, ownsActiveStream: false,
     pendingRequestState: { requestId: 1, composerText: 'quiz prompt', composer },
+    activeComposer: composer,
     getComposer: () => composer, getComposerText: (c) => c.value,
     isVisible: () => true, isComposerEmpty: (c) => !c.value
   };
@@ -31,6 +32,7 @@ for (const file of ['ai-content.js', 'chatgpt-content.js']) {
   const unconfirmedStart = source.indexOf('        if (!didSend) {');
   const unconfirmedEnd = source.indexOf('        const answer = await waitForNewAnswer', unconfirmedStart);
   assert(unconfirmedStart >= 0 && unconfirmedEnd > unconfirmedStart);
+  composer.value = '';
   context.makeError = (message, options) => Object.assign(new Error(message), options);
   vm.runInContext(`function afterSend(didSend) { ${source.slice(unconfirmedStart, unconfirmedEnd)} }`, context);
   assert.throws(() => context.afterSend(false), (error) => /check the AI chat/i.test(error.message) && !error.retryable,
