@@ -8,7 +8,7 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
 const { buildQuizHtml, buildMockChatGptHtml, QUESTIONS } = require('./sim-e2e-test.cjs');
 const root = path.join(__dirname, '..');
 const clipboard = process.argv.includes('--clipboard');
-const settings = { enabled: true, provider: 'chatgpt', mode: 'auto-chatgpt', autoCopy: false, autoSubmit: true, autoNext: true };
+const settings = { enabled: true, provider: 'chatgpt', secondaryProvider: 'none', mode: 'auto-chatgpt', autoCopy: false, autoSubmit: true, autoNext: true };
 
 if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', mode: 'clipboard-only' });
 
@@ -59,8 +59,9 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
           const status = msg.status;
           if (process.env.TRACE_QUIZ && (status || msg.prompt)) console.log(status?.text || msg.prompt.slice(0, 100));
           if (status?.step === 'retrying') retries++;
-          if (status?.step === 'checking' && status.text === 'Waiting for quiz result…') {
-            assert(!timings.has(status.progress), 'Duplicate submission for ' + status.progress);
+          // Measure the first grading event independently of UI wording.
+          // The quiz result log below verifies every actual submission.
+          if (status?.step === 'checking' && Number.isFinite(status.fillMs) && !timings.has(status.progress)) {
             timings.set(status.progress, { ai: status.aiMs, fill: status.fillMs });
           }
           if (msg.status?.error) errors.push(msg.status.error);
@@ -115,8 +116,11 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
       }));
       assert.equal(copyRes?.ok, true);
       await page.waitForFunction(async () => (await navigator.clipboard.readText()).includes('Step A'));
+      await page.evaluate(() => navigator.clipboard.writeText(''));
+      await page.locator('#hudCopyBtn').click();
+      await page.waitForFunction(async () => (await navigator.clipboard.readText()).includes('Step A'));
       await page.evaluate(() => navigator.clipboard.writeText('4 → 2 → 3 → 1'));
-      await page.evaluate(() => window.dispatch({ type: 'FILL_FROM_CLIPBOARD' }));
+      await page.locator('#hudFillBtn').click();
       await page.waitForFunction(() => /Total Time/i.test(document.body.innerText));
       await vm.runInContext("waitForBusyClear(5000)", worker);
       assert.equal(vm.runInContext("busy", worker), false);
@@ -131,6 +135,8 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
       document.querySelector('#g3q-ai-bridge-widget')?.shadowRoot?.getElementById('hudErrorText')?.textContent, null, { timeout: 120000 });
     assert.deepEqual(errors, []);
     const results = await quiz.evaluate(() => window.__simResults);
+    assert.deepEqual(results.results.map(row => row.id), QUESTIONS.map(q => q.id),
+      'Expected exactly one submitted answer per question, in order');
     assert.equal(results.correctCount, QUESTIONS.length, JSON.stringify(results));
     assert.equal(results.wrongCount, 0);
     assert.deepEqual(errors, []);

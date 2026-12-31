@@ -36,6 +36,8 @@
     'custom': 'Custom AI',
     'clipboard': 'Clipboard'
   };
+  const clipboardMode = () => settings.mode === 'clipboard-only' || settings.provider === 'clipboard';
+  const readyText = () => clipboardMode() ? 'Copy a prompt or fill an answer' : settings.enabled ? 'Watching questions…' : 'Ready (Alt+Z to Start)';
   const activeAiName = () => PROVIDER_LABELS[settings.provider] || 'AI';
   const ALLOWED_PROVIDERS = new Set(Object.keys(PROVIDER_LABELS));
   const sanitizeSettingsPatch = (raw) => {
@@ -842,7 +844,7 @@
 
   // Simple 2-key shortcuts that override page keyboard handlers on the quiz tab.
   const onShortcutKeyDown = (e) => {
-    if (tornDown || e.repeat) return;
+    if (tornDown || e.repeat || clipboardMode()) return;
     if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const code = e.code;
     if (code !== 'KeyZ' && code !== 'KeyX' && code !== 'KeyC') return;
@@ -947,6 +949,8 @@
     .error-box[hidden] { display: none; }
     .error-text { margin: 0; font-size: 11px; color: #fee2e2; max-height: 76px; overflow-y: auto; word-break: break-word; }
     .controls { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding-top: 2px; }
+    .controls[hidden] { display: none; }
+    .controls.manual { grid-template-columns: repeat(2, 1fr); }
     .btn { appearance: none; border: 0; border-radius: 8px; padding: 8px 6px; min-height: 32px; font: 700 11px/1 system-ui, sans-serif; color: #fff; cursor: pointer; white-space: nowrap; text-align: center; transition: background-color 140ms ease, color 140ms ease, transform 80ms ease; }
     .btn:not(:disabled):active { transform: translateY(1px); }
     .btn-start { background: #15803d; }
@@ -1034,7 +1038,11 @@
     const restartBtn = makeEl('button', { class: 'btn btn-restart', id: 'hudRestartBtn', type: 'button', 'aria-label': 'Restart G3Q Auto (Alt+C)', 'aria-keyshortcuts': 'Alt+C', title: 'Restart Auto on current question (Alt+C)' }, 'Restart (Alt+C)');
     controls.append(startBtn, stopBtn, restartBtn);
 
-    body.append(metaRow, subtext, answerPreview, timing, errorBox, controls);
+    const manual = makeEl('div', { class: 'controls manual', hidden: '', role: 'group', 'aria-label': 'Clipboard controls' });
+    const copyBtn = makeEl('button', { class: 'btn btn-restart', id: 'hudCopyBtn', type: 'button' }, 'Copy Prompt');
+    const fillBtn = makeEl('button', { class: 'btn btn-start', id: 'hudFillBtn', type: 'button' }, 'Fill Answer');
+    manual.append(copyBtn, fillBtn);
+    body.append(metaRow, subtext, answerPreview, timing, errorBox, controls, manual);
     root.append(toggle, body);
 
     shadow.append(style, root);
@@ -1055,6 +1063,7 @@
       timing,
       errorBox,
       errorText,
+      controls, manual, copyBtn, fillBtn,
       startBtn,
       stopBtn,
       restartBtn
@@ -1146,6 +1155,13 @@
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleCollapse(); }
     });
     if (hudPos) requestAnimationFrame(() => applyHudPos(hudPos));
+    copyBtn.addEventListener('click', () => copyCurrentPrompt(true));
+    fillBtn.addEventListener('click', () => {
+      if (!clipboardMode() || !currentQuestion || fillBtn.disabled) return;
+      safeSend({ type: 'FILL_FROM_CLIPBOARD', expected: {
+        signature: currentQuestion.signature, pageId: currentQuestion.pageId, prompt: currentQuestion.prompt
+      } });
+    });
     hudRefs.startBtn.addEventListener('click', () => {
       if (!settings.enabled) safeSend({ type: 'SET_ENABLED', enabled: true });
     });
@@ -1249,6 +1265,10 @@
     const collapsedNow = hasError ? errorDismissed : (isQuizComplete ? !resultExpanded : hudCollapsed);
     if (hudRefs.root.dataset.collapsed !== String(collapsedNow)) hudRefs.root.dataset.collapsed = String(collapsedNow);
     if (hudRefs.toggle.getAttribute('aria-expanded') !== String(!collapsedNow)) hudRefs.toggle.setAttribute('aria-expanded', String(!collapsedNow));
+    hudRefs.controls.hidden = clipboardMode();
+    hudRefs.manual.hidden = !clipboardMode();
+    hudRefs.copyBtn.disabled = hudRefs.fillBtn.disabled = isQuizComplete || !currentQuestion ||
+      ['filling', 'checking', 'copying'].includes(s.step);
     hudRefs.startBtn.disabled = isOn || isQuizComplete;
     hudRefs.stopBtn.disabled = !isOn || isQuizComplete;
     hudRefs.restartBtn.disabled = isQuizComplete;
@@ -1532,7 +1552,7 @@
         cachedHeaderEl = null;
         currentQuestion = null;
         resetQuizScore(true);
-        statusObj = { ...statusObj, step: 'idle', text: settings.enabled ? 'Watching questions…' : 'Ready (Alt+Z to Start)', error: '', progress: '', qType: '', result: '', scoreCorrect: 0, scoreIncorrect: 0, startedAt: null, frozenMs: null };
+        statusObj = { ...statusObj, step: 'idle', text: readyText(), error: '', progress: '', qType: '', result: '', scoreCorrect: 0, scoreIncorrect: 0, startedAt: null, frozenMs: null };
       }
       return true;
     };
@@ -1545,7 +1565,7 @@
           lastResultPath = '';
           cachedHeaderEl = null;
           resetQuizScore(true);
-          updateStatus({ step: 'idle', text: settings.enabled ? 'Watching questions…' : 'Ready (Alt+Z to Start)', error: '', progress: '', qType: '', result: '', scoreCorrect: 0, scoreIncorrect: 0, startedAt: null, frozenMs: null });
+          updateStatus({ step: 'idle', text: readyText(), error: '', progress: '', qType: '', result: '', scoreCorrect: 0, scoreIncorrect: 0, startedAt: null, frozenMs: null });
         } else if (!resultScoreReconciled) {
           reconcileResultScore();
         }
@@ -1586,7 +1606,7 @@
         currentQuestion = null;
         safeSend({ type: 'QUIZ_CARD_GONE' });
         if (statusObj.step !== 'idle' && statusObj.step !== 'done') {
-          updateStatus({ step: 'idle', text: settings.enabled ? 'Watching questions…' : 'Ready (Alt+Z to Start)', error: '', progress: '', qType: '', result: '', startedAt: null, frozenMs: null });
+          updateStatus({ step: 'idle', text: readyText(), error: '', progress: '', qType: '', result: '', startedAt: null, frozenMs: null });
         }
       }
       return;
@@ -1730,7 +1750,7 @@
         lastBgStatusStep = 'idle';
         updateStatus({
           step: 'idle',
-          text: settings.enabled ? 'Watching questions…' : 'Ready (Alt+Z to Start)',
+          text: readyText(),
           error: '',
           startedAt: null,
           frozenMs: null
@@ -1871,7 +1891,7 @@
     if (!settingsLoadedFromMessage && statusObj.step === 'idle') {
       updateStatus({
         step: 'idle',
-        text: settings.enabled ? 'Watching questions…' : 'Ready (Alt+Z to Start)',
+        text: readyText(),
         error: '',
         startedAt: null,
         frozenMs: null

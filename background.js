@@ -4508,9 +4508,9 @@ async function getCurrentQuestionWithInject(tabId) {
   }
 }
 
-async function handleFillFromClipboard(candidateTabId, clipboardTextOverride) {
+async function handleFillFromClipboard(candidateTabId, clipboardTextOverride, expected = null) {
   await stateReady;
-  const targetTabId = await resolveQuizTabId(candidateTabId);
+  const targetTabId = expected ? candidateTabId : await resolveQuizTabId(candidateTabId);
   if (!targetTabId) {
     await emitStatus({ step: 'error', text: 'No quiz tab', error: 'Open a G3Q quiz tab first.', progress: '', qType: '', startedAt: null, frozenMs: null });
     return { ok: false, error: 'Open a G3Q quiz tab first.' };
@@ -4520,6 +4520,7 @@ async function handleFillFromClipboard(candidateTabId, clipboardTextOverride) {
   }
   try {
     const t = await chrome.tabs.get(targetTabId);
+    if (expected && !isQuizUrl(t?.url)) return { ok: false, error: 'Quiz tab changed.' };
     if (t && t.discarded) {
       setLastQuizTabId(null);
       await emitStatus({ step: 'error', text: 'Quiz tab asleep', error: 'Focus or reload your G3Q quiz tab (tab was asleep).', startedAt: null, frozenMs: null }, targetTabId);
@@ -4546,16 +4547,21 @@ async function handleFillFromClipboard(candidateTabId, clipboardTextOverride) {
     if (!question) throw new Error('No active G3Q question found.');
     lastQuestionByTab.set(targetTabId, question);
 
+    if (expected && (expected.signature !== question.signature || expected.pageId !== question.pageId ||
+        expected.prompt !== question.prompt || isAutoMode())) {
+      throw new Error('Question or mode changed. Copy the current prompt before filling.');
+    }
     let text = clipboardTextOverride;
     if (!text) {
       const clipRes = await chrome.tabs.sendMessage(targetTabId, { type: 'READ_CLIPBOARD' });
       if (!clipRes || !clipRes.ok || !clipRes.text) {
-        throw new Error('Could not read clipboard. Click the quiz page or use the popup Fill Answer button.');
+        throw new Error('Could not read clipboard. Click inside the quiz, copy the answer and click Fill Answer again.');
       }
       text = clipRes.text;
     }
     if (myRunId !== autoRunId || debuggerCanceled) return;
 
+    if (expected && isAutoMode()) throw new Error('Clipboard mode changed before filling.');
     const progress = questionProgress(question);
     lastHandledByTab.set(targetTabId, question.signature);
     activeRunSig = question.signature;
@@ -5044,7 +5050,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!isPopup && !isQuizSender) return;
     const targetId = isPopup ? msg.tabId : senderTabId;
     const overrideText = (isPopup && typeof msg.text === 'string') ? msg.text : undefined;
-    handleFillFromClipboard(targetId, overrideText)
+    handleFillFromClipboard(targetId, overrideText, isQuizSender ? msg.expected : null)
       .then((res) => sendResponse(res && res.ok === false ? res : { ok: true }))
       .catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
     return true;
