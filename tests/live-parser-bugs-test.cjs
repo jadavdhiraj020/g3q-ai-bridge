@@ -12,6 +12,18 @@ const P = ctx.self.G3QBridgeParser;
 
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
+test('Contradictory choice labels require clarification', () => {
+  for (const options of [['Delhi', 'Surat'], ['હા', 'ના'], ['सही', 'गलत']]) {
+    const q = { type: 'Multiple choice', options };
+    assert.throws(() => P.parseAnswer(q, options.join('\n')), /Conflicting/);
+    assert.strictEqual(P.parseAnswer(q, [options[0], options[0]].join('\n')).optionIndex, 0);
+  }
+});
+test('Reject unfinished fenced answer before matching an option', () => {
+  assert.throws(() => P.parseAnswer({ type: 'Multiple choice', options: ['Delhi', 'Surat'] },
+    '```text\nDelhi'), /Incomplete/);
+});
+
 
 test('MCQ strips inline [1] citation and Source:', () => {
   const q = { type: 'Multiple choice', question: 'Capital of Gujarat?', options: ['Gandhinagar', 'Ahmedabad', 'Surat', 'Rajkot'] };

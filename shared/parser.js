@@ -893,11 +893,17 @@
         if (fullExact >= 0) return { type: 'pick', optionIndex: fullExact, optionText: opts[fullExact] };
       }
 
-      // Scan backwards so the last exact match wins without rescanning older lines.
+      // Never choose between two different explicit answers in a single reply.
+      let exact = -1;
       for (let i = lines.length - 1; i >= 0; i--) {
         const idx = findExactMatchIndex(lines[i], opts);
-        if (idx >= 0) return { type: 'pick', optionIndex: idx, optionText: opts[idx] };
+        if (idx < 0) continue;
+        if (exact >= 0 && exact !== idx) {
+          throw Object.assign(new Error('Conflicting answers. Return only one option.'), { conflicting: true });
+        }
+        exact = idx;
       }
+      if (exact >= 0) return { type: 'pick', optionIndex: exact, optionText: opts[exact] };
 
       // Pass 2: fuzzy/index match preferring last line
       for (let i = lines.length - 1; i >= 0; i--) {
@@ -1538,10 +1544,13 @@
   }
 
   function parseAnswer(q, rawAnswer) {
+    const fences = String(rawAnswer ?? '').match(/`{3,}/g);
+    if (fences && fences.length % 2) throw new Error('Incomplete code block. Return a complete answer.');
     const cleaned = stripCodeFence(rawAnswer);
     try {
       return parseAnswerCore(q, cleaned);
     } catch (err) {
+      if (err.conflicting) throw err;
       // If multiple fenced blocks exist, try earlier blocks (newest-first) before failing.
       const blocks = extractCodeBlocks(rawAnswer);
       if (blocks.length > 1) {

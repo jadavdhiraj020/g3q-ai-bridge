@@ -15,6 +15,9 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
 (async () => {
   const errors = [];
   let progress;
+  const timings = new Map();
+  let retries = 0;
+  const started = Date.now();
   const browser = await chromium.launch({ executablePath: findPlaywrightChromium() });
   try {
     const context = await browser.newContext();
@@ -41,6 +44,12 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
           if (msg.status?.progress && msg.status.progress !== progress) {
             progress = msg.status.progress;
             console.log(progress, msg.status.qType);
+          }
+          const status = msg.status;
+          if (status?.step === 'retrying') retries++;
+          if (status?.step === 'checking' && status.text === 'Checking answer…') {
+            assert(!timings.has(status.progress), 'Duplicate submission for ' + status.progress);
+            timings.set(status.progress, { ai: status.aiMs, fill: status.fillMs });
           }
           if (msg.status?.error) errors.push(msg.status.error);
           return pages.get(id).evaluate(message => new Promise(resolve => {
@@ -107,6 +116,9 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
     assert.equal(results.correctCount, QUESTIONS.length, JSON.stringify(results));
     assert.equal(results.wrongCount, 0);
     assert.deepEqual(errors, []);
+    assert.equal(timings.size, QUESTIONS.length);
+    const average = key => Math.round([...timings.values()].reduce((sum, sample) => sum + sample[key], 0) / timings.size);
+    console.log({ elapsedMs: Date.now() - started, meanAiMs: average('ai'), meanFillMs: average('fill'), retries });
     console.log('Browser bridge passed', results.correctCount);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
