@@ -298,7 +298,8 @@
         'button[aria-label*="Stop" i]',
         '[data-testid*="stop" i]',
         'div[role="button"][aria-label*="Stop" i]',
-        'div[role="button"]:has(svg rect)'
+        'div[role="button"]:has(svg rect)',
+        'button:has(svg rect)'
       ].join(', '),
       userMsgSel: [
         '.fbb737a4',
@@ -343,7 +344,7 @@
       ].join(', '),
       headingPrefixRe: /^DeepSeek\s*(?::\s*|\n+)/i,
       preferStableMs: 55,
-      fallbackStableMs: 150,
+      fallbackStableMs: 250,
       filterAssistantNodes(nodes) {
         const composer = getComposer();
         return nodes.filter((el) => {
@@ -418,7 +419,7 @@
       ].join(', '),
       headingPrefixRe: /^Claude\s*(?::\s*|\n+)/i,
       preferStableMs: 55,
-      fallbackStableMs: 150,
+      fallbackStableMs: 250,
       filterAssistantNodes(nodes) {
         const composer = getComposer();
         return nodes.filter((el) => {
@@ -495,7 +496,7 @@
       ].join(', '),
       headingPrefixRe: /^(?:Gemini\s*(?::\s*|\n+)|Show\s+thinking(?:\s*:\s*|\s+))/i,
       preferStableMs: 55,
-      fallbackStableMs: 150,
+      fallbackStableMs: 250,
       filterAssistantNodes(nodes) {
         const composer = getComposer();
         return nodes.filter((el) => {
@@ -669,27 +670,150 @@
 
   const getAdapter = () => ADAPTERS[getHostKind()] || ADAPTERS.generic;
 
+  const isDisabledControl = (btn) => {
+    if (!btn) return true;
+    if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return true;
+    const cls = typeof btn.className === 'string' ? btn.className : String(btn.className?.baseVal || '');
+    if (/(?:^|\s|[-_])disabled(?:\s|[-_]|$)/i.test(cls)) return true;
+    try {
+      if (getComputedStyle(btn).pointerEvents === 'none') return true;
+    } catch {}
+    return false;
+  };
+
+  const hasVisibleStopSquareRect = (btn) => {
+    const svgs = btn.querySelectorAll('svg');
+    for (let i = 0; i < svgs.length; i++) {
+      const svg = svgs[i];
+      const sr = svg.getBoundingClientRect();
+      const rects = svg.querySelectorAll('rect');
+      for (let j = 0; j < rects.length; j++) {
+        const rect = rects[j];
+        if (rect.closest('defs, clipPath, mask, pattern')) continue;
+        const fill = (rect.getAttribute('fill') || '').trim().toLowerCase();
+        if (fill === 'none' || fill === 'transparent') continue;
+        try {
+          const cs = getComputedStyle(rect);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0 || cs.fill === 'none') continue;
+        } catch {}
+        const rr = rect.getBoundingClientRect();
+        if (rr.width < 5 || rr.height < 5) continue;
+        const ratio = rr.width / rr.height;
+        if (ratio < 0.65 || ratio > 1.55) continue;
+        const hasOtherShapes = !!svg.querySelector('path, circle, ellipse, polyline, polygon, line');
+        if (hasOtherShapes && sr.width > 0 && sr.height > 0 && rr.width >= sr.width * 0.9 && rr.height >= sr.height * 0.9) continue;
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const isDeepSeekRightmostIconBtn = (btn, scope) => {
+    if (!scope || !scope.contains(btn)) return false;
+    const br = btn.getBoundingClientRect();
+    const icons = scope.querySelectorAll('div[role="button"], button');
+    for (let i = 0; i < icons.length; i++) {
+      const other = icons[i];
+      if (other === btn || !isVisible(other) || !other.querySelector('svg')) continue;
+      if ((other.textContent || '').trim()) continue;
+      if (other.getBoundingClientRect().left > br.left + 4) return false;
+    }
+    return true;
+  };
+
   const isRealStopButton = (btn, scope = null) => {
     if (!isVisible(btn)) return false;
-    if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
+    const hostKind = getHostKind();
+    if (hostKind === 'deepseek' ? isDisabledControl(btn) : (btn.disabled || btn.getAttribute('aria-disabled') === 'true')) return false;
     const r = btn.getBoundingClientRect();
     if (r.width <= 2 || r.height <= 2) return false;
     const aria = btn.getAttribute('aria-label') || '';
     const title = btn.getAttribute('title') || btn.getAttribute('mattooltip') || '';
     // Gemini can reuse a control whose Stop class outlives its action label.
-    if (getHostKind() === 'gemini' && /^send\b/i.test(`${aria} ${title}`.trim())) return false;
-    const meta = `${aria} ${title} ${btn.getAttribute('data-testid') || ''} ${btn.getAttribute('data-xid') || ''} ${(btn.textContent || '').trim()}`;
+    if (hostKind === 'gemini' && /^send\b/i.test(`${aria} ${title}`.trim())) return false;
+    const txt = (btn.textContent || '').trim();
+    const meta = `${aria} ${title} ${btn.getAttribute('data-testid') || ''} ${btn.getAttribute('data-xid') || ''} ${txt}`;
     if (STOP_EXCLUDE_RE.test(meta)) return false;
     if (!STOP_EXPLICIT_RE.test(meta)) {
       if (ICON_STOP_EXCLUDE_RE.test(meta)) return false;
       // Require active composer scope when a candidate lacks an explicit stop label (protects DeepSeek's :has(svg rect)).
       if (!scope || !scope.contains(btn)) return false;
+      if (hostKind === 'deepseek') {
+        if (txt || btn.querySelector('input[type="file"]')) return false;
+        if (!hasVisibleStopSquareRect(btn)) return false;
+        if (!isDeepSeekRightmostIconBtn(btn, scope)) return false;
+      }
     }
     return true;
   };
 
+  const hasDeepSeekComposerSpinner = () => {
+    if (getHostKind() !== 'deepseek') return false;
+    const scope = getComposerScope(getComposer());
+    if (!scope) return false;
+    const icons = scope.querySelectorAll('div[role="button"], button');
+    for (let i = 0; i < icons.length; i++) {
+      const b = icons[i];
+      if (!isVisible(b) || (b.textContent || '').trim() || b.querySelector('input[type="file"]')) continue;
+      if (!isDeepSeekRightmostIconBtn(b, scope)) continue;
+      const animEls = [b, ...b.querySelectorAll('svg, circle, path, div, span')];
+      for (let j = 0; j < animEls.length; j++) {
+        const ae = animEls[j];
+        const cls = typeof ae.className === 'string' ? ae.className : String(ae.className?.baseVal || '');
+        if (/spin|loading|rotate/i.test(cls)) return true;
+        try {
+          if (getComputedStyle(ae).animationName !== 'none') return true;
+        } catch {}
+      }
+      return false;
+    }
+    return false;
+  };
+
+  const hasDeepSeekDoneSignal = (msgEl) => {
+    if (getHostKind() !== 'deepseek' || !msgEl || !msgEl.isConnected) return false;
+    const composer = getComposer();
+    const composerScope = getComposerScope(composer);
+    let cur = msgEl;
+    for (let depth = 0; depth < 5 && cur && cur !== document.body; depth++) {
+      const parent = cur.parentElement;
+      if (!parent || parent === document.body) break;
+      if (composer && parent.contains(composer)) break;
+      if (composerScope && parent.contains(composerScope)) break;
+      const mdCount = parent.querySelectorAll('.ds-markdown').length;
+      let nonThinkMd = 0;
+      if (mdCount > 1) {
+        const mds = parent.querySelectorAll('.ds-markdown');
+        for (let i = 0; i < mds.length; i++) {
+          if (!mds[i].closest('.ds-think-content, .ds-think, .ds-think-drawer, .ds-reasoning, .ds-reasoning-content, [class*="ds-think" i], [class*="think-content" i]')) {
+            nonThinkMd++;
+          }
+        }
+      } else {
+        nonThinkMd = mdCount;
+      }
+      if (nonThinkMd > 1) break;
+      const btns = parent.querySelectorAll('div[role="button"], button');
+      let actionCount = 0;
+      for (let i = 0; i < btns.length; i++) {
+        const b = btns[i];
+        if (!isVisible(b) || !b.querySelector('svg')) continue;
+        if ((b.textContent || '').trim()) continue;
+        if (composerScope && composerScope.contains(b)) continue;
+        if (b.closest('.md-code-block-banner, .md-code-block-action, [class*="code-block-banner" i], .ds-think-content, .ds-think, .ds-think-drawer, .ds-reasoning, .ds-reasoning-content, [class*="ds-think" i], [class*="think-content" i], textarea, form')) continue;
+        if (msgEl.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) {
+          actionCount++;
+          if (actionCount >= 3) return true;
+        }
+      }
+      cur = parent;
+    }
+    return false;
+  };
+
   const isReadySendButton = (btn) => {
-    if (!isVisible(btn) || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
+    if (!isVisible(btn)) return false;
+    if (getHostKind() === 'deepseek' ? isDisabledControl(btn) : (btn.disabled || btn.getAttribute('aria-disabled') === 'true')) return false;
     const testid = btn.getAttribute('data-testid') || '';
     const aria = btn.getAttribute('aria-label') || '';
     const title = btn.getAttribute('title') || btn.getAttribute('mattooltip') || '';
@@ -784,9 +908,12 @@
     }
     const isDeepSeekIconSend = (b) => (
       hostKind === 'deepseek' &&
-      b.getAttribute('role') === 'button' &&
-      b.getAttribute('aria-disabled') === 'false' &&
-      !!b.querySelector('svg')
+      (b.getAttribute('role') === 'button' || b.tagName === 'BUTTON') &&
+      !isDisabledControl(b) &&
+      !(b.textContent || '').trim() &&
+      !b.querySelector('input[type="file"]') &&
+      !!b.querySelector('svg') &&
+      !isRealStopButton(b, scope)
     );
     if (scope) {
       const allMatches = [...scope.querySelectorAll(adapter.sendSel)].filter((b) => {
@@ -865,9 +992,18 @@
 
   const getUserMessages = () => {
     const adapter = getAdapter();
-    const raw = getHostKind() === 'google-ai'
+    const hostKind = getHostKind();
+    let raw = hostKind === 'google-ai'
       ? queryAllDeep(document, adapter.userMsgSel)
       : [...document.querySelectorAll(adapter.userMsgSel)];
+    // DeepSeek rotates hashed class names like .fbb737a4 on deploys; fall back to .ds-message turns without assistant markers.
+    if (!raw.length && hostKind === 'deepseek') {
+      raw = [...document.querySelectorAll('.ds-message')].filter((el) => (
+        !el.querySelector('.ds-markdown, .ds-think-content, .ds-think, .ds-think-drawer, .ds-reasoning, .ds-loading, [class*="ds-think" i]') &&
+        !el.closest('form, textarea, [contenteditable="true"]') &&
+        !!(el.textContent || '').trim()
+      ));
+    }
     const nodes = raw.filter((el) => (
       el &&
       el.isConnected &&
@@ -950,6 +1086,9 @@
     if (turn) {
       const st = String(turn.getAttribute('data-talvt-turn-state') || '').toLowerCase();
       if (st && !TERMINAL_TURN_STATES.has(st)) return true;
+    }
+    if (getHostKind() === 'deepseek' && !hasDeepSeekDoneSignal(el) && hasDeepSeekComposerSpinner()) {
+      return true;
     }
     return false;
   };
@@ -1583,7 +1722,7 @@
         const nowCheck = Date.now();
         // Non-retryable CAPTCHA / unusual-traffic check (Google /sorry/, reCAPTCHA, Cloudflare Turnstile)
         if (/^\/sorry(?:\/|$)/i.test(location.pathname) || (!hasStopNow && nowCheck - lastCaptchaCheckAt >= 500 && ((lastCaptchaCheckAt = nowCheck), document.querySelector('#captcha-form, #challenge-form, #cf-challenge-running, iframe[src*="recaptcha"], iframe[src*="challenges.cloudflare.com"]')))) {
-          const e = new Error(`${adapter.name} asked for CAPTCHA / human verification. Solve it in the AI tab, then press Restart (Alt+Shift+R).`);
+          const e = new Error(`${adapter.name} asked for CAPTCHA / human verification. Solve it in the AI tab, then press Restart (Alt+C).`);
           e.retryable = false;
           throw e;
         }
@@ -1693,6 +1832,7 @@
             }
             const closedFence = !lastExtracted.fromCodeBlock && hasClosedFencedCodeBlock(lastExtracted.text);
             const googleCodeDone = hostKind === 'google-ai' && lastExtracted.fromCodeBlock && hasGoogleCodeBlockDoneSignal(last);
+            const deepSeekDone = hostKind === 'deepseek' && hasDeepSeekDoneSignal(last);
             if (!isStreaming) {
               const completeCode = lastExtracted.fromCodeBlock || closedFence;
               const unclosedCode = hasUnclosedCodeFence(lastExtracted.text, lastExtracted.fromCodeBlock);
@@ -1704,22 +1844,26 @@
               }
               const geminiFinishedCode = hostKind === 'gemini' && sawCandidateStopButton &&
                 lastExtracted.fromCodeBlock && lastExtracted.text === candidate;
-              const explicitDone = explicitComplete || sawStreaming || geminiFinishedCode;
-              const requiredStableMs = closedFence
-                ? 10
-                : explicitComplete
-                  ? (completeCode && !unclosedCode ? 10 : Math.min(adapter.preferStableMs || 35, 25))
-                  : googleCodeDone
-                    ? 15
-                    : geminiFinishedCode
-                      ? Math.min(adapter.preferStableMs || 35, 25)
-                      : unclosedCode
-                        ? Math.min(adapter.fallbackStableMs || 120, 120)
-                        : (sawStreaming && completeCode)
-                          ? 15
-                          : explicitDone
-                            ? Math.min(adapter.preferStableMs || 35, 35)
-                            : Math.min(adapter.fallbackStableMs || 65, 65);
+              const explicitDone = explicitComplete || sawStreaming || geminiFinishedCode || deepSeekDone;
+              const requiredStableMs = deepSeekDone
+                ? (completeCode && !unclosedCode ? 20 : 35)
+                : hostKind === 'deepseek'
+                  ? Math.max(adapter.fallbackStableMs || 250, 500)
+                  : closedFence
+                    ? 10
+                    : explicitComplete
+                      ? (completeCode && !unclosedCode ? 10 : Math.min(adapter.preferStableMs || 35, 25))
+                      : googleCodeDone
+                        ? 15
+                        : geminiFinishedCode
+                          ? Math.min(adapter.preferStableMs || 35, 25)
+                          : unclosedCode
+                            ? Math.min(adapter.fallbackStableMs || 120, 120)
+                            : (sawStreaming && completeCode)
+                              ? 15
+                              : explicitDone
+                                ? Math.min(adapter.preferStableMs || 35, 35)
+                                : Math.min(adapter.fallbackStableMs || 65, 65);
               if (lastExtracted.text === candidate) {
                 if (Date.now() - stableSince >= requiredStableMs) {
                   // Recheck attribution after attribute-only DOM updates.
