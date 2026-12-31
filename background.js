@@ -371,6 +371,13 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.status === 'loading') {
     // Do NOT wipe lastQuestionByTab on transient SPA/subframe loading events (prevents silent permanent stalls!)
   }
+  if (changeInfo.status === 'complete' && settings.enabled && isAutoMode()) {
+    chrome.tabs.get(tabId).then((t) => {
+      if (t && !t.discarded && isQuizUrl(t.url)) {
+        prewarmAiTab().catch(() => {});
+      }
+    }).catch(() => {});
+  }
   if (typeof changeInfo.url === 'string') {
     if (isQuizUrl(changeInfo.url)) {
       const nextPath = getUrlPathname(changeInfo.url);
@@ -673,7 +680,7 @@ async function cdpEnter(tabId) {
   }
 }
 
-async function cdpDrag(tabId, x0, y0, x1, y1, steps = 8, holdMs = 35, stepMs = 12, holdEndMs = 40) {
+async function cdpDrag(tabId, x0, y0, x1, y1, steps = 5, holdMs = 20, stepMs = 8, holdEndMs = 20) {
   let pressed = false;
   let lastX = x0;
   let lastY = y0;
@@ -1606,7 +1613,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           }
           state.seenFillBlanks.add(p.blankNumber);
           if (step.blankState === 'disabled') {
-            await sleep(60);
+            await sleep(25);
             continue;
           }
           if (step.opt && step.opt.alreadyPlacedOnly) {
@@ -1615,7 +1622,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           if (!step.opt) throw new Error(`Word button not found: "${p.optionText}"`);
           if (!step.opt.isSelected) {
             await cdpClick(tabId, step.opt.x, step.opt.y);
-            await sleep(6);
+            await sleep(4);
           }
           let blankTarget = (step.opt.isSelected || !step.opt.didScroll) ? step.blankPos : null;
           if (!blankTarget) {
@@ -1626,7 +1633,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
               break;
             }
             if (!br || br.state !== 'ready') {
-              await sleep(60);
+              await sleep(25);
               continue;
             }
             blankTarget = br;
@@ -1647,7 +1654,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           if (!optPos) throw new Error(`Word button not found: "${p.optionText}"`);
           if (!optPos.isSelected) {
             await cdpClick(tabId, optPos.x, optPos.y);
-            await sleep(35);
+            await sleep(15);
           }
           const blankRes = await execInTab(tabId, getExactButtonState, [`___ ${p.blankNumber}`, true]);
           if (blankRes && blankRes.state === 'card-missing') throw new Error('Question card disappeared during fill.');
@@ -1661,7 +1668,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           await cdpClick(tabId, blankRes.x, blankRes.y);
         }
 
-        const verified = await watchInTab(tabId, 'blank', p.blankNumber, attempt === 0 ? 420 : 500, shouldStop);
+        const verified = await watchInTab(tabId, 'blank', p.blankNumber, attempt === 0 ? 260 : 320, shouldStop);
         if (verified === 'card-missing') throw new Error('Question card disappeared during fill.');
         filled = verified === 'filled';
       }
@@ -1696,7 +1703,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           state.lastPairBeforeDrops.set(pairKey, beforeDrops);
           if (!step.opt.isSelected) {
             await cdpClick(tabId, step.opt.x, step.opt.y);
-            await sleep(6);
+            await sleep(4);
           }
           let dropTarget = ((step.opt.isSelected || !step.opt.didScroll) && step.drop.inView) ? step.drop : null;
           if (!dropTarget) {
@@ -1726,7 +1733,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           if (!optPos) throw new Error(`Match option not found: "${pair.optionText}"`);
           if (!optPos.isSelected) {
             await cdpClick(tabId, optPos.x, optPos.y);
-            await sleep(35);
+            await sleep(15);
           }
           const dropPos = await execInTab(tabId, getMatchDropCoords, [pair.rowText, pair.rowIndex, totalRows]);
           if (!dropPos) {
@@ -1744,7 +1751,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           await cdpClick(tabId, dropPos.x, dropPos.y);
         }
 
-        const verified = await watchInTab(tabId, 'match-drop', beforeDrops, attempt === 0 ? 420 : 500, shouldStop);
+        const verified = await watchInTab(tabId, 'match-drop', beforeDrops, attempt === 0 ? 260 : 320, shouldStop);
         placed = !!verified;
       }
       if (shouldStop()) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
@@ -1935,7 +1942,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       await verifyPage(true, submitPos);
       if (shouldStop()) { preNextWatchHandle?.cancel(); return; }
       submittedQuestionByTab.set(tabId, question.signature);
-      if (hasSessionStorage()) await chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) });
+      if (hasSessionStorage()) chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) }).catch(() => {});
       if (shouldStop()) { preNextWatchHandle?.cancel(); return; }
       await cdpClick(tabId, submitPos.x, submitPos.y);
     } catch (err) {
@@ -1979,7 +1986,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   // Confirm Next click actually took effect (cancelled immediately if NEW_QUESTION arrives!)
   if (shouldStop() || lastQuestionByTab.get(tabId)?.signature !== question.signature) return;
   let superseded = false;
-  const nextGoneHandle = createTabWatch(tabId, 'next-gone', currentQNum, 900, () => shouldStop() || superseded);
+  const nextGoneHandle = createTabWatch(tabId, 'next-gone', currentQNum, 450, () => shouldStop() || superseded);
   const myNextCancel = () => {
     superseded = true;
     nextGoneHandle.cancel();
@@ -3079,6 +3086,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const info = getProviderInfo(getActiveProviderId(s));
           const text = s.enabled ? `${info.short || info.label} ready` : `${info.short || info.label} selected — click Start Auto.`;
           emitStatus({ step: 'idle', text, error: '', startedAt: null, frozenMs: null });
+          if (s.enabled && isAutoMode(s)) {
+            prewarmAiTab(getActiveProviderId(s), s.customAiUrl).catch(() => {});
+          }
         }
         sendResponse({ ok: true, settings: s });
       });

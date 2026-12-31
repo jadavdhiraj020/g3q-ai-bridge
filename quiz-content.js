@@ -1518,7 +1518,7 @@
     pollIntervalId = setInterval(() => {
       if (tornDown || (document.hidden && !settings.enabled)) return;
       runCheck();
-    }, 1000);
+    }, 350);
   };
   startObserver();
 })();

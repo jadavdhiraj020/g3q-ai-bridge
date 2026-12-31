@@ -1635,7 +1635,7 @@
                       ? 40
                       : explicitDone
                         ? (adapter.preferStableMs || 55)
-                        : (adapter.fallbackStableMs || 160);
+                        : (adapter.fallbackStableMs || 90);
               if (lastExtracted.text === candidate) {
                 if (Date.now() - stableSince >= requiredStableMs) {
                   // Recheck attribution after attribute-only DOM updates.
