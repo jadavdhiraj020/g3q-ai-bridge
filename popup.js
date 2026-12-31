@@ -26,6 +26,9 @@ const secondaryCustomUrlMsg = document.getElementById('secondaryCustomUrlMsg');
 const secondaryAiLabel = document.getElementById('secondaryAiLabel');
 const secondaryChatBadge = document.getElementById('secondaryChatBadge');
 const openSecondaryAiBtn = document.getElementById('openSecondaryAiBtn');
+const afterFill = document.getElementById('afterFill');
+const autoCopy = document.getElementById('autoCopy');
+const stopToChange = document.getElementById('stopToChange');
 const dualModeRow = document.getElementById('dualModeRow');
 const dualMode = document.getElementById('dualMode');
 const dualTip = document.getElementById('dualTip');
@@ -275,6 +278,10 @@ function updateDraftControls() {
   const providerSettled = lastState && currentSettings && !pendingWrites && !choosingProvider && !choosingSecondary
     && getEffectiveProvider(currentSettings) === providerEl.value
     && (!lastState.aiProvider || lastState.aiProvider === providerEl.value);
+  afterFill.disabled = !providerSettled || en || togglePending ||
+    (isClipboard && ['filling', 'checking'].includes(lastState?.status?.step));
+  stopToChange.hidden = !en;
+  autoCopy.disabled = !providerSettled || togglePending;
   startBtn.disabled = togglePending || en || isClipboard || dirty || secondaryDirty || !providerSettled;
   stopBtn.disabled = togglePending || !en;
   restartBtn.disabled = togglePending || isClipboard || dirty || secondaryDirty || (!en && !providerSettled);
@@ -501,6 +508,9 @@ function render(state) {
 
   if (providerEl.value !== effectiveProvider) providerEl.value = effectiveProvider;
 
+  afterFill.value = currentSettings.autoSubmit === false ? 'review' :
+    currentSettings.autoNext === false ? 'submit' : 'next';
+  autoCopy.checked = currentSettings.autoCopy !== false;
   renderAiConnection(state, effectiveProvider);
   renderSecondaryConnection(state, effectiveProvider);
   updateDraftControls();
@@ -909,6 +919,12 @@ openAiBtn.addEventListener('click', () => {
     refresh();
   });
 });
+
+afterFill.addEventListener('change', () => {
+  const mode = afterFill.value;
+  update({ autoSubmit: mode !== 'review', autoNext: mode === 'next' });
+});
+autoCopy.addEventListener('change', () => update({ autoCopy: autoCopy.checked }));
 
 dualMode?.addEventListener('change', () => {
   update({ fastDual: dualMode.value === 'fast' });

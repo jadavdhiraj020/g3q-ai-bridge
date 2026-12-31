@@ -17,10 +17,10 @@ Extract **g3q-ai-bridge.zip** and keep the folder containing `manifest.json`. Ea
 3. Click the **G3Q AI Bridge** toolbar icon:
    - **Pick AI:** `Google AI Mode (Fast)` (`google.com` & `google.co.in`), `ChatGPT` (default, `chatgpt.com`), `DeepSeek`, `Claude`, `Gemini`, `Perplexity`, `Custom AI URL…` (e.g. `https://grok.com`, `https://chat.qwen.ai`, `http://localhost:3000`), or `Clipboard / AI Sidebar`.
    - Grant access if prompted. For a custom site, enter its URL and click **Save & Connect**. Use **Open** to sign in first if needed.
-   - Check the summary above **Start Auto**. By default the extension fills, submits and advances. Turn off **Auto-submit** under **More options** to review each answer, or turn off **Auto-next** to advance manually.
+   - Choose **After filling** before starting. The default is **Submit and go to next**. Use **Review before submitting** for manual review or **Submit and wait** to advance yourself.
    - For **Clipboard / AI Sidebar**, click **Copy Prompt**, paste into your AI, copy its answer, then click **Fill Answer** on the quiz.
-   - For AI tabs, click **Start Auto** and open a G3Q practice quiz. Auto reuses a compatible tab or opens a background tab beside the quiz when its location is known. If you pinned a tab and it disappears, choose another in the popup. Keep Chrome's debugging banner open so clicks and drags work.
-   - **Pause Auto** cancels pending work. Auto retries temporary failures and asks for clarification on conflicting English option labels. If the AI page reloads, Auto looks for the matching request ID and waits for a stable reply. Check the quiz and AI chat first if delivery or submission is uncertain. Pause before leaving the quiz if you want Auto off for the next one.
+   - For AI tabs, click **Start** and open a G3Q practice quiz. Auto reuses a compatible tab or opens a background tab beside the quiz when its location is known. If you pinned a tab and it disappears, choose another in the popup. Keep Chrome's debugging banner open so clicks and drags work.
+   - **Stop** cancels pending work. Auto retries temporary failures and asks for clarification on conflicting English option labels. If the AI page reloads, Auto looks for the matching request ID and waits for a stable reply. Check the quiz and AI chat first if delivery or submission is uncertain. Pause before leaving the quiz if you want Auto off for the next one.
 4. **Updating:** Click **Reload** (`↻`) on `chrome://extensions`, then press **F5** on open quiz and AI tabs.
 
 ### Choose speed or a second opinion
@@ -40,10 +40,10 @@ Up to 150 confirmed practice questions and answers are kept in Chrome session st
 ### Controls & Shortcuts
 | Control | Purpose |
 | --- | --- |
-| **On-screen HUD** *(Shadow DOM)* | Live step, `Q#/#`, question badge, timer, **Start/Pause/Stop**, **Copy**, **Fill**, and **Restart** |
-| **More options** *(collapsed by default)* | Toggle **Auto-copy**, **Auto-submit**, **Auto-next**, **Mode**, and **Min delay (sec)** |
-| **`Alt+Shift+C`** | Copy the active question prompt |
-| **`Alt+Shift+F`** | Fill the active question from the clipboard |
+| **On-screen HUD** | View progress, timing, answer source and score. Use **Copy Prompt** and **Fill Answer** in Clipboard mode. |
+| **After filling** | Choose review, submit only, or submit and advance. Stop Auto before changing this setting. |
+| **Copy new prompts when Auto is off** | Allow a new quiz question to replace the clipboard contents. |
+| **Alt+Z / Alt+X / Alt+C** | Start, stop, or restart Auto. |
 
 > **Note:** Browser security blocks extensions from reading *another* extension's side panel. For hands-free Auto mode, keep the AI open in a regular browser tab (side-by-side windows work great). Use **Clipboard / AI Sidebar** for sidebars.
 
@@ -79,7 +79,7 @@ background.js (trusted CDP mouse/drag events + post-action verification + Next)
 | `chatgpt-content.js` | Dedicated ChatGPT adapter (`chatgpt.com`), 2026 sibling `<h4>` DOM support, canvas/artifact/reasoning exclusions, `data-talvt-turn-state="complete"` instant wake, fast stability checks |
 | `shared/parser.js` | Loaded in quiz content script and via `importScripts` in `background.js` (also works in Node `vm` with `{ self: {} }` or `{ window: {} }`). Builds concise prompts, strips fences/citations/URLs/sources/superscripts, preserves negations (`non`, `without`, Gujarati/Hindi) & symbols (`:`, `°`, `-5`, commas), two-pass exact-then-fuzzy matching |
 | `shared/providers.js` | Provider registry (`G3QProviders`), safe URL normalization (rejects `javascript:`, `ftp:`, `data:`, embedded creds, MV3-unsupported IPv6 `[::1]`, `0.0.0.0`), match patterns, and tab scoring (`udm=50` AI Mode = 80–100, Images/Shopping/Login/Share/`/sorry/` = 0) |
-| `popup.html` / `popup.js` | Compact popup (`Pick AI → Start Auto`), synchronous `chrome.permissions.request()` inside user gestures, Custom AI URL presets & validation, live status card mirroring the HUD, collapsible `More options` |
+| `popup.html` / `popup.js` | Compact popup (`Pick AI → Start`), synchronous `chrome.permissions.request()` inside user gestures, Custom AI URL presets & validation, live status card mirroring the HUD, `After filling` selector |
 | `tests/` | Node and Playwright verification suites plus the `tests/_playwright.cjs` loader |
 
 ---
@@ -100,7 +100,7 @@ Follow these invariants on every change so you never break live accuracy or safe
    - Keep Match Tier 3 positional fallback strictly gated to `sortedDrops.length === totalRows`.
    - Keep `stripQuotesAndStyle` protecting `__init__`, `- 5`, combining marks (`\p{M}`), decimal vs comma signatures (`numSepSig`), digit signatures (`digitSig`), and `:` / `°` operators.
    - When adding a new provider or selector, make sure code-block quiz answers (e.g. `.answer-thinking-quiz`, `JSON`, `SQL`, `Copy`, `Download`) are not accidentally stripped as UI chrome.
-6. **Keep popup selectors compatible:** `#mode` lives inside collapsed `<details id="moreOptions">` and stays synced with `#provider`.
+6. **Keep popup selectors compatible:** `#provider` determines the mode. `#afterFill` updates `autoSubmit` and `autoNext` together.
 7. **Always keep `shared/parser.js` Node-VM compatible:** Wrap in `(function (root) { ... })(typeof self !== 'undefined' ? self : window);` with zero browser-only globals during module load.
 8. **Always keep `quiz-content.js` reload-safe:** Guard async callbacks (`storage.local.get`, `writeClipboard`, `sendResponse`, `ensureWidget`, `updateStatus`, `checkForNewQuestion`) with `if (tornDown) return;`.
 9. **Check `background.js` debugger lifecycle:** Keep the quiz tab debugger attached while Auto stays enabled across Q1→Q15 (big speed win), and always detach on `SET_ENABLED: false`, `QUIZ_RESULT_PAGE`, leaving the quiz URL, discard, tab close, or fatal error.

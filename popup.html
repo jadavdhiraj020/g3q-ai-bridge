@@ -309,6 +309,17 @@
     </div>
   </div>
 
+  <div class="card">
+    <label class="field-label" for="afterFill">After filling</label>
+    <select id="afterFill" class="ai-select" disabled>
+      <option value="review">Review before submitting</option>
+      <option value="submit">Submit and wait</option>
+      <option value="next">Submit and go to next</option>
+    </select>
+    <div class="dual-tip" id="stopToChange" hidden>Stop Auto to change this setting.</div>
+    <div class="dual-tip"><label><input type="checkbox" id="autoCopy" disabled> Copy new prompts when Auto is off</label></div>
+  </div>
+
   <div class="action-row" role="group" aria-label="Auto controls">
     <button id="startBtn" class="action" type="button" title="Start Auto (Alt+Z)" aria-keyshortcuts="Alt+Z" disabled>Start (Alt+Z)</button>
     <button id="stopBtn" class="action" type="button" title="Stop Auto (Alt+X)" aria-keyshortcuts="Alt+X" disabled>Stop (Alt+X)</button>

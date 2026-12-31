@@ -14,6 +14,10 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
         runtime: { id: 'test', sendMessage(msg, cb) {
           if (msg.type === 'GET_STATE' && !window.toggles.length) {
             cb({ settings: { ...settings }, aiProvider: 'chatgpt', aiTabOpen: false });
+          } else if (msg.type === 'UPDATE_SETTINGS') {
+            Object.assign(settings, msg.patch);
+            window.saved = { ...settings };
+            cb({ ok: true, settings: { ...settings } });
           } else if (msg.type === 'SET_ENABLED') {
             window.toggles.push(msg.enabled);
             cb({ ok: true, settings: { ...settings, enabled: msg.enabled } });
@@ -40,7 +44,16 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
     assert(await startBtn.isEnabled());
     assert(await stopBtn.isDisabled());
     assert(await restartBtn.isEnabled());
+    const mode = page.locator('#afterFill');
+    assert.equal(await mode.inputValue(), 'review');
+    for (const [value, submit, next] of [['submit', true, false], ['next', true, true], ['review', false, false]]) {
+      await mode.selectOption(value);
+      assert.deepEqual(await page.evaluate(() => [saved.autoSubmit, saved.autoNext]), [submit, next]);
+    }
+    await page.locator('#autoCopy').uncheck();
+    assert.equal(await page.evaluate(() => saved.autoCopy), false);
     await startBtn.click();
+    assert(await mode.isDisabled());
     assert(await startBtn.isDisabled());
     assert(await stopBtn.isEnabled());
     assert(await restartBtn.isEnabled());
@@ -63,7 +76,7 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
       step: 'error', manualReview: false, error: 'AI is unavailable'
     } } }, 'session'));
     assert.equal(await page.locator('#retryBtn').count(), 0);
-    console.log('PASS: simplified 3-button popup (Start, Stop, Restart) and removed extra options');
+    console.log('PASS: popup controls, all three submission modes and clipboard preference');
   } finally {
     await browser.close();
   }

@@ -2,7 +2,7 @@
 
 G3Q AI Bridge reads the current G3Q practice question, sends it to the AI chat you choose, and fills in the answer. It supports English, Gujarati and Hindi across multiple choice, true/false, fill in the blank, matching and reordering.
 
-**For your first question, turn off Auto-submit before clicking Start Auto.** The default settings submit the answer and move to the next question automatically. AI can make mistakes, so start by checking each answer yourself.
+**For your first question, choose Review before submitting under After filling.** The default settings submit the answer and move to the next question automatically. AI can make mistakes, so start by checking each answer yourself.
 
 Use the extension only where AI assistance is allowed. The selected AI service receives the question and answer choices. Avoid sending private information.
 
@@ -46,39 +46,37 @@ If your AI is only available in a browser sidebar, use the clipboard steps in se
 ## 5. Try your first question
 
 1. Return to the quiz tab and click the **G3Q AI Bridge** toolbar icon.
-2. Under **AI Provider**, choose the AI you opened. For the example above, choose **ChatGPT**. You can also choose Google AI Mode, DeepSeek, Claude, Gemini or Perplexity. For Google, choose **Google AI Mode (Fast)** and click **Open** to reach AI Mode.
+2. Under **Primary AI (Main)**, choose the AI you opened. For the example above, choose **ChatGPT**. You can also choose Google AI Mode, DeepSeek, Claude, Gemini or Perplexity. For Google, choose **Google AI Mode (Fast)** and click **Open** to reach AI Mode.
 3. If you see **Grant Access**, check the website name before granting permission. For **Custom AI URL…**, enter the chat website’s address and click **Save & Connect**.
 4. **Connected** means the extension found a tab. Click **Focus** to inspect it. If several chats are listed, select the one you want. If none is open, click **Open** to sign in first, or let Auto open a tab when it detects a question.
-5. Open **More options** and turn **Auto-submit** off. Look for **Fill only** above the start button. **Auto-next after submit** will also be disabled.
-6. Click **Start Auto**. If a browser banner says the extension “started debugging this browser,” leave it open while using Auto. The extension uses this browser feature to click and drag quiz items.
+5. Select **Review before submitting** under **After filling**. If you only want one provider to see the question, set **Second AI** to **Off**. With two providers, **Verify** waits up to 6.5 seconds after the first usable reply. **Fast** waits up to 0.35 seconds and may miss a correction.
+6. Click **Start**. If a browser banner says the extension “started debugging this browser,” leave it open while using Auto. The extension uses this browser feature to click and drag quiz items.
 7. Watch the small panel on the quiz page. You should see **Waiting for…** followed by **Filling…**. Avoid switching conversations, editing the AI message or clicking answers while it works.
-8. Check the filled answer. If you need to correct it, click **Pause Auto** first. Click **Submit**, then **Next** on the quiz. If Auto is still on, it will detect the next question. If you paused, click **Start Auto** to resume.
+8. Check the filled answer. If you need to correct it, click **Stop** first. Click **Submit**, then **Next** on the quiz. If Auto is still on, it will detect the next question. If you paused, click **Start** to resume.
 
 ## 6. Choose how much to automate
 
-Open **More options** in the popup.
+Stop Auto, then choose **After filling** in the popup. This also controls clipboard answers.
 
-| What you want | Auto-submit | Auto-next after submit |
-|---|---|---|
-| Review every answer and click Submit and Next yourself | Off | Disabled |
-| Submit automatically and wait for you to click Next | On | Off |
-| Fill, submit and advance automatically | On | On |
+| Setting | What happens |
+|---|---|
+| Review before submitting | Check the answer and click Submit and Next yourself. |
+| Submit and wait | The extension submits. You click Next. |
+| Submit and go to next | The extension submits and advances. This is the default. |
 
-**Min time before submit (sec)** sets the minimum wait before automatic submission. To guarantee time for review, keep **Auto-submit** off.
-
-To stop, click **Pause Auto** in the popup or **Pause** on the quiz panel. Pausing cannot undo a message already sent or an answer already submitted. Check that Auto is off when you finish a quiz.
+**Stop** cancels pending work. It cannot undo a message or submission already sent. If the two AIs disagree and a recheck cannot resolve it, review the answer on the quiz before submitting.
 
 ## 7. Use Clipboard / AI Sidebar
 
 The clipboard holds the last thing you copied. In this mode, you move the question and answer between the quiz and the AI yourself.
 
-1. Choose **Clipboard / AI Sidebar** under **AI Provider**. Check that **Auto-submit** is off.
-2. On the quiz tab, click **Copy Prompt** in the popup. This copies the question and the instructions for the AI.
+1. Choose **Clipboard / AI Sidebar** under **Primary AI (Main)**. Choose **Review before submitting**.
+2. On the quiz tab, expand the quiz panel and click **Copy Prompt**. This copies the question and the instructions for the AI.
 3. Paste the text into your AI chat or sidebar and send it. Wait for the full reply, then copy the answer.
 4. Return to the **same question** and click **Fill Answer**. If the browser asks for clipboard access, check the site before allowing it.
 5. Review the answer, click **Submit** and move to the next question. Repeat as needed.
 
-The quiz panel calls these buttons **Copy** and **Fill**. To prevent new questions from replacing something else you copied, turn off **Auto-copy when AI Auto is off**.
+To prevent new questions from replacing something else you copied, turn off **Copy new prompts when Auto is off**.
 
 ## 8. If something goes wrong
 
@@ -93,8 +91,8 @@ The quiz panel calls these buttons **Copy** and **Fill**. To prevent new questio
 
 ## 9. Update, disable or remove
 
-- **Update** — Pause Auto. Download and extract the latest ZIP. Replace the files inside the original installation folder with the new files. On the browser’s Extensions page, click **Reload ↻** on G3Q AI Bridge. Refresh both the quiz and AI tabs.
+- **Update** — Stop Auto. Download and extract the latest ZIP. Replace the files inside the original installation folder with the new files. On the browser’s Extensions page, click **Reload ↻** on G3Q AI Bridge. Refresh both the quiz and AI tabs.
 - **Disable temporarily** — On the Extensions page, switch G3Q AI Bridge off.
 - **Remove completely** — On the Extensions page, click **Remove** and confirm. You can then delete the extracted folder.
 
-**Next time** — Open your quiz and AI chat → check the provider and submission settings → click **Start Auto** → pause when finished.
+**Next time** — Open your quiz and AI chat → check the provider and submission settings → click **Start** → pause when finished.
