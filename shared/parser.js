@@ -294,7 +294,7 @@
 
   function formatPrompt(q) {
     const lines = [
-      'Think twice silently and recheck once (this question only, never repeat a previous answer): verify exact fact, figure, unit, date, year, and negation. Reply INSTANTLY in ONE plain-text code block only. Do not restate the question. Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text.',
+      'Reply immediately with the accurate, correct answer in ONE plain-text code block only (this question only, never repeat a previous answer). Do not restate the question. Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text.',
       `Format: ${buildFormatSpec(q)}`,
       `Type: ${q.type}`,
       `Q: ${q.question}`
@@ -306,12 +306,28 @@
 
   function formatFollowUpPrompt(q) {
     const lines = [
-      'New question only. Check exact fact/number/unit/date/negation silently; reply INSTANTLY in ONE code block only (no explanation/added [1]/URL/Source:, keep literal text).',
+      'New question only. Give the accurate, correct answer immediately in ONE code block only (no explanation/added [1]/URL/Source:, keep literal text).',
       `Format: ${buildFormatSpec(q)}`,
       `Type: ${q.type}`,
       `Q: ${q.question}`
     ];
     appendPromptLists(lines, q);
+    if (hasIndicScript(q)) lines.push(buildScriptRule(q));
+    return lines.join('\n');
+  }
+
+  function buildFallbackPrompt(q, parsedA, parsedB) {
+    const ansA = formatParsedForVerify(q, parsedA);
+    const ansB = formatParsedForVerify(q, parsedB);
+    const lines = [
+      'Two quick answers disagreed. Use web research if available and think deeply to verify the exact official fact, date, FY year, figure, unit, negation, and order. Return ONLY the single final verified answer in ONE plain-text code block (no explanation, no added [1]/URL/Source:, keep literal text).',
+      `Format: ${buildFormatSpec(q)}`,
+      `Type: ${q.type}`,
+      `Q: ${q.question}`
+    ];
+    appendPromptLists(lines, q);
+    if (ansA) lines.push(`Candidate A:\n${ansA}`);
+    if (ansB) lines.push(`Candidate B:\n${ansB}`);
     if (hasIndicScript(q)) lines.push(buildScriptRule(q));
     return lines.join('\n');
   }
@@ -396,10 +412,10 @@
 
   function buildMasterPrompt() {
     return [
-      'English quiz questions (including Gujarat/India GK & govt schemes), one at a time. Each is brand new — never repeat a previous answer.',
-      'Think twice silently: check exact official facts, dates, FY years, numbers, units (crore/lakh/million/GW), locations, and negations (not/no/false/only). Reply INSTANTLY in ONE plain-text code block only.',
+      'English quiz questions, one at a time. Each is brand new — never repeat a previous answer.',
+      'Give the accurate, correct answer immediately in ONE plain-text code block only.',
       'No reasoning, explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text. Do not restate the question.',
-      'Copy option/row text verbatim. Fill/Match: match by meaning and unit, no swaps. Reorder: plan → approve → implement → impact; ASCII digits only.',
+      'Copy option/row text verbatim. Reorder: ASCII digits only.',
       '',
       'Examples:',
       '',
@@ -1894,6 +1910,7 @@
     formatFollowUpPrompt,
     formatParsedForVerify,
     buildVerifyPrompt,
+    buildFallbackPrompt,
     isSameParsedAnswer,
     buildRetryPrompt,
     buildMasterPrompt,

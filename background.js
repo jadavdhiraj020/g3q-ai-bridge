@@ -5,6 +5,8 @@ const DEFAULT_SETTINGS = {
   mode: 'auto-chatgpt', // 'auto-chatgpt' | 'clipboard-only'
   provider: 'chatgpt', // 'google-ai' | 'chatgpt' | 'deepseek' | 'claude' | 'gemini' | 'perplexity' | 'custom' | 'clipboard'
   customAiUrl: '',
+  secondaryProvider: 'google-ai', // 'none' | any AI provider except 'clipboard'
+  secondaryCustomAiUrl: '',
   autoCopy: true,
   autoSubmit: true,
   autoNext: true,
@@ -22,6 +24,7 @@ let settings = { ...DEFAULT_SETTINGS };
 let lastQuizTabId = null;
 let lastChatGptTabId = null;
 const lastAiTabIdByProvider = new Map();
+const lastSecondaryTabIdByProvider = new Map();
 const masterPromptSentByTab = new Map();
 const masterPromptPromises = new Map();
 const activeBridgePorts = new Map();
@@ -31,6 +34,7 @@ let activeRunSig = null;
 let activeRunCanAdoptReload = false;
 let activeInputRun = null;
 let activeAiTabId = null;
+const activeAiTabIds = new Set();
 const lastQuestionByTab = new Map();
 const rememberedReorderModeByTab = new Map();
 // A submitted question stays protected across retries, including ambiguous CDP errors.
@@ -318,6 +322,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     stopActiveAiIfOpen();
   }
   if (tabId === activeAiTabId) activeAiTabId = null;
+  activeAiTabIds.delete(tabId);
   masterPromptSentByTab.delete(tabId);
   if (typeof googleFallbackPrimes !== 'undefined') googleFallbackPrimes.delete(tabId);
   if (lastQuizTabId === tabId) {
@@ -326,6 +331,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   if (lastChatGptTabId === tabId) setLastChatGptTabId(null);
   for (const [provId, mappedId] of lastAiTabIdByProvider.entries()) {
     if (mappedId === tabId) setLastAiTabId(provId, null);
+  }
+  for (const [provId, mappedId] of lastSecondaryTabIdByProvider.entries()) {
+    if (mappedId === tabId) lastSecondaryTabIdByProvider.delete(provId);
   }
   pendingByTab.delete(tabId);
 });
@@ -428,12 +436,19 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
         if (attachedTabs.has(tabId)) detachTab(tabId);
       }
     }
+    for (const [provId, mappedId] of lastSecondaryTabIdByProvider.entries()) {
+      if (mappedId === tabId && P && !P.urlMatchesProvider(changeInfo.url, provId, settings.secondaryCustomAiUrl)) {
+        lastSecondaryTabIdByProvider.delete(provId);
+      }
+    }
   }
 });
 
 function stopActiveAiIfOpen() {
-  if (activeAiTabId != null) {
-    chrome.tabs.sendMessage(activeAiTabId, { type: 'STOP_CHATGPT' }).catch(() => {});
+  const ids = new Set(activeAiTabIds);
+  if (activeAiTabId != null) ids.add(activeAiTabId);
+  for (const tid of ids) {
+    chrome.tabs.sendMessage(tid, { type: 'STOP_CHATGPT' }).catch(() => {});
   }
 }
 
@@ -459,6 +474,25 @@ function sanitizeSettings(raw, fallback = DEFAULT_SETTINGS) {
       const normRes = P.normalizeCustomUrl(trimmed);
       if (normRes && normRes.ok) out.customAiUrl = normRes.url;
     }
+  }
+  if (typeof raw.secondaryCustomAiUrl === 'string') {
+    const trimmed = raw.secondaryCustomAiUrl.trim();
+    if (!trimmed) {
+      out.secondaryCustomAiUrl = '';
+    } else if (P && typeof P.normalizeCustomUrl === 'function') {
+      const normRes = P.normalizeCustomUrl(trimmed);
+      if (normRes && normRes.ok) out.secondaryCustomAiUrl = normRes.url;
+    }
+  }
+  if (typeof raw.secondaryProvider === 'string') {
+    if (raw.secondaryProvider === 'none') {
+      out.secondaryProvider = 'none';
+    } else if (raw.secondaryProvider !== 'clipboard' && P && P.getProvider(raw.secondaryProvider)) {
+      out.secondaryProvider = raw.secondaryProvider;
+    }
+  }
+  if (out.secondaryProvider === 'clipboard' || !out.secondaryProvider) {
+    out.secondaryProvider = 'none';
   }
   const hasExplicitProvider = typeof raw.provider === 'string' && !!(P && P.getProvider(raw.provider));
   const hasExplicitMode = typeof raw.mode === 'string' && VALID_MODES.has(raw.mode);
@@ -2367,9 +2401,11 @@ async function hasHostPermissionForProvider(providerId, customAiUrl) {
   }
 }
 
-async function findAiTab(providerId = getActiveProviderId(), customAiUrl = settings.customAiUrl, choices = null) {
+async function findAiTab(providerId = getActiveProviderId(), customAiUrl = settings.customAiUrl, choices = null, excludeTabIds = null, role = 'primary') {
   const info = getProviderInfo(providerId);
   if (!info || info.isClipboard) return null;
+  const isSecondary = role === 'secondary';
+  const excluded = (tabId) => !!(excludeTabIds && excludeTabIds.has(tabId));
 
   const matchesProvider = (url) => {
     if (!url) return false;
@@ -2392,19 +2428,24 @@ async function findAiTab(providerId = getActiveProviderId(), customAiUrl = setti
 
   // Fast path: check remembered/selected tab directly before full tabs.query sweep!
   if (!choices) {
-    const sel = selectedTabs.get(info.id);
-    if (sel === MISSING_TAB) return null;
-    const fastId = sel ?? getLastAiTabId(info.id);
-    if (fastId != null && fastId >= 0) {
+    const sel = isSecondary ? null : selectedTabs.get(info.id);
+    if (!isSecondary && sel === MISSING_TAB) return null;
+    const fastId = isSecondary
+      ? (lastSecondaryTabIdByProvider.get(info.id) ?? null)
+      : (sel ?? getLastAiTabId(info.id));
+    if (fastId != null && fastId >= 0 && !excluded(fastId)) {
       try {
         const t = await chrome.tabs.get(fastId);
         const u = t && (t.url || t.pendingUrl || '');
         if (t && (sel != null || !t.discarded) && matchesProvider(u) && scoreTab({ ...t, url: u }) > 0) {
-          if (!t.discarded) setLastAiTabId(info.id, t.id);
+          if (!t.discarded) {
+            if (isSecondary) lastSecondaryTabIdByProvider.set(info.id, t.id);
+            else setLastAiTabId(info.id, t.id);
+          }
           return t;
         }
       } catch {}
-      if (sel != null) return null;
+      if (!isSecondary && sel != null) return null;
     }
   }
 
@@ -2420,8 +2461,8 @@ async function findAiTab(providerId = getActiveProviderId(), customAiUrl = setti
     }
   }
   if (!tabs.length) {
-    const rememberedId = getLastAiTabId(info.id);
-    if (rememberedId != null) {
+    const rememberedId = isSecondary ? (lastSecondaryTabIdByProvider.get(info.id) ?? null) : getLastAiTabId(info.id);
+    if (rememberedId != null && !excluded(rememberedId)) {
       try {
         const t = await chrome.tabs.get(rememberedId);
         const u = t && (t.url || t.pendingUrl || '');
@@ -2430,7 +2471,7 @@ async function findAiTab(providerId = getActiveProviderId(), customAiUrl = setti
     }
   }
   const scored = tabs
-    .filter((t) => matchesProvider(t.url || t.pendingUrl || ''))
+    .filter((t) => !excluded(t.id) && matchesProvider(t.url || t.pendingUrl || ''))
     .map((t) => ({ tab: t, score: scoreTab({ ...t, url: t.url || t.pendingUrl || '' }) }))
     .filter((entry) => entry.score > 0);
   if (!scored.length) {
@@ -2444,11 +2485,16 @@ async function findAiTab(providerId = getActiveProviderId(), customAiUrl = setti
     }
   }
   // A closed selection must never silently redirect prompts into a different conversation.
-  const selected = selectedTabs.get(info.id);
+  const selected = isSecondary ? null : selectedTabs.get(info.id);
   const best = selected == null ? scored[0].tab : scored.find(({ tab }) => tab.id === selected)?.tab;
   if (!best) return null;
-  if (best && !best.discarded) setLastAiTabId(info.id, best.id);
-  else setLastAiTabId(info.id, null);
+  if (isSecondary) {
+    if (!best.discarded) lastSecondaryTabIdByProvider.set(info.id, best.id);
+    else lastSecondaryTabIdByProvider.delete(info.id);
+  } else {
+    if (best && !best.discarded) setLastAiTabId(info.id, best.id);
+    else setLastAiTabId(info.id, null);
+  }
   return best;
 }
 
@@ -2852,7 +2898,8 @@ function primeAiTabIfNeeded(aiTab, info, customAiUrl, isCancelled = null) {
   return p;
 }
 
-async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerId = getActiveProviderId(), customAiUrl = settings.customAiUrl, opts = {}) {
+async function ensureRoleAiTab(role, providerId, customAiUrl, excludeTabIds = null, isCancelled = null, quietStatus = false) {
+  const isSecondary = role === 'secondary';
   const info = getProviderInfo(providerId);
   const permOk = await hasHostPermissionForProvider(info.id, customAiUrl);
   if (!permOk) {
@@ -2860,24 +2907,31 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
     e.fatal = true;
     throw e;
   }
-  let aiTab = await findAiTab(info.id, customAiUrl);
-  if (isCancelled && isCancelled()) {
-    const e = new Error('Cancelled');
-    e.cancelled = true;
-    throw e;
-  }
+  let aiTab = await findAiTab(info.id, customAiUrl, null, excludeTabIds, role);
+  if (isCancelled && isCancelled()) throw Object.assign(new Error('Cancelled'), { cancelled: true });
   if (!aiTab) {
-    if (selectedTabs.has(info.id)) {
+    if (!isSecondary && selectedTabs.has(info.id)) {
       throw Object.assign(new Error('Selected AI tab is unavailable. Choose another tab in the popup.'), { fatal: true });
     }
     const url = info.isCustom ? P.normalizeCustomUrl(customAiUrl)?.url : info.launchUrl;
     if (!url || !P.scoreTabForProvider(url, info.id, customAiUrl)) {
       throw new Error('Check the AI URL in the popup.');
     }
-    emitStatus({ step: 'asking', text: `Opening ${info.short || info.label}…` });
+    if (!quietStatus) emitStatus({ step: 'asking', text: `Opening ${info.short || info.label}…` });
     aiTab = await chrome.tabs.create({ url, active: false });
-    setLastAiTabId(info.id, aiTab.id);
+    if (isSecondary) lastSecondaryTabIdByProvider.set(info.id, aiTab.id);
+    else setLastAiTabId(info.id, aiTab.id);
   }
+  return aiTab;
+}
+
+async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerId = getActiveProviderId(), customAiUrl = settings.customAiUrl, opts = {}) {
+  const role = opts?.role === 'secondary' ? 'secondary' : 'primary';
+  const isSecondary = role === 'secondary';
+  const info = getProviderInfo(providerId);
+  let aiTab = opts?.forcedTab
+    ? (await chrome.tabs.get(opts.forcedTab.id).catch(() => null)) || opts.forcedTab
+    : await ensureRoleAiTab(role, info.id, customAiUrl, opts?.excludeTabIds || null, isCancelled, !!opts?.quietStatus);
   if (aiTab.discarded) {
     await chrome.tabs.reload(aiTab.id).catch(() => {});
     const woke = await waitForTabComplete(aiTab.id, 10000, isCancelled);
@@ -2894,14 +2948,15 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
   if (currentTab.pendingUrl || !P.scoreTabForProvider(currentTab.url, info.id, customAiUrl)) {
     throw new Error('AI tab changed or requires sign-in. Check the tab and retry.');
   }
-  activeAiTabId = aiTab.id;
+  activeAiTabIds.add(aiTab.id);
+  if (!isSecondary) activeAiTabId = aiTab.id;
   try {
     const primeKey = getMasterPromptKey(currentTab.url);
     const wasAlreadyPrimed = masterPromptSentByTab.get(aiTab.id) === primeKey;
     if (info.id !== 'chatgpt' && typeof self.G3QBridgeParser?.buildMasterPrompt === 'function' &&
         !wasAlreadyPrimed &&
         !(info.id === 'google-ai' && googleFallbackPrimes.get(aiTab.id) === primeKey)) {
-      emitStatus({ step: 'asking', text: `Priming ${info.short || info.label}…` });
+      if (!opts?.quietStatus) emitStatus({ step: 'asking', text: `Priming ${info.short || info.label}…` });
       await primeAiTabIfNeeded(currentTab, info, customAiUrl, isCancelled);
     }
     const effectivePrompt = (wasAlreadyPrimed && opts?.preferShortFollowUp && opts?.question &&
@@ -2925,7 +2980,8 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
     }
     return res.answer;
   } finally {
-    if (activeAiTabId === aiTab.id) activeAiTabId = null;
+    activeAiTabIds.delete(aiTab.id);
+    if (!isSecondary && activeAiTabId === aiTab.id) activeAiTabId = null;
   }
 }
 
@@ -2986,6 +3042,22 @@ async function prewarmAiTab(providerId = null, customAiUrl = null, opts = {}) {
       prewarmPromise = null;
     }
   })();
+  // Also pre-warm Secondary AI tab in parallel without blocking Primary.
+  if (settings.secondaryProvider && settings.secondaryProvider !== 'none' && isAutoMode() && (allowWhenDisabled || settings.enabled)) {
+    (async () => {
+      try {
+        const secId = settings.secondaryProvider;
+        const secUrl = settings.secondaryCustomAiUrl || '';
+        const secInfo = getProviderInfo(secId);
+        if (!secInfo || secInfo.isClipboard) return;
+        const secPerm = await hasHostPermissionForProvider(secId, secUrl);
+        if (!secPerm) return;
+        const primaryTab = await findAiTab(providerId || getActiveProviderId(), customAiUrl ?? settings.customAiUrl).catch(() => null);
+        const exclude = primaryTab?.id != null ? new Set([primaryTab.id]) : null;
+        await ensureRoleAiTab('secondary', secId, secUrl, exclude, () => !isAutoMode() || debuggerCanceled, true).catch(() => {});
+      } catch {}
+    })();
+  }
   return prewarmPromise;
 }
 
@@ -3043,8 +3115,9 @@ async function selectAiTab(provider, tabId, opening = false) {
   return { ok: true };
 }
 
-async function openOrFocusAiTab(providerId, customAiUrlOverride, fresh = false) {
+async function openOrFocusAiTab(providerId, customAiUrlOverride, fresh = false, role = 'primary', excludeTabId = null) {
   await stateReady;
+  const isSecondary = role === 'secondary';
   const provId = providerId && P && P.getProvider(providerId) ? providerId : getActiveProviderId();
   const info = getProviderInfo(provId);
   if (!info || info.isClipboard) {
@@ -3055,7 +3128,7 @@ async function openOrFocusAiTab(providerId, customAiUrlOverride, fresh = false) 
   if (info.isCustom) {
     const raw = (typeof customAiUrlOverride === 'string' && customAiUrlOverride.trim())
       ? customAiUrlOverride
-      : (typeof customAiUrlOverride === 'string' ? '' : settings.customAiUrl);
+      : (typeof customAiUrlOverride === 'string' ? '' : (isSecondary ? settings.secondaryCustomAiUrl : settings.customAiUrl));
     if (!raw || !raw.trim()) {
       return { ok: false, error: 'Enter your Custom AI URL (e.g. https://chat.deepseek.com or http://localhost:3000) first.' };
     }
@@ -3082,8 +3155,9 @@ async function openOrFocusAiTab(providerId, customAiUrlOverride, fresh = false) 
     };
   }
 
-  if (fresh) await selectAiTab(provId, null, true);
-  const existing = fresh ? null : await findAiTab(provId, targetUrl);
+  if (!isSecondary && fresh) await selectAiTab(provId, null, true);
+  const excludeSet = excludeTabId != null ? new Set([Number(excludeTabId)]) : null;
+  const existing = fresh ? null : await findAiTab(provId, targetUrl, null, excludeSet, role);
   if (existing) {
     try {
       await chrome.tabs.update(existing.id, { active: true });
@@ -3097,12 +3171,16 @@ async function openOrFocusAiTab(providerId, customAiUrlOverride, fresh = false) 
     } catch {}
   }
 
-  if (!fresh && selectedTabs.has(provId)) await selectAiTab(provId, null, true);
+  if (!isSecondary && !fresh && selectedTabs.has(provId)) await selectAiTab(provId, null, true);
   const created = await chrome.tabs.create({ url: targetUrl, active: true });
-  if (created?.id != null && (fresh || selectedTabs.has(provId))) {
-    await rememberTabChoice(provId, created.id);
+  if (isSecondary) {
+    if (created && created.id != null) lastSecondaryTabIdByProvider.set(provId, created.id);
+  } else {
+    if (created?.id != null && (fresh || selectedTabs.has(provId))) {
+      await rememberTabChoice(provId, created.id);
+    }
+    if (created && created.id != null) setLastAiTabId(provId, created.id);
   }
-  if (created && created.id != null) setLastAiTabId(provId, created.id);
   return { ok: true, tabId: created?.id ?? null, reused: false };
 }
 
@@ -3280,9 +3358,22 @@ async function handleAutoQuestion(tabId, question) {
         await emitStatus({ progress, qType, startedAt, frozenMs: null, aiMs: 0, fillMs: null,
           step: 'filling', text: 'Using quiz correction…', error: '' }, tabId);
       } else {
+        const secProvId = (!isRetry && settings.secondaryProvider && settings.secondaryProvider !== 'none' && settings.secondaryProvider !== 'clipboard')
+          ? settings.secondaryProvider
+          : null;
+        const secCustomUrl = settings.secondaryCustomAiUrl || '';
+        const secInfo = secProvId ? getProviderInfo(secProvId) : null;
+        const secPermOk = secInfo ? await hasHostPermissionForProvider(secInfo.id, secCustomUrl) : false;
+        const useDualAi = !!(secInfo && !secInfo.isClipboard && secPermOk &&
+          typeof self.G3QBridgeParser?.isSameParsedAnswer === 'function' &&
+          typeof self.G3QBridgeParser?.buildFallbackPrompt === 'function');
+        const secShort = secInfo ? (secInfo.short || secInfo.label || 'AI 2') : '';
+
         await emitStatus({
           step: isRetry ? 'retrying' : 'asking',
-          text: isRetry ? `${retryReason} · Retry ${4 - askRetriesLeft - parseRetriesLeft}/4 with ${provShort}…` : `Waiting for ${provShort}…`,
+          text: isRetry
+            ? `${retryReason} · Retry ${4 - askRetriesLeft - parseRetriesLeft}/4 with ${provShort}…`
+            : (useDualAi ? `Asking ${provShort} + ${secShort}…` : `Waiting for ${provShort}…`),
           error: '',
           progress,
           qType,
@@ -3292,52 +3383,155 @@ async function handleAutoQuestion(tabId, question) {
           fillMs: null
         }, tabId);
 
-        let rawAnswer;
         const askStartedAt = Date.now();
-        try {
-          rawAnswer = await askAiTab(promptToSend, stopFirst, isCancelled, provId, runCustomUrl, {
-            preferShortFollowUp: !isRetry && promptToSend === question.prompt,
-            question
-          });
-          lastAiMs = Date.now() - askStartedAt;
-        } catch (askErr) {
+        if (useDualAi) {
+          let tabA = null;
+          let tabB = null;
+          try {
+            tabA = await ensureRoleAiTab('primary', provId, runCustomUrl, null, isCancelled, true);
+            const excludeSet = tabA?.id != null ? new Set([tabA.id]) : null;
+            tabB = await ensureRoleAiTab('secondary', secInfo.id, secCustomUrl, excludeSet, isCancelled, true).catch(() => null);
+          } catch (prepErr) {
+            if (isCancelled()) return;
+            if (askRetriesLeft <= 0 || prepErr.fatal) throw prepErr;
+            askRetriesLeft--;
+            retryReason = 'Opening AI tab';
+            await sleepUntilCancelled(300);
+            continue;
+          }
+          if (isCancelled()) return;
+
+          const pOpts = { preferShortFollowUp: promptToSend === question.prompt, question, forcedTab: tabA, quietStatus: true };
+          const sOpts = tabB ? { preferShortFollowUp: promptToSend === question.prompt, question, forcedTab: tabB, role: 'secondary', quietStatus: true } : null;
+          const [r1, r2] = await Promise.allSettled([
+            askAiTab(promptToSend, stopFirst, isCancelled, provId, runCustomUrl, pOpts),
+            tabB ? askAiTab(promptToSend, false, isCancelled, secInfo.id, secCustomUrl, sOpts) : Promise.reject(new Error('Secondary tab unavailable'))
+          ]);
           lastAiMs = Date.now() - askStartedAt;
           if (isCancelled()) return;
-          if (askErr.cancelled) {
-            throw new Error('AI request interrupted. Check the chat before retrying.');
+          adoptSameQuestionReload();
+          if (lastQuestionByTab.get(tabId)?.signature !== question.signature) {
+            if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
+            return;
           }
-          if (askErr.fatal || askRetriesLeft <= 0 || !askErr.retryable) throw askErr;
-          askRetriesLeft--;
-          const errText = String(askErr.message || '');
-          // Only send buildRetryPrompt when the AI actually started answering; keep original prompt for mount/transport errors!
-          const transportErr = /input box not found|input box refreshed|could not (?:enter|paste) prompt|message port closed|receiving end|could not establish connection|still stopping/i.test(errText);
-          retryReason = transportErr ? 'Waiting for the input box' : 'AI response interrupted';
-          if (!transportErr) {
-            promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, errText);
+
+          let p1 = null;
+          let p2 = null;
+          let p1ParseErr = null;
+          let p2ParseErr = null;
+          if (r1.status === 'fulfilled') {
+            try { p1 = self.G3QBridgeParser.parseAnswer(question, r1.value); } catch (e) { p1ParseErr = e; }
           }
-          stopFirst = /stream|timeout|timed\s*out|generating|busy|stopped|network|error/i.test(errText) && !transportErr;
-          await sleepUntilCancelled(transportErr ? (askRetriesLeft ? 300 : 1200) : 80);
-          continue;
-        }
+          if (r2.status === 'fulfilled') {
+            try { p2 = self.G3QBridgeParser.parseAnswer(question, r2.value); } catch (e) { p2ParseErr = e; }
+          }
 
-        if (isCancelled()) return;
-        adoptSameQuestionReload();
+          if (p1 && p2) {
+            if (self.G3QBridgeParser.isSameParsedAnswer(question, p1, p2)) {
+              // Fast consensus! Both AIs agree — fill immediately!
+              parsed = p1;
+            } else {
+              // Disagreement! Run ONE deep/web fallback prompt strictly on Primary AI (AI 1).
+              await emitStatus({
+                step: 'retrying',
+                text: `${provShort} ≠ ${secShort} · Deep check on ${provShort}…`,
+                error: '',
+                progress,
+                qType,
+                startedAt,
+                frozenMs: null,
+                aiMs: lastAiMs,
+                fillMs: null
+              }, tabId);
+              const fbStartedAt = Date.now();
+              try {
+                const fbPrompt = self.G3QBridgeParser.buildFallbackPrompt(question, p1, p2);
+                const fbRaw = await askAiTab(fbPrompt, false, isCancelled, provId, runCustomUrl, { forcedTab: tabA, quietStatus: true });
+                if (isCancelled()) return;
+                adoptSameQuestionReload();
+                if (lastQuestionByTab.get(tabId)?.signature !== question.signature) {
+                  if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
+                  return;
+                }
+                parsed = self.G3QBridgeParser.parseAnswer(question, fbRaw);
+              } catch (fbErr) {
+                if (isCancelled()) return;
+                console.warn('[G3Q Fallback] Keeping Primary answer:', fbErr?.message || fbErr);
+                parsed = p1;
+              } finally {
+                lastAiMs += (Date.now() - fbStartedAt);
+              }
+            }
+          } else if (p1) {
+            parsed = p1;
+          } else if (p2) {
+            parsed = p2;
+          } else {
+            const firstErr = r1.status === 'rejected' ? r1.reason : (p1ParseErr || p2ParseErr || (r2.status === 'rejected' ? r2.reason : new Error('No usable answer')));
+            if (firstErr?.cancelled) throw new Error('AI request interrupted. Check the chat before retrying.');
+            if (firstErr && (r1.status === 'rejected' && (firstErr.fatal || !firstErr.retryable))) throw firstErr;
+            if (p1ParseErr || p2ParseErr) {
+              if (parseRetriesLeft <= 0) throw (p1ParseErr || p2ParseErr);
+              parseRetriesLeft--;
+              if (parseRetriesLeft === 0) await sleepUntilCancelled(250);
+              retryReason = (p1ParseErr?.conflicting || p2ParseErr?.conflicting) ? 'Conflicting answers' : 'Answer format unclear';
+              promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, (p1ParseErr || p2ParseErr).message);
+              stopFirst = false;
+              continue;
+            }
+            if (askRetriesLeft <= 0) throw firstErr;
+            askRetriesLeft--;
+            retryReason = 'AI response interrupted';
+            await sleepUntilCancelled(200);
+            continue;
+          }
+        } else {
+          let rawAnswer;
+          try {
+            rawAnswer = await askAiTab(promptToSend, stopFirst, isCancelled, provId, runCustomUrl, {
+              preferShortFollowUp: !isRetry && promptToSend === question.prompt,
+              question
+            });
+            lastAiMs = Date.now() - askStartedAt;
+          } catch (askErr) {
+            lastAiMs = Date.now() - askStartedAt;
+            if (isCancelled()) return;
+            if (askErr.cancelled) {
+              throw new Error('AI request interrupted. Check the chat before retrying.');
+            }
+            if (askErr.fatal || askRetriesLeft <= 0 || !askErr.retryable) throw askErr;
+            askRetriesLeft--;
+            const errText = String(askErr.message || '');
+            // Only send buildRetryPrompt when the AI actually started answering; keep original prompt for mount/transport errors!
+            const transportErr = /input box not found|input box refreshed|could not (?:enter|paste) prompt|message port closed|receiving end|could not establish connection|still stopping/i.test(errText);
+            retryReason = transportErr ? 'Waiting for the input box' : 'AI response interrupted';
+            if (!transportErr) {
+              promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, errText);
+            }
+            stopFirst = /stream|timeout|timed\s*out|generating|busy|stopped|network|error/i.test(errText) && !transportErr;
+            await sleepUntilCancelled(transportErr ? (askRetriesLeft ? 300 : 1200) : 80);
+            continue;
+          }
 
-        if (lastQuestionByTab.get(tabId)?.signature !== question.signature) {
-          if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
-          return;
-        }
-        try {
-          parsed = self.G3QBridgeParser.parseAnswer(question, rawAnswer);
-        } catch (parseErr) {
           if (isCancelled()) return;
-          if (parseRetriesLeft <= 0) throw parseErr;
-          parseRetriesLeft--;
-          if (parseRetriesLeft === 0) await sleepUntilCancelled(250);
-          retryReason = parseErr.conflicting ? 'Conflicting answers' : 'Answer format unclear';
-          promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, parseErr.message);
-          stopFirst = false;
-          continue;
+          adoptSameQuestionReload();
+
+          if (lastQuestionByTab.get(tabId)?.signature !== question.signature) {
+            if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
+            return;
+          }
+          try {
+            parsed = self.G3QBridgeParser.parseAnswer(question, rawAnswer);
+          } catch (parseErr) {
+            if (isCancelled()) return;
+            if (parseRetriesLeft <= 0) throw parseErr;
+            parseRetriesLeft--;
+            if (parseRetriesLeft === 0) await sleepUntilCancelled(250);
+            retryReason = parseErr.conflicting ? 'Conflicting answers' : 'Answer format unclear';
+            promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, parseErr.message);
+            stopFirst = false;
+            continue;
+          }
         }
 
         if (isCancelled()) return;
@@ -3840,16 +4034,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         if (activeAiTabId != null) activeAiTabId = null;
       }
+      const prevSec = settings.secondaryProvider || 'none';
+      const prevSecCustom = settings.secondaryCustomAiUrl || '';
+      const nextSec = nextSettings.secondaryProvider || 'none';
+      const nextSecCustom = nextSettings.secondaryCustomAiUrl || '';
+      const secChanged = prevSec !== nextSec || (nextSec === 'custom' && prevSecCustom !== nextSecCustom);
+      if (secChanged && prevSec === 'custom') lastSecondaryTabIdByProvider.delete('custom');
       return saveSettings(patch).then((s) => {
         if (switchingOffAuto) {
           emitStatus({ step: 'idle', text: 'Clipboard mode ready', error: '', startedAt: null, frozenMs: null });
         } else if (providerChanged) {
           const info = getProviderInfo(getActiveProviderId(s));
-          const text = s.enabled ? `${info.short || info.label} ready` : `${info.short || info.label} selected — click Start Auto.`;
+          const text = s.enabled ? `${info.short || info.label} ready` : `${info.short || info.label} selected — click Start.`;
           emitStatus({ step: 'idle', text, error: '', startedAt: null, frozenMs: null });
           if (isAutoMode(s)) {
             prewarmAiTab(getActiveProviderId(s), s.customAiUrl, { allowWhenDisabled: true }).catch(() => {});
           }
+        } else if (secChanged && isAutoMode(s) && s.secondaryProvider && s.secondaryProvider !== 'none') {
+          prewarmAiTab(getActiveProviderId(s), s.customAiUrl, { allowWhenDisabled: true }).catch(() => {});
         }
         sendResponse({ ok: true, settings: s });
       });
@@ -3867,6 +4069,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const aiTab = (!info.isClipboard && permOk) ? await findAiTab(provId, settings.customAiUrl, aiTabs) : null;
       const aiTabOpen = !!(aiTab && !aiTab.discarded);
       const aiTabDiscarded = !!(aiTab && aiTab.discarded);
+      const secProvId = settings.secondaryProvider || 'none';
+      const secEnabled = secProvId !== 'none' && secProvId !== 'clipboard';
+      const secInfo = secEnabled ? getProviderInfo(secProvId) : null;
+      const secPermOk = secInfo ? await hasHostPermissionForProvider(secInfo.id, settings.secondaryCustomAiUrl) : false;
+      const secExclude = aiTab?.id != null ? new Set([aiTab.id]) : null;
+      const secTab = (secInfo && secPermOk) ? await findAiTab(secInfo.id, settings.secondaryCustomAiUrl, null, secExclude, 'secondary') : null;
+      const secTabOpen = !!(secTab && !secTab.discarded);
+      const secTabDiscarded = !!(secTab && secTab.discarded);
       sendResponse({
         settings,
         status: lastStatusObj,
@@ -3882,7 +4092,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         aiTabOpen,
         aiTabDiscarded,
         chatGptTabOpen: aiTabOpen,
-        chatGptTabDiscarded: aiTabDiscarded
+        chatGptTabDiscarded: aiTabDiscarded,
+        secondaryProvider: secProvId,
+        secondaryAiProviderLabel: secInfo ? (secInfo.short || secInfo.label) : 'Off',
+        secondaryAiPermissionGranted: secPermOk,
+        secondaryAiTabOpen: secTabOpen,
+        secondaryAiTabDiscarded: secTabDiscarded,
+        secondaryAiTabId: secTab?.id ?? null
       });
     }).catch(() => sendResponse({
       settings,
@@ -3906,7 +4122,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'OPEN_AI_TAB') {
     if (!isPopup && !isQuizSender) return;
-    openOrFocusAiTab(msg.provider, msg.customAiUrl, isPopup && msg.fresh === true)
+    openOrFocusAiTab(msg.provider, msg.customAiUrl, isPopup && msg.fresh === true, msg.role === 'secondary' ? 'secondary' : 'primary', msg.excludeTabId ?? null)
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
     return true;

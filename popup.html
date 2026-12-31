@@ -69,6 +69,9 @@
       padding: 10px;
       margin-bottom: 10px;
     }
+    .ai-divider { margin: 10px 0 9px; border-top: 1px solid #e2e8f0; }
+    .dual-tip { margin-top: 6px; font-size: 11px; color: #475569; line-height: 1.3; }
+    .dual-tip[hidden] { display: none; }
     .field-label { display: block; font-size: 11.5px; font-weight: 600; color: #334155; margin-bottom: 4px; }
     .ai-select {
       width: 100%;
@@ -224,7 +227,7 @@
   </div>
 
   <div class="card">
-    <label class="field-label" for="provider">AI Provider</label>
+    <label class="field-label" for="provider">Primary AI (Main)</label>
     <select id="provider" class="ai-select">
       <option value="google-ai">Google AI Mode (Fast)</option>
       <option value="chatgpt">ChatGPT</option>
@@ -265,6 +268,38 @@
     <div id="accountHint" class="manual-hint" hidden>Pick a tab to pin it. Changing tabs stops the current run.</div>
     <div id="manualHint" class="manual-hint" hidden>Clipboard mode is selected. Pick an AI provider above to use Start, Stop, and Restart.</div>
     <div id="fastTip" class="fast-tip" hidden>Keep the AI tab signed in while Auto runs.</div>
+
+    <div id="secondarySection">
+      <div class="ai-divider"></div>
+      <label class="field-label" for="secondaryProvider">Second AI (Verifier)</label>
+      <select id="secondaryProvider" class="ai-select">
+        <option value="none">Off (Single AI)</option>
+        <option value="google-ai">Google AI Mode (Fast)</option>
+        <option value="chatgpt">ChatGPT</option>
+        <option value="deepseek">DeepSeek</option>
+        <option value="claude">Claude</option>
+        <option value="gemini">Gemini</option>
+        <option value="perplexity">Perplexity</option>
+        <option value="custom">Custom AI URL…</option>
+      </select>
+      <div id="secondaryCustomUrlRow" class="custom-url-row" hidden>
+        <div class="url-input-wrap">
+          <input id="secondaryCustomAiUrl" type="url" placeholder="https://grok.com or http://localhost:3000" autocomplete="off" spellcheck="false">
+          <button id="connectSecondaryBtn" class="connect-btn" type="button">Save</button>
+        </div>
+        <div id="secondaryCustomUrlMsg" class="url-msg" role="status" aria-live="polite"></div>
+      </div>
+      <div class="status-row">
+        <div class="status-left">
+          <span id="secondaryAiLabel" class="ai-label">Verifier</span>
+          <span id="secondaryChatBadge" class="badge info">Off</span>
+        </div>
+        <div class="status-actions">
+          <button id="openSecondaryAiBtn" class="mini-btn" type="button" hidden>Open</button>
+        </div>
+      </div>
+      <div id="dualTip" class="dual-tip" hidden>Runs both AIs together. If they disagree, Primary AI does a deep web check.</div>
+    </div>
   </div>
 
   <div class="action-row" role="group" aria-label="Auto controls">

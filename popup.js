@@ -17,6 +17,16 @@ const accountHint = document.getElementById('accountHint');
 const manualHint = document.getElementById('manualHint');
 const fastTip = document.getElementById('fastTip');
 const chatBadge = document.getElementById('chatBadge');
+const secondarySection = document.getElementById('secondarySection');
+const secondaryProviderEl = document.getElementById('secondaryProvider');
+const secondaryCustomUrlRow = document.getElementById('secondaryCustomUrlRow');
+const secondaryCustomAiUrlEl = document.getElementById('secondaryCustomAiUrl');
+const connectSecondaryBtn = document.getElementById('connectSecondaryBtn');
+const secondaryCustomUrlMsg = document.getElementById('secondaryCustomUrlMsg');
+const secondaryAiLabel = document.getElementById('secondaryAiLabel');
+const secondaryChatBadge = document.getElementById('secondaryChatBadge');
+const openSecondaryAiBtn = document.getElementById('openSecondaryAiBtn');
+const dualTip = document.getElementById('dualTip');
 
 const liveCard = document.getElementById('liveCard');
 const liveStep = document.getElementById('liveStep');
@@ -53,12 +63,16 @@ let currentSettings = null;
 let lastState = null;
 let localNoticeUntil = 0;
 let customDraftDirty = false;
+let secondaryDraftDirty = false;
 let togglePending = false;
 let connectPending = false;
+let secondaryConnectPending = false;
 let sideBySidePending = false;
 let connectSeq = 0;
 let lastKnownPermission = null;
 let permissionCheckKey = '';
+let lastKnownSecondaryPermission = null;
+let secondaryPermissionCheckKey = '';
 const ACTIVE_STEPS = new Set(['copying', 'asking', 'retrying', 'filling', 'checking']);
 
 function populateProviders() {
@@ -73,6 +87,14 @@ function populateProviders() {
     return opt;
   });
   providerEl.replaceChildren(...opts);
+  if (secondaryProviderEl) {
+    const secOpts = [new Option('Off (Single AI)', 'none')];
+    for (const p of P.PROVIDERS) {
+      if (p.id === 'clipboard' || p.isClipboard) continue;
+      secOpts.push(new Option(p.label, p.id));
+    }
+    secondaryProviderEl.replaceChildren(...secOpts);
+  }
 }
 populateProviders();
 
@@ -364,6 +386,96 @@ function renderAiConnection(state, providerId) {
   }
 }
 
+function setSecondaryCustomMsg(text, kind = '') {
+  if (!secondaryCustomUrlMsg) return;
+  setTextIfChanged(secondaryCustomUrlMsg, text || '');
+  const nextCls = kind ? `url-msg ${kind}` : 'url-msg';
+  if (secondaryCustomUrlMsg.className !== nextCls) secondaryCustomUrlMsg.className = nextCls;
+}
+
+function renderSecondaryConnection(state, primaryProviderId) {
+  if (!secondarySection || !secondaryProviderEl) return;
+  const isClip = primaryProviderId === 'clipboard';
+  secondarySection.hidden = isClip;
+  if (isClip) return;
+
+  const secId = state.settings.secondaryProvider || 'none';
+  if (secondaryProviderEl.value !== secId) secondaryProviderEl.value = secId;
+  const isOff = secId === 'none' || secId === 'clipboard';
+  if (dualTip) dualTip.hidden = isOff;
+
+  if (isOff) {
+    if (secondaryCustomUrlRow) secondaryCustomUrlRow.hidden = true;
+    setTextIfChanged(secondaryAiLabel, 'Verifier');
+    setTextIfChanged(secondaryChatBadge, 'Off');
+    if (secondaryChatBadge.className !== 'badge info') secondaryChatBadge.className = 'badge info';
+    secondaryChatBadge.title = 'Single AI mode';
+    if (openSecondaryAiBtn) openSecondaryAiBtn.hidden = true;
+    return;
+  }
+
+  const meta = getProviderMeta(secId);
+  const secUrl = state.settings.secondaryCustomAiUrl || '';
+  const isCustom = !!meta.isCustom;
+  const validCustom = !isCustom || (P ? P.normalizeCustomUrl(secUrl).ok : !!secUrl);
+  if (secondaryCustomUrlRow) secondaryCustomUrlRow.hidden = !isCustom;
+  if (isCustom && !secondaryDraftDirty && document.activeElement !== secondaryCustomAiUrlEl && secondaryCustomAiUrlEl) {
+    if (secondaryCustomAiUrlEl.value !== secUrl) secondaryCustomAiUrlEl.value = secUrl;
+  }
+  setTextIfChanged(secondaryAiLabel, meta.short || meta.label);
+
+  if (isCustom && (secondaryDraftDirty || !validCustom)) {
+    setTextIfChanged(secondaryChatBadge, secondaryDraftDirty ? 'Unsaved URL' : 'Enter URL');
+    if (secondaryChatBadge.className !== 'badge warn') secondaryChatBadge.className = 'badge warn';
+    if (openSecondaryAiBtn) openSecondaryAiBtn.hidden = true;
+    return;
+  }
+
+  const statePermKnown = typeof state.secondaryAiPermissionGranted === 'boolean';
+  const permKey = `${secId}|${secUrl}`;
+  if (statePermKnown) {
+    secondaryPermissionCheckKey = permKey;
+    lastKnownSecondaryPermission = state.secondaryAiPermissionGranted;
+  }
+  const hasPerm = meta.builtIn
+    ? true
+    : (statePermKnown ? state.secondaryAiPermissionGranted : (secondaryPermissionCheckKey === permKey ? lastKnownSecondaryPermission !== false : true));
+  const tabOpen = !!state.secondaryAiTabOpen;
+  const tabDiscarded = !!state.secondaryAiTabDiscarded;
+
+  if (openSecondaryAiBtn) openSecondaryAiBtn.hidden = false;
+  if (!hasPerm) {
+    setTextIfChanged(secondaryChatBadge, 'Needs access');
+    if (secondaryChatBadge.className !== 'badge warn') secondaryChatBadge.className = 'badge warn';
+    if (openSecondaryAiBtn) {
+      setTextIfChanged(openSecondaryAiBtn, 'Grant Access');
+      openSecondaryAiBtn.classList.add('primary');
+    }
+  } else if (tabOpen) {
+    setTextIfChanged(secondaryChatBadge, 'Connected');
+    if (secondaryChatBadge.className !== 'badge ok') secondaryChatBadge.className = 'badge ok';
+    if (openSecondaryAiBtn) {
+      setTextIfChanged(openSecondaryAiBtn, 'Focus');
+      openSecondaryAiBtn.classList.remove('primary');
+    }
+  } else if (tabDiscarded) {
+    setTextIfChanged(secondaryChatBadge, 'Asleep');
+    if (secondaryChatBadge.className !== 'badge warn') secondaryChatBadge.className = 'badge warn';
+    if (openSecondaryAiBtn) {
+      setTextIfChanged(openSecondaryAiBtn, 'Focus');
+      openSecondaryAiBtn.classList.add('primary');
+    }
+  } else {
+    const sameProv = secId === primaryProviderId;
+    setTextIfChanged(secondaryChatBadge, sameProv ? 'Need 2nd tab' : 'Not open');
+    if (secondaryChatBadge.className !== 'badge warn') secondaryChatBadge.className = 'badge warn';
+    if (openSecondaryAiBtn) {
+      setTextIfChanged(openSecondaryAiBtn, sameProv ? 'Open 2nd Tab' : 'Open');
+      openSecondaryAiBtn.classList.add('primary');
+    }
+  }
+}
+
 function render(state) {
   if (!state || !state.settings) return;
   lastState = state;
@@ -373,6 +485,7 @@ function render(state) {
   if (providerEl.value !== effectiveProvider) providerEl.value = effectiveProvider;
 
   renderAiConnection(state, effectiveProvider);
+  renderSecondaryConnection(state, effectiveProvider);
   updateDraftControls();
 
   const s = state.status || { step: 'idle', text: state.lastStatus || 'Ready' };
@@ -779,6 +892,122 @@ openAiBtn.addEventListener('click', () => {
     refresh();
   });
 });
+
+if (secondaryProviderEl) {
+  secondaryProviderEl.addEventListener('change', () => {
+    const nextSec = secondaryProviderEl.value;
+    secondaryDraftDirty = false;
+    setSecondaryCustomMsg('');
+    secondaryPermissionCheckKey = '';
+    lastKnownSecondaryPermission = null;
+    if (nextSec === 'none') {
+      if (secondaryCustomUrlRow) secondaryCustomUrlRow.hidden = true;
+      update({ secondaryProvider: 'none' });
+      return;
+    }
+    if (nextSec === 'custom') {
+      if (secondaryCustomUrlRow) secondaryCustomUrlRow.hidden = false;
+      if (secondaryCustomAiUrlEl) {
+        secondaryCustomAiUrlEl.value = currentSettings?.secondaryCustomAiUrl || '';
+        secondaryCustomAiUrlEl.focus();
+      }
+      update({ secondaryProvider: 'custom' });
+      return;
+    }
+    if (secondaryCustomUrlRow) secondaryCustomUrlRow.hidden = true;
+    const meta = getProviderMeta(nextSec);
+    if (!meta.builtIn) {
+      // Request permission synchronously inside user gesture!
+      requestOriginPermission(nextSec, '', (granted) => {
+        lastKnownSecondaryPermission = granted;
+        secondaryPermissionCheckKey = `${nextSec}|`;
+        refresh();
+      });
+    }
+    update({ secondaryProvider: nextSec });
+  });
+}
+
+if (secondaryCustomAiUrlEl) {
+  secondaryCustomAiUrlEl.addEventListener('input', () => {
+    secondaryDraftDirty = secondaryCustomAiUrlEl.value.trim() !== (currentSettings?.secondaryCustomAiUrl || '');
+    setSecondaryCustomMsg(secondaryDraftDirty ? 'Unsaved URL. Click Save.' : '');
+  });
+  secondaryCustomAiUrlEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      connectSecondaryBtn?.click();
+    }
+  });
+}
+
+if (connectSecondaryBtn && secondaryCustomAiUrlEl) {
+  connectSecondaryBtn.addEventListener('click', () => {
+    if (secondaryConnectPending) return;
+    const raw = secondaryCustomAiUrlEl.value.trim();
+    const norm = P ? P.normalizeCustomUrl(raw) : { ok: !!raw, url: raw, error: 'Enter a valid URL.' };
+    if (!norm.ok) {
+      setSecondaryCustomMsg(norm.error || 'Enter a valid https:// URL.', 'err');
+      secondaryCustomAiUrlEl.focus();
+      return;
+    }
+    secondaryCustomAiUrlEl.value = norm.url;
+    secondaryConnectPending = true;
+    let permDone = false;
+    let saveDone = false;
+    let saveOk = false;
+    let permGranted = false;
+    const finish = () => {
+      if (!permDone || !saveDone) return;
+      secondaryConnectPending = false;
+      if (!saveOk) {
+        setSecondaryCustomMsg('Could not save URL.', 'err');
+        return;
+      }
+      secondaryDraftDirty = false;
+      lastKnownSecondaryPermission = permGranted;
+      secondaryPermissionCheckKey = `custom|${norm.url}`;
+      if (permGranted) {
+        setSecondaryCustomMsg('Saved & connecting…', 'ok');
+        sendChange({ type: 'OPEN_AI_TAB', provider: 'custom', customAiUrl: norm.url, role: 'secondary', excludeTabId: lastState?.aiTabId ?? null });
+      } else {
+        setSecondaryCustomMsg('Saved. Click Grant Access.', 'err');
+        refresh();
+      }
+    };
+    requestOriginPermission('custom', norm.url, (granted) => { permGranted = granted; permDone = true; finish(); });
+    update({ secondaryProvider: 'custom', secondaryCustomAiUrl: norm.url }, () => { saveOk = true; saveDone = true; finish(); }, () => { saveOk = false; saveDone = true; finish(); }, { skipRefresh: true });
+  });
+}
+
+if (openSecondaryAiBtn) {
+  openSecondaryAiBtn.addEventListener('click', () => {
+    const secId = secondaryProviderEl?.value || currentSettings?.secondaryProvider || 'none';
+    if (secId === 'none' || secId === 'clipboard') return;
+    if (secId === 'custom' && secondaryDraftDirty) {
+      setSecondaryCustomMsg('Click Save first.', 'err');
+      secondaryCustomAiUrlEl?.focus();
+      return;
+    }
+    const secUrl = currentSettings?.secondaryCustomAiUrl || '';
+    const meta = getProviderMeta(secId);
+    const excludeTabId = lastState?.aiTabId ?? null;
+    if (meta.builtIn || (lastState && lastState.secondaryAiPermissionGranted === true && lastState.secondaryProvider === secId)) {
+      sendChange({ type: 'OPEN_AI_TAB', provider: secId, customAiUrl: secUrl, role: 'secondary', excludeTabId });
+      return;
+    }
+    requestOriginPermission(secId, secUrl, (granted) => {
+      if (granted) {
+        lastKnownSecondaryPermission = true;
+        secondaryPermissionCheckKey = `${secId}|${secUrl}`;
+        sendChange({ type: 'OPEN_AI_TAB', provider: secId, customAiUrl: secUrl, role: 'secondary', excludeTabId });
+      } else {
+        showLocalError(`Site access for ${meta.short} was denied.`);
+        refresh();
+      }
+    });
+  });
+}
 
 function validateAutoReady() {
   const provId = getEffectiveProvider(currentSettings);
