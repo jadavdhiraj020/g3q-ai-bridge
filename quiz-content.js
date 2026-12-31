@@ -811,9 +811,9 @@
   };
   connectBridgePort();
 
-  const applyHudPos = (pos) => {
+  const applyHudPos = (pos, forceNarrow = false) => {
     if (!hudHost) return;
-    if (!pos || !Number.isFinite(pos.left) || !Number.isFinite(pos.top)) {
+    if (!pos || !Number.isFinite(pos.left) || !Number.isFinite(pos.top) || (!forceNarrow && window.innerWidth <= 1024)) {
       hudHost.style.left = '';
       hudHost.style.top = '';
       hudHost.style.right = '';
@@ -826,7 +826,7 @@
     const maxTop = Math.max(8, window.innerHeight - (rect.height || 140) - 8);
     const clampedLeft = Math.min(maxLeft, Math.max(8, Math.round(pos.left)));
     const clampedTop = Math.min(maxTop, Math.max(8, Math.round(pos.top)));
-    hudPos = { left: clampedLeft, top: clampedTop };
+    if (forceNarrow || window.innerWidth > 1024) hudPos = { left: clampedLeft, top: clampedTop };
     hudHost.style.left = `${clampedLeft}px`;
     hudHost.style.top = `${clampedTop}px`;
     hudHost.style.right = 'auto';
@@ -1099,15 +1099,15 @@
         dragState.moved = true;
         hudRefs.toggle.classList.add('is-dragging');
       }
-      applyHudPos({ left: dragState.originLeft + dx, top: dragState.originTop + dy });
+      applyHudPos({ left: dragState.originLeft + dx, top: dragState.originTop + dy }, true);
     });
     const endDrag = (e) => {
       if (!dragState || (e && e.pointerId !== dragState.pointerId)) return;
       try { hudRefs.toggle.releasePointerCapture(dragState.pointerId); } catch {}
       hudRefs.toggle.classList.remove('is-dragging');
       if (dragState.moved) {
-        suppressNextClick = true;
-        if (!tornDown && hudPos) {
+        suppressNextClick = e.type !== 'pointercancel';
+        if (!tornDown && hudPos && e.type !== 'pointercancel' && window.innerWidth > 1024) {
           try { chrome.storage.local.set({ g3qHudPos: hudPos }); } catch {}
         }
       }

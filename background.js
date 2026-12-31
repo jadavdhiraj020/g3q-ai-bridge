@@ -708,16 +708,21 @@ async function cdpClick(tabId, x, y) {
       (tabId === activeRunTabId && activeRunSig && lastQuestionByTab.get(tabId)?.signature !== activeRunSig)) {
     throw new Error(debuggerCanceled ? 'Stopped (debugger closed)' : 'Cancelled');
   }
-  const p = chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1, buttons: 1 });
-  const r = chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1, buttons: 0 });
-  const [pr, rr] = await Promise.allSettled([p, r]);
   const isDetachErr = (reason) => /not attached|detached|target closed|no tab with given id/i.test(String(reason && reason.message || reason || ''));
-  if ((pr.status === 'rejected' && isDetachErr(pr.reason)) || (rr.status === 'rejected' && isDetachErr(rr.reason))) {
-    attachedTabs.delete(tabId);
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1, buttons: 1 });
+  } catch (err) {
+    if (isDetachErr(err)) attachedTabs.delete(tabId);
+    throw err;
   }
-  if (pr.status === 'fulfilled' && rr.status === 'rejected') safeReleaseMouse(tabId, x, y);
-  if (pr.status === 'rejected') throw pr.reason;
-  if (rr.status === 'rejected') throw rr.reason;
+  await sleep(16);
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1, buttons: 0 });
+  } catch (err) {
+    if (isDetachErr(err)) attachedTabs.delete(tabId);
+    else safeReleaseMouse(tabId, x, y);
+    throw err;
+  }
 }
 
 async function cdpEnter(tabId) {
@@ -857,6 +862,30 @@ function getOptionCoords(targetText, preferDraggable) {
   }
 
   const { r, didScroll } = ensureInView(el);
+  const pickUnobstructedPoint = (target, rect) => {
+    const hud = document.getElementById('g3q-ai-bridge-widget');
+    const isHit = (px, py) => {
+      const hit = document.elementFromPoint(px, py);
+      if (!hit || (hud && (hit === hud || hud.contains(hit)))) return false;
+      return hit === target || target.contains(hit);
+    };
+    const left = Math.max(0, rect.left);
+    const right = Math.min(window.innerWidth, rect.right);
+    const top = Math.max(0, rect.top);
+    const bottom = Math.min(window.innerHeight, rect.bottom);
+    const midY = (top + bottom) / 2;
+    for (const fx of [0.5, 0.72, 0.85, 0.28, 0.15]) {
+      const px = left + (right - left) * fx;
+      if (isHit(px, midY)) return { x: px, y: midY };
+    }
+    const midX = (left + right) / 2;
+    for (const fy of [0.25, 0.75]) {
+      const py = top + (bottom - top) * fy;
+      if (isHit(midX, py)) return { x: midX, y: py };
+    }
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, obscured: true };
+  };
+  const pt = pickUnobstructedPoint(el, r);
   const subBtn = [...card.querySelectorAll('button')].find((b) => b.offsetParent !== null && /^(?:submit(?:\s*answer)?|સબમિટ(?:\s*કરો)?|सबमिट(?:\s*करें)?|जमा\s*करें)$/i.test(stripIcon(b.innerText)));
   const submitState = !subBtn ? 'missing' : (subBtn.disabled || subBtn.getAttribute('aria-disabled') === 'true' ? 'disabled' : 'ready');
   let submitPos = null;
@@ -864,14 +893,18 @@ function getOptionCoords(targetText, preferDraggable) {
     const sr = subBtn.getBoundingClientRect();
     const inView = sr.width > 0 && sr.height > 0 && sr.top >= 0 && sr.bottom <= window.innerHeight && sr.left >= 0 && sr.right <= window.innerWidth;
     if (inView) {
-      const nextRe = /^(?:next\s*question|view\s*result|see\s*result|આગળ(?:નો\s*પ્રશ્ન)?|પરિણામ\s*જુઓ|પરિણામ|अगला\s*प्रश्न|परिणाम\s*देखें|अगला|परिणाम)$/i;
-      const hasNext = [...document.querySelectorAll('button')].some((b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && nextRe.test(stripIcon(b.innerText)));
-      submitPos = { state: 'ready', x: sr.left + sr.width / 2, y: sr.top + sr.height / 2, hasNext };
+      const spt = pickUnobstructedPoint(subBtn, sr);
+      if (!spt.obscured) {
+        const nextRe = /^(?:next\s*question|view\s*result|see\s*result|આગળ(?:નો\s*પ્રશ્ન)?|પરિણામ\s*જુઓ|પરિણામ|अगला\s*प्रश्न|परिणाम\s*देखें|अगला|परिणाम)$/i;
+        const hasNext = [...document.querySelectorAll('button')].some((b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && nextRe.test(stripIcon(b.innerText)));
+        submitPos = { state: 'ready', x: spt.x, y: spt.y, hasNext };
+      }
     }
   }
   return {
-    x: r.left + r.width / 2,
-    y: r.top + r.height / 2,
+    x: pt.x,
+    y: pt.y,
+    obscured: !!pt.obscured,
     text: clean(el.innerText),
     isSelected: isSelectedBtn(el),
     didScroll,
@@ -1820,12 +1853,29 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   try {
   if (parsed.type === 'pick') {
     if (!state.pickClicked) {
-      const pos = await execInTab(tabId, getOptionCoords, [parsed.optionText, false]);
+      // Attach debugger BEFORE measuring coordinates so Chrome's "started debugging" infobar never shifts button Y mid-click.
+      await ensureDebugger(tabId, 'quiz');
+      if (shouldStop()) return;
+      let pos = await execInTab(tabId, getOptionCoords, [parsed.optionText, false]);
       if (shouldStop()) return;
       if (!pos) throw new Error(`Option button not found: "${parsed.optionText}"`);
       if (!pos.isSelected) {
+        if (pos.obscured) throw new Error(`Option "${parsed.optionText}" is covered by the HUD. Move the HUD and retry.`);
         if (pos.submitState === 'disabled') startEarlySubmitWatch();
         await cdpClick(tabId, pos.x, pos.y);
+        // Verify selection took effect (catches dropped React click); retry once with fresh coordinates!
+        if (pos.submitState === 'disabled') {
+          await sleep(180);
+          if (!shouldStop()) {
+            const recheck = await execInTab(tabId, getOptionCoords, [parsed.optionText, false]);
+            if (recheck && !recheck.isSelected && recheck.submitState === 'disabled' && !recheck.obscured) {
+              await cdpClick(tabId, recheck.x, recheck.y);
+              pos = recheck;
+            } else if (recheck) {
+              pos = recheck;
+            }
+          }
+        }
       }
       if (settings.autoSubmit && !(Number(settings.delaySec || 0) > 0) && pos.submitState === 'ready' && pos.submitPos && (pos.isSelected || !pos.didScroll)) {
         preSubmitRes = pos.submitPos;
@@ -2348,7 +2398,56 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     emitStatus({ step: 'done', text: 'Submitted!', error: '', startedAt: null, frozenMs: totalMs, aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
     return;
   }
-  let nextRes = preNextWatchHandle ? await preNextWatchHandle.promise : await watchInTab(tabId, 'next', currentQNum, currentQNum != null ? 7500 : 20000, shouldStop);
+  let nextRes = null;
+  if (preNextWatchHandle) {
+    // If Submit stayed completely untouched (enabled, no Checking modal, no Next) after 2.2s, retry click ONCE safely.
+    const quick = await Promise.race([
+      preNextWatchHandle.promise.then((v) => ({ done: true, v })),
+      sleep(2200).then(() => ({ done: false }))
+    ]);
+    if (quick.done) {
+      nextRes = quick.v;
+    } else if (!shouldStop() && lastQuestionByTab.get(tabId)?.signature === question.signature) {
+      const stillUnsent = await execInTab(tabId, () => {
+        const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+        const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←\u2713\u2714\u25B6\u25BC\u2B05-\u2B07\uFE0F]+$/g, '').trim();
+        const hasModal = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"]')].some((m) => m.getClientRects().length > 0);
+        if (hasModal) return null;
+        const bodyTxt = document.body?.innerText || '';
+        if (/Checking\s*Answer|Did\s*you\s*know|Next\s*Question|View\s*Result|Correct\s*Answer/i.test(bodyTxt)) return null;
+        const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null);
+        if (!card) return null;
+        const sub = [...card.querySelectorAll('button')].find((b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && b.getAttribute('aria-busy') !== 'true' && /^(?:submit(?:\s*answer)?|સબમિટ(?:\s*કરો)?|सबमिट(?:\s*करें)?|जमा\s*करें)$/i.test(stripIcon(b.innerText)));
+        if (!sub) return null;
+        const r = sub.getBoundingClientRect();
+        const hud = document.getElementById('g3q-ai-bridge-widget');
+        const isHit = (px, py) => {
+          const hit = document.elementFromPoint(px, py);
+          if (!hit || (hud && (hit === hud || hud.contains(hit)))) return false;
+          return hit === sub || sub.contains(hit);
+        };
+        const left = Math.max(0, r.left), right = Math.min(window.innerWidth, r.right);
+        const top = Math.max(0, r.top), bottom = Math.min(window.innerHeight, r.bottom);
+        const midY = (top + bottom) / 2;
+        for (const fx of [0.5, 0.72, 0.85, 0.28, 0.15]) {
+          const px = left + (right - left) * fx;
+          if (isHit(px, midY)) return { x: px, y: midY };
+        }
+        const midX = (left + right) / 2;
+        for (const fy of [0.25, 0.75]) {
+          const py = top + (bottom - top) * fy;
+          if (isHit(midX, py)) return { x: midX, y: py };
+        }
+        return null;
+      }).catch(() => null);
+      if (stillUnsent && !shouldStop() && lastQuestionByTab.get(tabId)?.signature === question.signature) {
+        await cdpClick(tabId, stillUnsent.x, stillUnsent.y).catch(() => {});
+      }
+      nextRes = await preNextWatchHandle.promise;
+    }
+  } else {
+    nextRes = await watchInTab(tabId, 'next', currentQNum, currentQNum != null ? 7500 : 20000, shouldStop);
+  }
   if (!nextRes && currentQNum != null && !shouldStop()) {
     // A slow response does not prove the first submit failed. Wait for the
     // result rather than sending a second, potentially duplicate submission.
