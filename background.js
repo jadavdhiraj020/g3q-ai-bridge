@@ -25,6 +25,7 @@ const lastAiTabIdByProvider = new Map();
 const selectedTabs = new Map();
 let activeRunTabId = null;
 let activeRunSig = null;
+let activeRunCanAdoptReload = false;
 let activeInputRun = null;
 let activeAiTabId = null;
 const lastQuestionByTab = new Map();
@@ -505,7 +506,7 @@ function toUserError(err) {
   if (/cannot access contents|debugger attach failed|cannot attach to this target/i.test(m)) return 'Cannot connect to that tab — reload it (F5) and avoid chrome:// pages.';
   if (/still stopping/i.test(m)) return 'AI is still finishing the last reply — wait 2 seconds, then pause and restart Auto.';
   if (/timed out waiting for .* answer/i.test(m)) return 'AI took too long to reply — check the chat before restarting Auto.';
-  return m.replace(/pause and restart Auto/gi, 'pause and restart Auto') || 'Check the chat and quiz before restarting Auto.';
+  return m.replace(/\b(?:click|tap|press)\s+Retry\b/gi, 'pause and restart Auto') || 'Check the chat and quiz before restarting Auto.';
 }
 
 const detachPromises = new Map();
@@ -2545,6 +2546,13 @@ function drainPendingQuestion(failedSig = '', failedTabId = null) {
   }
 }
 
+function isSameQuestionReload(prev, next) {
+  return !!(prev && next &&
+    prev.signature === next.signature &&
+    prev.prompt === next.prompt &&
+    JSON.stringify(prev.itemIds) === JSON.stringify(next.itemIds));
+}
+
 async function handleAutoQuestion(tabId, question) {
   await stateReady;
   if (tabId == null || !question || lastQuestionByTab.get(tabId) !== question) return;
@@ -2561,6 +2569,7 @@ async function handleAutoQuestion(tabId, question) {
   busy = true;
   activeRunTabId = tabId;
   activeRunSig = question.signature;
+  activeRunCanAdoptReload = true;
   const myRunId = ++autoRunId;
   activeInputRun = myRunId;
   const provId = getActiveProviderId();
@@ -2574,6 +2583,14 @@ async function handleAutoQuestion(tabId, question) {
   const qType = question.type;
   let failedSig = '';
 
+  const adoptSameQuestionReload = () => {
+    const latest = lastQuestionByTab.get(tabId);
+    if (latest && latest !== question && isSameQuestionReload(question, latest) &&
+        latest.pageId != null && submittedQuestionByTab.get(tabId) !== latest.signature) {
+      question = latest;
+    }
+  };
+
   try {
     let promptToSend = question.prompt;
     let stopFirst = false;
@@ -2584,6 +2601,7 @@ async function handleAutoQuestion(tabId, question) {
     let lastAiMs = null;
     while (true) {
       if (isCancelled()) return;
+      adoptSameQuestionReload();
       if (lastQuestionByTab.get(tabId)?.signature !== question.signature) {
         if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
         return;
@@ -2627,6 +2645,7 @@ async function handleAutoQuestion(tabId, question) {
       }
 
       if (isCancelled()) return;
+      adoptSameQuestionReload();
 
       if (lastQuestionByTab.get(tabId)?.signature !== question.signature) {
         if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
@@ -2647,6 +2666,9 @@ async function handleAutoQuestion(tabId, question) {
       }
 
       if (isCancelled()) return;
+      adoptSameQuestionReload();
+      // Once filling begins, stop adopting reloads so verifyPage() still catches mid-fill/pre-submit refreshes.
+      activeRunCanAdoptReload = false;
       await emitStatus({ step: 'filling', text: `Filling ${qType}…`, error: '', progress, qType, startedAt, frozenMs: null, aiMs: lastAiMs, fillMs: null }, tabId);
       const progressState = {
         completedFills: new Set(),
@@ -2694,7 +2716,7 @@ async function handleAutoQuestion(tabId, question) {
     if (!settings.enabled || !isAutoMode() || debuggerCanceled || failedSig) {
       await Promise.allSettled([...new Set([tabId, ...attachedTabs])].map((tid) => detachTab(tid)));
     }
-    if (activeRunTabId === tabId) { activeRunTabId = null; activeRunSig = null; }
+    if (activeRunTabId === tabId) { activeRunTabId = null; activeRunSig = null; activeRunCanAdoptReload = false; }
     releaseBusy();
     Promise.resolve().then(() => { if (!busy) drainPendingQuestion(failedSig, tabId); });
   }
@@ -2873,11 +2895,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const previous = lastQuestionByTab.get(senderTabId);
     if (previous && previous.pageId > msg.question.pageId) return;
     if (previous && previous.pageId < msg.question.pageId) {
-      lastHandledByTab.delete(senderTabId);
-      pendingByTab.delete(senderTabId);
-      if (activeRunTabId === senderTabId) {
-        cancelRuns();
-        stopActiveAiIfOpen();
+      const sameQuestion = isSameQuestionReload(previous, msg.question) &&
+        submittedQuestionByTab.get(senderTabId) !== msg.question.signature;
+      const sameQuestionInFlight = sameQuestion &&
+        busy &&
+        activeRunTabId === senderTabId &&
+        activeRunSig === msg.question.signature &&
+        activeRunCanAdoptReload;
+      const sameQuestionQueued = sameQuestion &&
+        pendingByTab.get(senderTabId)?.signature === msg.question.signature;
+      if (sameQuestionInFlight) {
+        // Keep the active AI request alive; handleAutoQuestion will adopt this newer pageId before filling.
+      } else if (sameQuestionQueued) {
+        pendingByTab.set(senderTabId, msg.question);
+      } else {
+        lastHandledByTab.delete(senderTabId);
+        pendingByTab.delete(senderTabId);
+        if (activeRunTabId === senderTabId) {
+          cancelRuns();
+          stopActiveAiIfOpen();
+        }
       }
     }
     setLastQuizTabId(senderTabId);

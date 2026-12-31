@@ -67,4 +67,68 @@ const notify = (pageId, signature) => receive({ type: 'NEW_QUESTION', question: 
   assert.match(retries[1], /Conflicting answers/);
   console.log('Recovered from transport and parsing failures with one fill');
   console.log('Stale page, submission guard and changed Enter draft passed');
+
+  // Same-question refresh while AI is still replying must reuse the in-flight request
+  // and pass the refreshed pageId into applyParsedAnswer without re-asking.
+  let resolveAsk;
+  let askCalls = 0;
+  let appliedPageId = null;
+  let appliedAnswer = null;
+  const qReload = {
+    pageId: 10,
+    signature: 'reload-sig',
+    type: 'Multiple choice',
+    question: 'Capital?',
+    options: ['Delhi', 'Surat'],
+    prompt: 'Capital of India?',
+    itemIds: ['opt-1', 'opt-2']
+  };
+  worker.askAiTab = () => {
+    askCalls++;
+    return new Promise((resolve) => { resolveAsk = resolve; });
+  };
+  worker.applyParsedAnswer = async (_, question, parsed) => {
+    appliedPageId = question.pageId;
+    appliedAnswer = parsed.optionText;
+  };
+  worker.emitStatus = () => {};
+  vm.runInContext('busy = false; pendingByTab.clear(); lastHandledByTab.clear(); submittedQuestionByTab.clear();', worker);
+  vm.runInContext('lastQuestionByTab', worker).set(4, qReload);
+  const runPromise = worker.handleAutoQuestion(4, qReload);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(askCalls, 1);
+  // Refresh on the exact same question (pageId 10 -> 20)
+  receive({
+    type: 'NEW_QUESTION',
+    question: { ...qReload, pageId: 20, itemIds: ['opt-1', 'opt-2'] }
+  }, { id: 'test', tab: { id: 4, url: 'https://quiz.g3q.ai/live-quiz' } }, () => {});
+  resolveAsk('Delhi');
+  await runPromise;
+  assert.equal(askCalls, 1, 'same-question reload must reuse the single in-flight AI request');
+  assert.equal(appliedPageId, 20, 'applyParsedAnswer must receive the refreshed pageId');
+  assert.equal(appliedAnswer, 'Delhi');
+
+  // Changed prompt with the same signature must NOT reuse the old request.
+  let resolveChangedAsk;
+  let changedAskCalls = 0;
+  let changedApplied = 0;
+  worker.askAiTab = () => {
+    changedAskCalls++;
+    return new Promise((resolve) => { resolveChangedAsk = resolve; });
+  };
+  worker.applyParsedAnswer = async () => { changedApplied++; };
+  const qBefore = { ...qReload, pageId: 30, signature: 'changed-sig', prompt: 'Original prompt' };
+  vm.runInContext('lastHandledByTab.clear();', worker);
+  vm.runInContext('lastQuestionByTab', worker).set(5, qBefore);
+  const changedRun = worker.handleAutoQuestion(5, qBefore);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(changedAskCalls, 1);
+  receive({
+    type: 'NEW_QUESTION',
+    question: { ...qBefore, pageId: 40, prompt: 'Different prompt' }
+  }, { id: 'test', tab: { id: 5, url: 'https://quiz.g3q.ai/live-quiz' } }, () => {});
+  resolveChangedAsk('Delhi');
+  await changedRun;
+  assert.equal(changedApplied, 0, 'changed prompt on reload must cancel the stale AI request');
+  console.log('Same-question reload reuse and changed-prompt reload cancellation passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

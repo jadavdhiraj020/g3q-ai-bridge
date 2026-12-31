@@ -1515,7 +1515,7 @@
         const nowCheck = Date.now();
         // Non-retryable CAPTCHA / unusual-traffic check (Google /sorry/, reCAPTCHA, Cloudflare Turnstile)
         if (/^\/sorry(?:\/|$)/i.test(location.pathname) || (!hasStopNow && nowCheck - lastCaptchaCheckAt >= 500 && ((lastCaptchaCheckAt = nowCheck), document.querySelector('#captcha-form, #challenge-form, #cf-challenge-running, iframe[src*="recaptcha"], iframe[src*="challenges.cloudflare.com"]')))) {
-          const e = new Error(`${adapter.name} asked for CAPTCHA / human verification. Solve it in the AI tab, then click Retry.`);
+          const e = new Error(`${adapter.name} asked for CAPTCHA / human verification. Solve it in the AI tab, then pause and restart Auto.`);
           e.retryable = false;
           throw e;
         }
@@ -1749,7 +1749,7 @@
       (async () => {
         if (getStopButton()) {
           if (!ownsActiveStream) {
-            throw new Error(`${getAdapter().name} is already replying. Wait for it to finish, then click Retry.`);
+            throw new Error(`${getAdapter().name} is already replying. Wait for it to finish; Auto will continue when ready.`);
           }
           const stopped = await stopActiveStream(2500, requestId);
           checkNotCancelled(requestId);
@@ -1814,7 +1814,7 @@
           throw e;
         }
         if (getStopButton() && !ownsActiveStream) {
-          throw new Error(`${getAdapter().name} is already replying. Wait for it to finish, then click Retry.`);
+          throw new Error(`${getAdapter().name} is already replying. Wait for it to finish; Auto will continue when ready.`);
         }
 
         // Send controls may mount late. A user edit or navigation during
