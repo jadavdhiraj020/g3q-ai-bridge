@@ -294,7 +294,7 @@
 
   function formatPrompt(q) {
     const lines = [
-      'Think twice silently and recheck once for maximum accuracy (this question only, never repeat a previous answer): recall the exact official fact, figure, unit, date, year, and negation (not/no/false/only), then reply INSTANTLY with the final answer in ONE plain-text code block only. Do not restate the question. Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text.',
+      'Think twice silently and recheck once (this question only, never repeat a previous answer): verify exact fact, figure, unit, date, year, and negation. Reply INSTANTLY in ONE plain-text code block only. Do not restate the question. Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text.',
       `Format: ${buildFormatSpec(q)}`,
       `Type: ${q.type}`,
       `Q: ${q.question}`
@@ -306,7 +306,7 @@
 
   function formatFollowUpPrompt(q) {
     const lines = [
-      'New question only. Recall exact fact/number/unit/date/negation silently and rule out close distractors; reply INSTANTLY in ONE code block only (no explanation/added [1]/URL/Source:, keep literal text).',
+      'New question only. Check exact fact/number/unit/date/negation silently; reply INSTANTLY in ONE code block only (no explanation/added [1]/URL/Source:, keep literal text).',
       `Format: ${buildFormatSpec(q)}`,
       `Type: ${q.type}`,
       `Q: ${q.question}`
@@ -396,10 +396,10 @@
 
   function buildMasterPrompt() {
     return [
-      'I will send quiz questions (including Gujarat/India GK & govt schemes) one at a time. Each message is a brand-new question — never repeat a previous answer.',
-      'For every question: think twice silently, recheck exact official facts, dates, FY years, numbers, units (crore/lakh/million/GW), locations, and negations (not/no/false/only) once, then reply INSTANTLY in ONE plain-text code block only.',
-      'Do not print reasoning, explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text. Do not restate the question.',
-      'Copy option/row text verbatim in the original script. For Fill/Match, check every blank/row is matched by meaning and unit without swapping. For Reorder, order logically (plan → approve → implement → impact) and output ASCII digits only.',
+      'English quiz questions (including Gujarat/India GK & govt schemes), one at a time. Each is brand new — never repeat a previous answer.',
+      'Think twice silently: check exact official facts, dates, FY years, numbers, units (crore/lakh/million/GW), locations, and negations (not/no/false/only). Reply INSTANTLY in ONE plain-text code block only.',
+      'No reasoning, explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text. Do not restate the question.',
+      'Copy option/row text verbatim. Fill/Match: match by meaning and unit, no swaps. Reorder: plan → approve → implement → impact; ASCII digits only.',
       '',
       'Examples:',
       '',

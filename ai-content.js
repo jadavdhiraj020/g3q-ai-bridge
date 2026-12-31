@@ -1690,27 +1690,27 @@
               const explicitComplete = hasExplicitCompleteState(last);
               if (unclosedCode && !explicitComplete) {
                 if (finalPassDone) break;
-                await domWake.wait(45);
+                await domWake.wait(20);
                 continue;
               }
               const geminiFinishedCode = hostKind === 'gemini' && sawCandidateStopButton &&
                 lastExtracted.fromCodeBlock && lastExtracted.text === candidate;
               const explicitDone = explicitComplete || sawStreaming || geminiFinishedCode;
               const requiredStableMs = closedFence
-                ? 20
+                ? 10
                 : explicitComplete
-                  ? (completeCode && !unclosedCode ? 20 : Math.min(adapter.preferStableMs || 55, 40))
+                  ? (completeCode && !unclosedCode ? 10 : Math.min(adapter.preferStableMs || 35, 25))
                   : googleCodeDone
-                    ? 40
+                    ? 15
                     : geminiFinishedCode
-                      ? Math.min(adapter.preferStableMs || 55, 40)
+                      ? Math.min(adapter.preferStableMs || 35, 25)
                       : unclosedCode
-                        ? (adapter.fallbackStableMs || 160)
+                        ? Math.min(adapter.fallbackStableMs || 120, 120)
                         : (sawStreaming && completeCode)
-                          ? 40
+                          ? 15
                           : explicitDone
-                            ? (adapter.preferStableMs || 55)
-                            : (adapter.fallbackStableMs || 90);
+                            ? Math.min(adapter.preferStableMs || 35, 35)
+                            : Math.min(adapter.fallbackStableMs || 65, 65);
               if (lastExtracted.text === candidate) {
                 if (Date.now() - stableSince >= requiredStableMs) {
                   // Recheck attribution after attribute-only DOM updates.
@@ -1724,13 +1724,13 @@
                 }
                 if (finalPassDone) break;
                 const remaining = Math.max(4, requiredStableMs - (Date.now() - stableSince));
-                await domWake.wait(Math.min(remaining, requiredStableMs <= 60 ? requiredStableMs : 45));
+                await domWake.wait(Math.min(remaining, requiredStableMs <= 40 ? requiredStableMs : 20));
                 continue;
               }
               candidate = lastExtracted.text;
               stableSince = Date.now();
               if (finalPassDone) break;
-              await domWake.wait(requiredStableMs <= 60 ? requiredStableMs : 45);
+              await domWake.wait(requiredStableMs <= 40 ? requiredStableMs : 20);
               continue;
             }
             if (hasStopNow) sawCandidateStopButton = true;
@@ -1742,7 +1742,7 @@
         }
 
         if (finalPassDone) break;
-        await domWake.wait(45);
+        await domWake.wait(20);
       }
     } finally {
       domWake.disconnect();

@@ -1666,7 +1666,7 @@ async function waitReorderChange(tabId, prevIds, timeoutMs, shouldStop) {
       if (now - start >= timeoutMs) return null;
     }
     if (now - start > 1200) throw new Error('Cards are still moving. Wait for them to settle and retry.');
-    await sleep(18);
+    await sleep(12);
   }
   return null;
 }
@@ -1758,7 +1758,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           }
           state.seenFillBlanks.add(p.blankNumber);
           if (step.blankState === 'disabled') {
-            await sleep(25);
+            await sleep(12);
             continue;
           }
           if (step.opt && step.opt.alreadyPlacedOnly) {
@@ -1778,7 +1778,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
               break;
             }
             if (!br || br.state !== 'ready') {
-              await sleep(25);
+              await sleep(12);
               continue;
             }
             blankTarget = br;
@@ -1804,7 +1804,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           if (!optPos) throw new Error(`Word button not found: "${p.optionText}"`);
           if (!optPos.isSelected) {
             await cdpClick(tabId, optPos.x, optPos.y);
-            await sleep(15);
+            await sleep(8);
           }
           const blankRes = await execInTab(tabId, getExactButtonState, [`___ ${p.blankNumber}`, true]);
           if (blankRes && blankRes.state === 'card-missing') throw new Error('Question card disappeared during fill.');
@@ -1898,7 +1898,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           if (!optPos) throw new Error(`Match option not found: "${pair.optionText}"`);
           if (!optPos.isSelected) {
             await cdpClick(tabId, optPos.x, optPos.y);
-            await sleep(15);
+            await sleep(8);
           }
           const dropPos = await execInTab(tabId, getMatchDropCoords, [pair.rowText, pair.rowIndex, totalRows]);
           if (!dropPos) {
@@ -2007,16 +2007,16 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
 
     const directStrategies = [
       // Strategy 1: fast crisp edge drag (fewer steps jump cleanly past tall/short overlap band without ping-ponging!)
-      { mode: 'edge', steps: 3, holdMs: 18, stepMs: 6, holdEndMs: 14, waitMs: 110 },
+      { mode: 'edge', steps: 2, holdMs: 12, stepMs: 4, holdEndMs: 10, waitMs: 85 },
       // Strategy 2: overshoot past outer edge (for picky sites requiring pointer past edge)
-      { mode: 'overshoot', steps: 4, holdMs: 28, stepMs: 8, holdEndMs: 22, waitMs: 150 },
+      { mode: 'overshoot', steps: 3, holdMs: 18, stepMs: 5, holdEndMs: 14, waitMs: 115 },
       // Strategy 3: grip handle drag (if handle/grab icon owns pointer drag)
-      { mode: 'handle', steps: 4, holdMs: 28, stepMs: 8, holdEndMs: 22, waitMs: 150 }
+      { mode: 'handle', steps: 3, holdMs: 18, stepMs: 5, holdEndMs: 14, waitMs: 115 }
     ];
     const adjStrategies = [
-      { mode: 'edge', steps: 3, holdMs: 24, stepMs: 8, holdEndMs: 18, waitMs: 120 },
-      { mode: 'overshoot', steps: 4, holdMs: 28, stepMs: 8, holdEndMs: 22, waitMs: 150 },
-      { mode: 'handle', steps: 4, holdMs: 28, stepMs: 8, holdEndMs: 22, waitMs: 150 }
+      { mode: 'edge', steps: 2, holdMs: 14, stepMs: 5, holdEndMs: 10, waitMs: 90 },
+      { mode: 'overshoot', steps: 3, holdMs: 18, stepMs: 5, holdEndMs: 14, waitMs: 115 },
+      { mode: 'handle', steps: 3, holdMs: 18, stepMs: 5, holdEndMs: 14, waitMs: 115 }
     ];
 
     let isOrdered = sameOrder(cur, want);
@@ -2085,11 +2085,12 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           const goalIdx = getReorderInsertIndex(cur, itemId, anchored, wantRank);
           if (curIdx === goalIdx) break;
           const stepIdx = curIdx > goalIdx ? curIdx - 1 : curIdx + 1;
-          let adj = await tryDragStrategies(itemId, stepIdx, adjStrategies);
+          const orderedAdj = orderByPreferred(adjStrategies);
+          let adj = await tryDragStrategies(itemId, stepIdx, orderedAdj);
           // A long row can refuse an upward drag in a narrow viewport. The
           // opposite adjacent drag performs the same swap. Re-read after each.
           if (!adj.moved && !adj.stopped && cur[curIdx] === itemId && cur[stepIdx]) {
-            adj = await tryDragStrategies(cur[stepIdx], curIdx, adjStrategies);
+            adj = await tryDragStrategies(cur[stepIdx], curIdx, orderedAdj);
           }
           if (adj.stopped) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
           if (!adj.moved) break;

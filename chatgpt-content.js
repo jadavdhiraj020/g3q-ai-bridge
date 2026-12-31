@@ -961,13 +961,13 @@
         }
         if (isComposerEmpty(composer)) {
           if (!emptySince) emptySince = Date.now();
-          else if (Date.now() - emptySince >= 35) return true;
+          else if (Date.now() - emptySince >= 15) return true;
         } else {
           emptySince = 0;
         }
         const remaining = timeoutMs - (Date.now() - started);
         if (remaining <= 0) break;
-        await wake.wait(Math.min(emptySince ? 15 : 25, remaining));
+        await wake.wait(Math.min(emptySince ? 10 : 15, remaining));
       }
       // Final check after timeout wake (handles background-tab timer throttling!)
       if (requestId != null) checkNotCancelled(requestId);
@@ -1152,15 +1152,15 @@
               const closedFence = !lastExtracted.fromCodeBlock && hasClosedFencedCodeBlock(lastExtracted.text);
               if (!isStreaming) {
                 if (!isComplete && hasUnclosedCodeFence(lastExtracted.text, lastExtracted.fromCodeBlock)) {
-                  await wake.wait(45);
+                  await wake.wait(20);
                   continue;
                 }
                 const hasCodeControls = lastExtracted.fromCodeBlock && !!last.querySelector('[data-code-block-controls="true"], button[aria-label*="Copy" i]');
                 const requiredStableMs = isComplete
-                  ? ((hasCodeControls || closedFence) ? 20 : 40)
+                  ? ((hasCodeControls || closedFence) ? 10 : 20)
                   : closedFence
-                    ? 20
-                    : (hasCodeControls && !hasStopBtn ? 30 : 75);
+                    ? 10
+                    : (hasCodeControls && !hasStopBtn ? 15 : 40);
                 if (lastExtracted.text === candidate) {
                   const elapsed = Date.now() - stableSince;
                   if (elapsed >= requiredStableMs) {
