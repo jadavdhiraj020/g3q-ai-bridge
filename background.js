@@ -2528,13 +2528,16 @@ function primeAiTabIfNeeded(aiTab, info, customAiUrl, isCancelled = null) {
       if (isCancelled?.() || primeRes?.cancelled) {
         throw Object.assign(new Error('Cancelled'), { cancelled: true });
       }
-      if (primeRes?.ok || primeRes?.retryable === false) {
+      if (!primeRes?.ok && primeRes?.retryable === false) {
+        throw Object.assign(new Error(primeRes.error || 'AI could not prepare the chat. Check the AI tab.'), { retryable: false, fatal: true });
+      }
+      if (primeRes?.ok) {
         masterPromptSentByTab.set(aiTab.id, primeKey);
         return true;
       }
       return false;
     } catch (primeErr) {
-      if (isCancelled?.() || primeErr?.cancelled) throw primeErr;
+      if (isCancelled?.() || primeErr?.cancelled || primeErr?.fatal || primeErr?.retryable === false) throw primeErr;
       if (typeof console !== 'undefined' && typeof console.warn === 'function') {
         console.warn('[G3Q MasterPrompt] skipped:', primeErr?.message || primeErr);
       }
