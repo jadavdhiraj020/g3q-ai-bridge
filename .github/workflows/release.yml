@@ -24,6 +24,7 @@ jobs:
           node tests/delay-cancellation-test.cjs
           node tests/enter-draft-safety-test.cjs
           node tests/fuzzy-master-prompt-test.cjs
+          node tests/google-ai-mode-pipeline-test.cjs
           node tests/google-observed-responses-test.cjs
           node tests/live-parser-bugs-test.cjs
           node tests/multiple-answer-safety-test.cjs

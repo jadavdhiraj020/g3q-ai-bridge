@@ -975,6 +975,20 @@
     const fences = text.match(/(?:^|\r?\n)```/g);
     return !!fences && fences.length % 2 === 1;
   };
+  const hasGoogleCodeBlockDoneSignal = (msgEl) => {
+    if (!msgEl) return false;
+    const scope = (msgEl.tagName === 'PRE' || msgEl.tagName === 'CODE')
+      ? (msgEl.closest('[data-subtree*="aimc"], [data-attrid="aim_response"], [data-aim-response], [data-answer-container], .aim-response, [data-hveid]') || msgEl.parentElement || msgEl)
+      : msgEl;
+    if (scope && typeof scope.querySelectorAll === 'function') {
+      const copyBtns = scope.querySelectorAll('button[aria-label*="Copy" i], button[title*="Copy" i]');
+      for (let i = 0; i < copyBtns.length; i++) {
+        if (isVisible(copyBtns[i])) return true;
+      }
+    }
+    const text = String(scope?.textContent || '');
+    return /use\s+code\s+with\s+caution/i.test(text);
+  };
 
   const stripHeadingPrefix = (s) => {
     const adapter = getAdapter();
@@ -1643,6 +1657,7 @@
 
           if (lastExtracted.text && !isPlaceholderOnly(lastExtracted.text, lastExtracted.fromCodeBlock)) {
             const closedFence = !lastExtracted.fromCodeBlock && hasClosedFencedCodeBlock(lastExtracted.text);
+            const googleCodeDone = hostKind === 'google-ai' && lastExtracted.fromCodeBlock && hasGoogleCodeBlockDoneSignal(last);
             if (!isStreaming) {
               const completeCode = lastExtracted.fromCodeBlock || closedFence;
               const unclosedCode = hasUnclosedCodeFence(lastExtracted.text, lastExtracted.fromCodeBlock);
@@ -1659,15 +1674,17 @@
                 ? 20
                 : explicitComplete
                   ? (completeCode && !unclosedCode ? 20 : Math.min(adapter.preferStableMs || 55, 40))
-                  : geminiFinishedCode
-                    ? Math.min(adapter.preferStableMs || 55, 40)
-                    : unclosedCode
-                      ? (adapter.fallbackStableMs || 160)
-                      : (sawStreaming && completeCode)
-                        ? 40
-                        : explicitDone
-                          ? (adapter.preferStableMs || 55)
-                          : (adapter.fallbackStableMs || 90);
+                  : googleCodeDone
+                    ? 40
+                    : geminiFinishedCode
+                      ? Math.min(adapter.preferStableMs || 55, 40)
+                      : unclosedCode
+                        ? (adapter.fallbackStableMs || 160)
+                        : (sawStreaming && completeCode)
+                          ? 40
+                          : explicitDone
+                            ? (adapter.preferStableMs || 55)
+                            : (adapter.fallbackStableMs || 90);
               if (lastExtracted.text === candidate) {
                 if (Date.now() - stableSince >= requiredStableMs) {
                   // Recheck attribution after attribute-only DOM updates.

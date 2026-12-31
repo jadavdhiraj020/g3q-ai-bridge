@@ -2604,6 +2604,19 @@ function getMasterPromptKey(url) {
   }
 }
 
+const aiTabQueues = new Map();
+function withAiTabLock(aiTabId, fn) {
+  if (aiTabId == null) return Promise.resolve().then(fn);
+  const prev = aiTabQueues.get(aiTabId) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.then(() => {}, () => {});
+  aiTabQueues.set(aiTabId, tail);
+  tail.then(() => {
+    if (aiTabQueues.get(aiTabId) === tail) aiTabQueues.delete(aiTabId);
+  });
+  return next;
+}
+
 function primeAiTabIfNeeded(aiTab, info, customAiUrl, isCancelled = null) {
   if (!aiTab || aiTab.id == null) return Promise.resolve(false);
   if (typeof self.G3QBridgeParser?.buildMasterPrompt !== 'function') return Promise.resolve(false);
@@ -2614,8 +2627,9 @@ function primeAiTabIfNeeded(aiTab, info, customAiUrl, isCancelled = null) {
   if (masterPromptPromises.has(mapKey)) return masterPromptPromises.get(mapKey);
   const masterPrompt = self.G3QBridgeParser.buildMasterPrompt();
   if (!masterPrompt || typeof masterPrompt !== 'string') return Promise.resolve(false);
-  const p = (async () => {
+  const p = withAiTabLock(aiTab.id, async () => {
     try {
+      if (masterPromptSentByTab.get(aiTab.id) === primeKey) return true;
       if (isCancelled?.()) throw Object.assign(new Error('Cancelled'), { cancelled: true });
       const primeRes = await sendToAiTabWithFallback(aiTab.id, masterPrompt, false, isCancelled, info.id, customAiUrl);
       if (isCancelled?.() || primeRes?.cancelled) {
@@ -2638,7 +2652,7 @@ function primeAiTabIfNeeded(aiTab, info, customAiUrl, isCancelled = null) {
     } finally {
       if (masterPromptPromises.get(mapKey) === p) masterPromptPromises.delete(mapKey);
     }
-  })();
+  });
   masterPromptPromises.set(mapKey, p);
   return p;
 }
@@ -2693,7 +2707,10 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
       emitStatus({ step: 'asking', text: `Priming ${info.short || info.label}…` });
       await primeAiTabIfNeeded(currentTab, info, customAiUrl, isCancelled);
     }
-    const res = await sendToAiTabWithFallback(aiTab.id, prompt, stopFirst, isCancelled, info.id, customAiUrl);
+    const res = await withAiTabLock(aiTab.id, () => {
+      if (isCancelled?.()) throw Object.assign(new Error('Cancelled'), { cancelled: true });
+      return sendToAiTabWithFallback(aiTab.id, prompt, stopFirst, isCancelled, info.id, customAiUrl);
+    });
     if (!res || !res.ok) {
       const errMsg = res?.error || `${info.short || info.label} returned no answer.`;
       const e = new Error(errMsg);
@@ -2709,12 +2726,14 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
 }
 
 let prewarmPromise = null;
-async function prewarmAiTab(providerId = null, customAiUrl = null) {
+async function prewarmAiTab(providerId = null, customAiUrl = null, opts = {}) {
+  const allowWhenDisabled = !!(opts && opts.allowWhenDisabled);
   if (prewarmPromise) return prewarmPromise;
   prewarmPromise = (async () => {
     try {
       await stateReady;
-      if (!settings.enabled || !isAutoMode() || debuggerCanceled) return { action: 'skipped', reason: 'disabled' };
+      const canRun = () => isAutoMode() && !debuggerCanceled && (allowWhenDisabled || settings.enabled);
+      if (!canRun()) return { action: 'skipped', reason: 'disabled' };
       const effectiveProviderId = providerId || getActiveProviderId();
       const effectiveCustomUrl = customAiUrl ?? settings.customAiUrl;
       const info = getProviderInfo(effectiveProviderId);
@@ -2726,7 +2745,7 @@ async function prewarmAiTab(providerId = null, customAiUrl = null) {
         if (!tab || tab.id == null) return;
         if (typeof chrome?.tabs?.get !== 'function' || typeof chrome?.tabs?.sendMessage !== 'function') return;
         if (typeof self.G3QBridgeParser?.buildMasterPrompt !== 'function') return;
-        const stopBgPrime = () => !settings.enabled || !isAutoMode() || debuggerCanceled;
+        const stopBgPrime = () => !canRun();
         (async () => {
           try {
             const ready = await waitForTabComplete(tab.id, 10000, stopBgPrime);
@@ -2750,7 +2769,7 @@ async function prewarmAiTab(providerId = null, customAiUrl = null) {
       if (selectedTabs.has(info.id)) return { action: 'skipped', reason: 'pinned-missing' };
       const url = info.isCustom ? P.normalizeCustomUrl(effectiveCustomUrl)?.url : info.launchUrl;
       if (!url || !P.scoreTabForProvider(url, info.id, effectiveCustomUrl)) return { action: 'skipped', reason: 'invalid-url' };
-      if (!settings.enabled || !isAutoMode() || debuggerCanceled) return { action: 'skipped', reason: 'disabled' };
+      if (!canRun()) return { action: 'skipped', reason: 'disabled' };
       const created = await chrome.tabs.create({ url, active: false });
       if (created && created.id != null) {
         setLastAiTabId(info.id, created.id);
@@ -3484,8 +3503,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const info = getProviderInfo(getActiveProviderId(s));
           const text = s.enabled ? `${info.short || info.label} ready` : `${info.short || info.label} selected — click Start Auto.`;
           emitStatus({ step: 'idle', text, error: '', startedAt: null, frozenMs: null });
-          if (s.enabled && isAutoMode(s)) {
-            prewarmAiTab(getActiveProviderId(s), s.customAiUrl).catch(() => {});
+          if (isAutoMode(s)) {
+            prewarmAiTab(getActiveProviderId(s), s.customAiUrl, { allowWhenDisabled: true }).catch(() => {});
           }
         }
         sendResponse({ ok: true, settings: s });
@@ -3656,6 +3675,19 @@ async function openSideBySideWindows(candidateTabId) {
   }
   // Focus the quiz window last so Chrome keeps quiz tab timers unthrottled.
   await chrome.windows.update(quizTab.windowId, { focused: true }).catch(() => {});
+  if (typeof chrome?.tabs?.get === 'function' && typeof chrome?.tabs?.sendMessage === 'function' &&
+      typeof self.G3QBridgeParser?.buildMasterPrompt === 'function') {
+    const stopPrime = () => !isAutoMode() || debuggerCanceled;
+    (async () => {
+      try {
+        const ready = await waitForTabComplete(aiTab.id, 10000, stopPrime);
+        if (!ready || stopPrime()) return;
+        const current = await chrome.tabs.get(aiTab.id);
+        if (!current || current.discarded || current.pendingUrl || !P.scoreTabForProvider(current.url, provId, settings.customAiUrl)) return;
+        await primeAiTabIfNeeded(current, info, settings.customAiUrl, stopPrime);
+      } catch {}
+    })();
+  }
   return { ok: true, quizWindowId: quizTab.windowId, aiWindowId };
 }
 
