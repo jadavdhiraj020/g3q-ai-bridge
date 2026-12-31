@@ -39,7 +39,11 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
           assert.equal(active, false);
           assert(!pages.has(2), 'duplicate AI tab');
           const prevActive = active === false ? pages.get(activeTabId) : null;
-          await mount(2, url, buildMockChatGptHtml(), ['chatgpt-content.js']);
+          const chatHtml = buildMockChatGptHtml().replace(
+            'const q = QS[qIdx++];',
+            "const q = prompt.includes('Reply only: READY') ? { aiReply: 'READY', asCode: false } : QS[qIdx++];"
+          );
+          await mount(2, url, chatHtml, ['chatgpt-content.js']);
           if (active === false && prevActive && !prevActive.isClosed()) {
             await prevActive.bringToFront();
           } else {
