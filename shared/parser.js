@@ -1148,7 +1148,7 @@
     return out;
   }
 
-  function parseAnswerCore(q, cleaned) {
+  function parseAnswerCore(q, cleaned, strictAuto) {
     if (!cleaned) throw new Error('Empty answer received.');
 
     if (q.type === 'Multiple choice' || q.type === 'True/False') {
@@ -1156,16 +1156,25 @@
       const opts = q.options || [];
       if (!opts.length) throw new Error('No options available for question.');
 
-      // Pass 0: check full multi-line reply verbatim before splitting on newlines (protects "HTML\nCSS" options!)
+      // A prefixed multi-line match can swallow "Option A\nBlue". Only a
+      // literal whole option should bypass the Auto conflict check there.
+      const refs = strictAuto && lines.length > 1 ? lines.map(line => {
+        const ref = stripQuotesAndStyle(stripAnswerPrefixes(stripQuotesAndStyle(line)));
+        const match = ref.match(/^(?:option|choice)\s+(?:#?\s*([1-9]\d*)|([A-H]))(?:\s*[.):])?$/i);
+        if (!match) return -1;
+        const index = match[1] ? Number(match[1]) - 1 : match[2].toUpperCase().charCodeAt(0) - 65;
+        return index < opts.length ? index : -1;
+      }) : null;
       if (cleaned.includes('\n')) {
-        const fullExact = findExactMatchIndex(cleaned, opts);
+        const fullExact = refs?.some(index => index >= 0) ? findLiteralMatchIndex(cleaned, opts) : findExactMatchIndex(cleaned, opts);
         if (fullExact >= 0) return { type: 'pick', optionIndex: fullExact, optionText: opts[fullExact] };
       }
 
       // Never choose between two different explicit answers in a single reply.
       let exact = -1;
       for (let i = lines.length - 1; i >= 0; i--) {
-        const idx = findExactMatchIndex(lines[i], opts);
+        let idx = findExactMatchIndex(lines[i], opts);
+        if (idx < 0 && refs) idx = refs[i];
         if (idx < 0) continue;
         if (exact >= 0 && exact !== idx) {
           throw Object.assign(new Error('Conflicting answers. Return only one option.'), { conflicting: true });
@@ -1848,7 +1857,11 @@
     throw new Error(`Unsupported question type: ${q.type}`);
   }
 
-  function parseAnswer(q, rawAnswer) {
+  function parseAnswer(q, rawAnswer, { strictAuto = false } = {}) {
+    const parse = text => parseAnswerCore(q, text, strictAuto);
+    const checkConflict = err => {
+      if (strictAuto && err.conflicting) throw err;
+    };
     const rawText = String(rawAnswer ?? '').trim();
     // Google AI Mode can return a list of links instead of an AI answer.
     // Do not infer a quiz answer from words in those search-result snippets.
@@ -1865,11 +1878,12 @@
       const isSourceOnly = (block) => !known.includes(block.trim().toLowerCase()) &&
         /^(?:sources?|references?)\s*:\s*[^\n]+$/i.test(block.trim());
       const parseBlock = (index) => {
-        try { return parseAnswerCore(q, multiBlocks[index]); } catch (err) {
+        try { return parse(multiBlocks[index]); } catch (err) {
+          checkConflict(err);
           const full = preserved[index] || '';
           const first = full.split('\n')[0].trim().toLowerCase();
           if (known.includes(first) || known.includes(full.trim().toLowerCase())) {
-            try { return parseAnswerCore(q, full); } catch {}
+            try { return parse(full); } catch (fallbackErr) { checkConflict(fallbackErr); }
           }
           throw err;
         }
@@ -1890,7 +1904,7 @@
       for (let i = 0; i < last; i++) {
         if (isSourceOnly(multiBlocks[i])) continue;
         let earlier;
-        try { earlier = parseBlock(i); } catch { continue; }
+        try { earlier = parseBlock(i); } catch (err) { checkConflict(err); continue; }
         if (resultKey(earlier) !== finalKey) {
           throw Object.assign(new Error('Conflicting answers in code blocks. Return only one answer.'), { conflicting: true });
         }
@@ -1899,7 +1913,7 @@
     }
     const cleaned = stripCodeFence(rawAnswer);
     try {
-      return parseAnswerCore(q, cleaned);
+      return parse(cleaned);
     } catch (err) {
       if (err.conflicting) throw err;
       const blocks = extractCodeBlocks(rawAnswer);
@@ -1910,7 +1924,7 @@
           const first = b.split('\n')[0].trim().toLowerCase();
           const whole = b.trim().toLowerCase();
           if (known.includes(whole) || known.includes(first)) {
-            try { return parseAnswerCore(q, b); } catch {}
+            try { return parse(b); } catch (fallbackErr) { checkConflict(fallbackErr); }
           }
         }
       }
@@ -1919,8 +1933,9 @@
         const preserved = stripCodeFence(rawAnswer, { preserveOptionLabels: true, preserveFenceInfo: true });
         if (preserved && preserved !== cleaned) {
           try {
-            return parseAnswerCore(q, preserved);
-          } catch {
+            return parse(preserved);
+          } catch (fallbackErr) {
+            checkConflict(fallbackErr);
             // Surface original error below
           }
         }

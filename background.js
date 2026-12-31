@@ -3906,7 +3906,7 @@ async function handleAutoQuestion(tabId, question) {
             if (parseCache.has(r)) return parseCache.get(r);
             let out;
             try {
-              out = { parsed: self.G3QBridgeParser.parseAnswer(question, r.value), err: null };
+              out = { parsed: self.G3QBridgeParser.parseAnswer(question, r.value, { strictAuto: true }), err: null };
             } catch (e) {
               out = { parsed: null, err: e };
             }
@@ -3984,9 +3984,17 @@ async function handleAutoQuestion(tabId, question) {
                   if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
                   return;
                 }
-                parsed = self.G3QBridgeParser.parseAnswer(question, fbRaw);
+                parsed = self.G3QBridgeParser.parseAnswer(question, fbRaw, { strictAuto: true });
               } catch (fbErr) {
                 if (isCancelled()) return;
+                if (fbErr.conflicting) {
+                  if (parseRetriesLeft <= 0) throw fbErr;
+                  parseRetriesLeft--;
+                  retryReason = 'Conflicting answers';
+                  promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, fbErr.message);
+                  stopFirst = false;
+                  continue;
+                }
                 console.warn('[G3Q Fallback] Keeping Primary answer:', fbErr?.message || fbErr);
                 parsed = p1;
               } finally {
@@ -4052,7 +4060,7 @@ async function handleAutoQuestion(tabId, question) {
             return;
           }
           try {
-            parsed = self.G3QBridgeParser.parseAnswer(question, rawAnswer);
+            parsed = self.G3QBridgeParser.parseAnswer(question, rawAnswer, { strictAuto: true });
           } catch (parseErr) {
             if (isCancelled()) return;
             if (parseRetriesLeft <= 0) throw parseErr;
