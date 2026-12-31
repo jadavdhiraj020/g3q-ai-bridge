@@ -2827,51 +2827,9 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   }
   let nextRes = null;
   if (preNextWatchHandle) {
-    // If Submit stayed completely untouched (enabled, no Checking modal, no Next) after 2.2s, retry click ONCE safely.
-    const quick = await Promise.race([
-      preNextWatchHandle.promise.then((v) => ({ done: true, v })),
-      sleep(2200).then(() => ({ done: false }))
-    ]);
-    if (quick.done) {
-      nextRes = quick.v;
-    } else if (!shouldStop() && lastQuestionByTab.get(tabId)?.signature === question.signature) {
-      const stillUnsent = await execInTab(tabId, () => {
-        const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-        const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←\u2713\u2714\u25B6\u25BC\u2B05-\u2B07\uFE0F]+$/g, '').trim();
-        const hasModal = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"]')].some((m) => m.getClientRects().length > 0);
-        if (hasModal) return null;
-        const bodyTxt = document.body?.innerText || '';
-        if (/Checking\s*Answer|Did\s*you\s*know|Next\s*Question|View\s*Result|Correct\s*Answer/i.test(bodyTxt)) return null;
-        const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null);
-        if (!card) return null;
-        const sub = [...card.querySelectorAll('button')].find((b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && b.getAttribute('aria-busy') !== 'true' && /^(?:submit(?:\s*answer)?|સબમિટ(?:\s*કરો)?|सबमिट(?:\s*करें)?|जमा\s*करें)$/i.test(stripIcon(b.innerText)));
-        if (!sub) return null;
-        const r = sub.getBoundingClientRect();
-        const hud = document.getElementById('g3q-ai-bridge-widget');
-        const isHit = (px, py) => {
-          const hit = document.elementFromPoint(px, py);
-          if (!hit || (hud && (hit === hud || hud.contains(hit)))) return false;
-          return hit === sub || sub.contains(hit);
-        };
-        const left = Math.max(0, r.left), right = Math.min(window.innerWidth, r.right);
-        const top = Math.max(0, r.top), bottom = Math.min(window.innerHeight, r.bottom);
-        const midY = (top + bottom) / 2;
-        for (const fx of [0.5, 0.72, 0.85, 0.28, 0.15]) {
-          const px = left + (right - left) * fx;
-          if (isHit(px, midY)) return { x: px, y: midY };
-        }
-        const midX = (left + right) / 2;
-        for (const fy of [0.25, 0.75]) {
-          const py = top + (bottom - top) * fy;
-          if (isHit(midX, py)) return { x: midX, y: py };
-        }
-        return null;
-      }).catch(() => null);
-      if (stillUnsent && !shouldStop() && lastQuestionByTab.get(tabId)?.signature === question.signature) {
-        await cdpClick(tabId, stillUnsent.x, stillUnsent.y).catch(() => {});
-      }
-      nextRes = await preNextWatchHandle.promise;
-    }
+    // A slow server can leave Submit enabled after accepting a click.
+    // Wait on the original observer even if the UI has not changed yet.
+    nextRes = await preNextWatchHandle.promise;
   } else {
     nextRes = await watchInTab(tabId, 'next', currentQNum, currentQNum != null ? 7500 : 20000, shouldStop);
   }
