@@ -2266,11 +2266,19 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     return;
   }
   if (isAuto && nextRes.practiceAnswer !== undefined) rememberPracticeKey(tabId, question, nextRes.practiceAnswer, nextRes.gradedCorrect ? parsed : null);
+  const gradedResult = nextRes.gradedCorrect ? 'correct' : (nextRes.gradedIncorrect ? 'incorrect' : '');
   const isResultBtn = /^(?:view\s*result|see\s*result|પરિણામ\s*જુઓ|પરિણામ|परिणाम\s*देखें|परिणाम)$/i.test(String(nextRes.label || '').trim());
   await cdpClick(tabId, nextRes.x, nextRes.y);
   const totalMs = Date.now() - questionStartedAt;
   logTiming(totalMs);
-  emitStatus({ step: 'checking', text: isResultBtn ? 'Opening result…' : 'Loading next…', error: '', aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
+  emitStatus({
+    step: 'checking',
+    text: isResultBtn ? 'Opening result…' : 'Loading next…',
+    error: '',
+    aiMs,
+    ...(gradedResult ? { result: gradedResult } : {}),
+    ...recordQuestionDone(totalMs, fillMs)
+  }, tabId);
   if (!isResultBtn && typeof prewarmAiTab === 'function') prewarmAiTab(getActiveProviderId(), settings.customAiUrl).catch(() => {});
   // Confirm Next / View Result click actually took effect (cancelled immediately if NEW_QUESTION arrives!)
   if (shouldStop() || lastQuestionByTab.get(tabId)?.signature !== question.signature) return;
@@ -2537,8 +2545,10 @@ function watchQuizCondition(mode, arg, timeoutMs, waitId) {
         if (!panel || panel === document.body) return point;
         const lines = (panel?.innerText || '').split(/\r?\n/).map(clean);
         const answers = lines.filter(line => /^Correct Answer:\s*\S/i.test(line));
-        point.gradedCorrect = lines.some(line => /^correct answer!$/i.test(line)) &&
-          !lines.some(line => /^(?:incorrect|wrong)(?: answer)?[!.]?$/i.test(line));
+        const hasIncorrect = lines.some(line => /^(?:incorrect|wrong)(?:\s+answer)?[!.]?$/i.test(line));
+        const hasCorrect = lines.some(line => /^(?:correct|right)(?:\s+answer)?[!.]?$/i.test(line));
+        point.gradedIncorrect = hasIncorrect;
+        point.gradedCorrect = hasCorrect && !hasIncorrect;
         point.practiceAnswer = answers.length === 1 ? answers[0].replace(/^Correct Answer:\s*/i, '') : '';
         return point;
       };
@@ -3723,7 +3733,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!isQuizSender) return;
     const sc = Number.isFinite(msg.scoreCorrect) && msg.scoreCorrect >= 0 ? Math.floor(msg.scoreCorrect) : 0;
     const si = Number.isFinite(msg.scoreIncorrect) && msg.scoreIncorrect >= 0 ? Math.floor(msg.scoreIncorrect) : 0;
-    emitStatus({ scoreCorrect: sc, scoreIncorrect: si }, senderTabId);
+    const resetStats = msg.reset === true || (sc === 0 && si === 0);
+    emitStatus({
+      scoreCorrect: sc,
+      scoreIncorrect: si,
+      ...(resetStats ? { qDone: 0, avgMs: null, lastTotalMs: null } : {})
+    }, senderTabId);
     sendResponse({ ok: true });
     return;
   }

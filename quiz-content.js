@@ -1402,22 +1402,23 @@
     scoreIncorrect = 0;
     scoredKeys.clear();
     maxSeenQNum = 0;
-    statusObj = { ...statusObj, scoreCorrect: 0, scoreIncorrect: 0 };
+    statusObj = { ...statusObj, scoreCorrect: 0, scoreIncorrect: 0, qDone: 0, avgMs: null, lastTotalMs: null };
     if (notify) {
-      safeSend({ type: 'QUIZ_SCORE_UPDATE', scoreCorrect: 0, scoreIncorrect: 0 });
+      safeSend({ type: 'QUIZ_SCORE_UPDATE', scoreCorrect: 0, scoreIncorrect: 0, reset: true });
     }
   };
 
-  const recordQuizScore = (result) => {
+  const recordQuizScore = (result, explicitKey = '') => {
     if (result !== 'correct' && result !== 'incorrect') return;
     const hdr = getQuestionNumber();
     if (hdr && hdr.current > maxSeenQNum) maxSeenQNum = hdr.current;
-    let key = lastQKey || statusObj.progress || lastSignature || '';
+    let key = String(explicitKey || '').trim() || lastQKey || statusObj.progress || lastSignature || '';
     if (!key && hdr) key = `${hdr.current}/${hdr.total}`;
     if (!key) {
       const card = getVisibleCard();
       if (card) key = cleanText(getText(card)).slice(0, 80);
     }
+    key = key.replace(/^Q(?=\d+\/\d+$)/i, '');
     if (!key || scoredKeys.has(key)) return;
     scoredKeys.add(key);
     if (result === 'correct') scoreCorrect++;
@@ -1691,6 +1692,9 @@
           if (!sameProg || patch.step === 'asking' || patch.step === 'copying') {
             patch.result = '';
           }
+        }
+        if (patch.result === 'correct' || patch.result === 'incorrect') {
+          recordQuizScore(patch.result, patch.progress || statusObj.progress || '');
         }
         if (patch.scoreCorrect === undefined) patch.scoreCorrect = scoreCorrect;
         if (patch.scoreIncorrect === undefined) patch.scoreIncorrect = scoreIncorrect;
