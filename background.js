@@ -316,6 +316,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   }
   if (tabId === activeAiTabId) activeAiTabId = null;
   masterPromptSentByTab.delete(tabId);
+  if (typeof googleFallbackPrimes !== 'undefined') googleFallbackPrimes.delete(tabId);
   if (lastQuizTabId === tabId) {
     setLastQuizTabId(null);
   }
@@ -357,6 +358,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     lastQuestionByTab.delete(tabId);
     pendingByTab.delete(tabId);
     masterPromptSentByTab.delete(tabId);
+    if (typeof googleFallbackPrimes !== 'undefined') googleFallbackPrimes.delete(tabId);
     if (tabId === activeRunTabId || tabId === activeAiTabId) {
       if (tabId === activeAiTabId) {
         activeAiTabId = null;
@@ -2605,6 +2607,7 @@ function getMasterPromptKey(url) {
 }
 
 const aiTabQueues = new Map();
+const googleFallbackPrimes = new Map();
 function withAiTabLock(aiTabId, fn) {
   if (aiTabId == null) return Promise.resolve().then(fn);
   const prev = aiTabQueues.get(aiTabId) || Promise.resolve();
@@ -2623,6 +2626,7 @@ function primeAiTabIfNeeded(aiTab, info, customAiUrl, isCancelled = null) {
   const primeKey = getMasterPromptKey(aiTab.url || aiTab.pendingUrl || '');
   if (!primeKey) return Promise.resolve(false);
   if (masterPromptSentByTab.get(aiTab.id) === primeKey) return Promise.resolve(true);
+  if (info.id === 'google-ai' && googleFallbackPrimes.get(aiTab.id) === primeKey) return Promise.resolve(false);
   const mapKey = `${aiTab.id}|${primeKey}`;
   if (masterPromptPromises.has(mapKey)) return masterPromptPromises.get(mapKey);
   const masterPrompt = self.G3QBridgeParser.buildMasterPrompt();
@@ -2639,8 +2643,17 @@ function primeAiTabIfNeeded(aiTab, info, customAiUrl, isCancelled = null) {
         throw Object.assign(new Error(primeRes.error || 'AI could not prepare the chat. Check the AI tab.'), { retryable: false, fatal: true });
       }
       if (primeRes?.ok) {
+        const primeAns = String(primeRes.answer || '').trim();
+        if (info.id === 'google-ai' && /here are top web results for exploring this topic\s*:/i.test(primeAns)) {
+          googleFallbackPrimes.set(aiTab.id, primeKey);
+          return false;
+        }
+        googleFallbackPrimes.delete(aiTab.id);
         masterPromptSentByTab.set(aiTab.id, primeKey);
         return true;
+      }
+      if (info.id === 'google-ai' && /web results without an answer/i.test(String(primeRes?.error || ''))) {
+        googleFallbackPrimes.set(aiTab.id, primeKey);
       }
       return false;
     } catch (primeErr) {
@@ -2703,7 +2716,8 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
   try {
     const primeKey = getMasterPromptKey(currentTab.url);
     if (typeof self.G3QBridgeParser?.buildMasterPrompt === 'function' &&
-        masterPromptSentByTab.get(aiTab.id) !== primeKey) {
+        masterPromptSentByTab.get(aiTab.id) !== primeKey &&
+        !(info.id === 'google-ai' && googleFallbackPrimes.get(aiTab.id) === primeKey)) {
       emitStatus({ step: 'asking', text: `Priming ${info.short || info.label}…` });
       await primeAiTabIfNeeded(currentTab, info, customAiUrl, isCancelled);
     }

@@ -37,5 +37,12 @@ async function run(reply) {
   test = await run({ ok: true, answer: 'READY' });
   assert.equal(await test.context.primeAiTabIfNeeded(test.tab, test.info, ''), true);
   assert.equal(test.sent.size, 1);
-  console.log('Master prompt failure: 3 passed');
+  // Google AI Mode web-results fallback on Master Prompt must NOT mark primed
+  // and must NOT loop re-sending Master Prompt on Q1.
+  test = await run({ ok: false, retryable: true, error: 'Google AI returned web results without an answer.' });
+  assert.equal(await test.context.primeAiTabIfNeeded(test.tab, test.info, ''), false);
+  assert.equal(test.sent.size, 0, 'fallback priming must not be marked sent');
+  await assert.rejects(test.context.askAiTab('Q1 QUESTION', false, null, 'google-ai', ''), /web results/i);
+  assert.deepEqual(test.calls, ['Reply only: READY', 'Q1 QUESTION'], 'fallback priming must not loop on subsequent questions');
+  console.log('Master prompt failure: 4 passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

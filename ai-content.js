@@ -219,7 +219,9 @@
         '[data-attrid*="carousel" i]',
         '[data-subtree*="aimq"]',
         '[data-subtree*="aims"]',
-        '[data-subtree*="aimf"]',
+        '[data-subtree="aimf"]',
+        '[data-subtree*="aimfooter"]',
+        '[data-subtree*="aimfb"]',
         '[data-subtree*="source"]',
         '[role="list"][aria-label*="source" i]',
         '[data-source-card]',
@@ -227,6 +229,12 @@
         '[data-attrid="related_questions"]',
         '[data-attrid*="disclaimer" i]',
         '[data-attrid*="feedback" i]',
+        '[role="region"][aria-label*="feedback" i]',
+        '[data-ignore-copy]',
+        '[style*="display: none" i]',
+        '[style*="display:none" i]',
+        '[style*="visibility: hidden" i]',
+        '[style*="visibility:hidden" i]',
         '[data-xid*="copy" i]',
         '[class*="code-header" i]',
         '[class*="code-footer" i]',
@@ -236,7 +244,7 @@
         'cite',
         'form'
       ].join(', '),
-      proseNoiseLineRe: /^(?:show\s+more|show\s+less|view\s+all|see\s+more|read\s+more|copy(?:\s+code|\s+response|\s+link)?|good\s+response|bad\s+response|positive\s+feedback|negative\s+feedback|thank\s+you\s+for\s+your\s+feedback|export(?:\s+to\s+docs)?|share|sources?(?:\s*:.*)?|all\s+sources|\d+\s+sites?|learn\s+more|use\s+code\s+with\s+caution\.?|ai\s+(?:responses?|mode|overview)\s+(?:may\s+include|can\s+make)\s+mistakes.*|ai\s+overview|check\s+important\s+info.*|generative\s+ai\s+is\s+experimental.*|this\s+is\s+for\s+informational\s+purposes.*|ask\s+a\s+follow[- ]?up|dive\s+deeper|would\s+you\s+like\s+to\s+know\s+more\??)$/i,
+      proseNoiseLineRe: /^(?:show\s+more|show\s+less|view\s+all|see\s+more|read\s+more|copy(?:\s+code|\s+response|\s+link)?|good\s+response|bad\s+response|positive\s+feedback|negative\s+feedback|thank\s+you\s+for\s+your\s+feedback|google\s+may\s+use\s+account\s+and\s+system\s+data.*|share\s+some\s+details.*|try\s+without\s+personalization|export(?:\s+to\s+docs)?|share|sources?(?:\s*:.*)?|all\s+sources|\d+\s+sites?|learn\s+more|use\s+code\s+with\s+caution\.?|ai\s+(?:responses?|mode|overview)\s+(?:may\s+include|can\s+make)\s+mistakes.*|ai\s+overview|check\s+important\s+info.*|generative\s+ai\s+is\s+experimental.*|this\s+is\s+for\s+informational\s+purposes.*|ask\s+a\s+follow[- ]?up|dive\s+deeper|would\s+you\s+like\s+to\s+know\s+more\??)$/i,
       headingPrefixRe: /^(?:AI\s*(?:Mode|Overview)\s*(?::\s*|\n+)|(?:Thinking|Searching)\.{2,}\s*)/i,
       preferStableMs: 95,
       fallbackStableMs: 300,
@@ -700,6 +708,11 @@
       if (el.readOnly || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
       const t = (el.getAttribute('type') || '').toLowerCase();
       if (t === 'hidden' || t === 'password' || (t === 'search' && !isGoogleAi)) return false;
+      if (isGoogleAi) {
+        if (el.closest('[role="region"][aria-label*="feedback" i], [style*="display: none" i], [style*="display:none" i]')) return false;
+        const fbMeta = `${el.getAttribute('placeholder') || ''} ${el.getAttribute('aria-label') || ''}`;
+        if (/share\s+some\s+details|feedback/i.test(fbMeta)) return false;
+      }
       return true;
     });
     const isAskBox = (el) => {
@@ -988,6 +1001,14 @@
     }
     const text = String(scope?.textContent || '');
     return /use\s+code\s+with\s+caution/i.test(text);
+  };
+  const GOOGLE_WEB_RESULTS_FALLBACK_RE = /^(?:\d+\s+sites?\s*\n+)?here are top web results for exploring this topic\s*:/i;
+  const isGoogleWebResultsFallback = (msgEl, extracted) => {
+    if (getHostKind() !== 'google-ai' || !msgEl || extracted?.fromCodeBlock) return false;
+    if (extracted?.text && GOOGLE_WEB_RESULTS_FALLBACK_RE.test(extracted.text.trim())) return true;
+    const scope = msgEl.closest?.('[data-container-id*="fallback" i]') || msgEl;
+    if (scope !== msgEl && !scope.querySelector?.('pre code, pre')) return true;
+    return !!(msgEl.querySelector?.('[data-container-id*="fallback" i]') && !msgEl.querySelector?.('pre code, pre'));
   };
 
   const stripHeadingPrefix = (s) => {
@@ -1656,6 +1677,11 @@
           }
 
           if (lastExtracted.text && !isPlaceholderOnly(lastExtracted.text, lastExtracted.fromCodeBlock)) {
+            if (hostKind === 'google-ai' && !isStreaming && isGoogleWebResultsFallback(last, lastExtracted)) {
+              const e = new Error('Google AI returned web results without an answer.');
+              e.retryable = true;
+              throw e;
+            }
             const closedFence = !lastExtracted.fromCodeBlock && hasClosedFencedCodeBlock(lastExtracted.text);
             const googleCodeDone = hostKind === 'google-ai' && lastExtracted.fromCodeBlock && hasGoogleCodeBlockDoneSignal(last);
             if (!isStreaming) {
@@ -1813,8 +1839,8 @@
         ownsActiveStream = false;
         checkNotCancelled(requestId);
 
-        // Wait up to 3.5s for composer to mount/animate after Q1->Q2 transition (especially Google AI Mode!)
-        const composer = await waitForComposer(3500, requestId);
+        // Wait up to 5s on Google AI Mode (3.5s on other chat UIs) for composer to mount/animate after Q1->Q2 transitions.
+        const composer = await waitForComposer(getHostKind() === 'google-ai' ? 5000 : 3500, requestId);
         if (!composer) {
           const e = new Error(`${getAdapter().name} input box not found — click the tab or sign in.`);
           e.retryable = true;

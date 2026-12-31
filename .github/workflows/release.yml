@@ -59,6 +59,7 @@ jobs:
           node tests/popup-automation-test.cjs
           node tests/popup-provider-pending-test.cjs
           node tests/browser-providers-test.cjs
+          node tests/google-live-dom-regression-test.cjs
           node tests/provider-multiple-blocks-browser-test.cjs
           node tests/browser-bridge-test.cjs
           node tests/browser-bridge-test.cjs --clipboard

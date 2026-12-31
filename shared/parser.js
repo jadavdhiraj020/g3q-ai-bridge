@@ -1712,7 +1712,7 @@
     const rawText = String(rawAnswer ?? '').trim();
     // Google AI Mode can return a list of links instead of an AI answer.
     // Do not infer a quiz answer from words in those search-result snippets.
-    if (/^here are top web results for exploring this topic\s*:/i.test(rawText) &&
+    if (/^(?:\d+\s+sites?\s*\n+)?here are top web results for exploring this topic\s*:/i.test(rawText) &&
         !(Array.isArray(q.options) && q.options.some((option) => String(option ?? '').trim() === rawText))) {
       throw new Error('Google AI returned web results without an answer.');
     }

@@ -20,4 +20,6 @@ const answer = 'ટ્રેનનો પ્રકાર: સેમી-હાઈ
 assert.deepEqual(Array.from(parse(q, answer).pairs, p => p.optionIndex), [1, 3, 2, 0]);
 assert.throws(() => parse({ type: 'True/False', options: ['True', 'False'] },
   'Here are top web results for exploring this topic:\nTrue or False?'), /web results/i);
-console.log('Google observed response text: 4 passed');
+assert.throws(() => parse({ type: 'Match', rows: ['Green'], options: ['Leaf'] },
+  '1 site\nHere are top web results for exploring this topic:\nGitHub - unrelated'), /web results/i);
+console.log('Google observed response text: 5 passed');
