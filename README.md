@@ -23,6 +23,12 @@ Extract **g3q-ai-bridge.zip** and keep the folder containing `manifest.json`. Ea
    - **Pause Auto** cancels pending work. Auto retries temporary failures and asks for clarification on conflicting English option labels. If the AI page reloads, Auto looks for the matching request ID and waits for a stable reply. Check the quiz and AI chat first if delivery or submission is uncertain. Pause before leaving the quiz if you want Auto off for the next one.
 4. **Updating:** Click **Reload** (`↻`) on `chrome://extensions`, then press **F5** on open quiz and AI tabs.
 
+### Saved practice answers
+
+With Auto-submit and Auto-next on, Auto can reuse a quiz-confirmed answer on another regular practice tab. The question, type, and answer choices must match. Auto looks up labels again if choices move. It skips cards with detected media or duplicate labels. A correction without a confirmed successful submission stays in its original tab.
+
+Up to 150 confirmed practice questions and answers are kept in Chrome session storage. Auto stops using each entry after six hours. Closing the browser clears the session. Incognito tabs do not share these answers. If grading is slow, Auto waits and leaves an uncertain submission for you to review.
+
 ### Controls & Shortcuts
 | Control | Purpose |
 | --- | --- |

@@ -16,6 +16,10 @@ const DEFAULT_SETTINGS = {
 const SESSION_KEY_STATUS = 'g3qBridgeStatus';
 const SESSION_KEY_TABS = 'g3qBridgeTabs';
 const SESSION_KEY_SUBMISSIONS = 'g3qBridgeSubmissions';
+const SESSION_KEY_PRACTICE = 'g3qVerifiedPracticeV1';
+const verifiedPractice = new Map();
+const PRACTICE_LIMIT = 150;
+const PRACTICE_TTL = 6 * 60 * 60 * 1000;
 const PIN_PREFIX = 'g3qRequireTab.';
 const MISSING_TAB = -1;
 const QUIZ_URLS = ['https://quiz.g3q.ai/*'];
@@ -236,8 +240,17 @@ const sessionReady = new Promise((resolve) => {
     return;
   }
   try {
-    chrome.storage.session.get([SESSION_KEY_STATUS, SESSION_KEY_TABS, SESSION_KEY_SUBMISSIONS], (res) => {
+    chrome.storage.session.get([SESSION_KEY_STATUS, SESSION_KEY_TABS, SESSION_KEY_SUBMISSIONS, SESSION_KEY_PRACTICE], (res) => {
       if (!chrome.runtime.lastError && res) {
+        const saved = res[SESSION_KEY_PRACTICE];
+        if (Array.isArray(saved)) {
+          for (const entry of saved.slice(-PRACTICE_LIMIT)) {
+            if (typeof entry?.key === 'string' && Array.isArray(entry.labels) &&
+                entry.expires > Date.now() && entry.expires <= Date.now() + PRACTICE_TTL) {
+              verifiedPractice.set(entry.key, entry);
+            }
+          }
+        }
         for (const [id, sig] of Object.entries(res[SESSION_KEY_SUBMISSIONS] || {})) {
           if (Number.isInteger(Number(id)) && typeof sig === 'string' && !submittedQuestionByTab.has(Number(id))) submittedQuestionByTab.set(Number(id), sig);
         }
@@ -2108,7 +2121,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     if (unsafeChoice) throw new Error('Selected option changed. Review the quiz before submitting manually.');
     if (unsafeSubmit) throw new Error('Selection or Submit button changed. Review the quiz before submitting manually.');
     if (live?.pageId !== question.pageId || live.signature !== question.signature ||
-        (!afterFill && (live.prompt !== question.prompt ||
+        (!afterFill && (!!live.hasMedia !== !!question.hasMedia || live.prompt !== question.prompt ||
           JSON.stringify(live.itemIds) !== JSON.stringify(question.itemIds)))) {
       throw new Error('Quiz changed. Check the current question and retry.');
     }
@@ -2859,7 +2872,9 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     emitStatus({ step: 'idle', text: 'Loading next…', error: '', startedAt: null, frozenMs: null, aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
     return;
   }
-  if (isAuto && nextRes.practiceAnswer !== undefined) rememberPracticeKey(tabId, question, nextRes.practiceAnswer, nextRes.gradedCorrect ? parsed : null);
+  if (isAuto && nextRes.practiceAnswer !== undefined) {
+    rememberPracticeKey(tabId, question, nextRes.practiceAnswer, nextRes.gradedCorrect ? parsed : null, nextRes.confirmedGrade);
+  }
   const gradedResult = nextRes.gradedCorrect ? 'correct' : (nextRes.gradedIncorrect ? 'incorrect' : '');
   const isResultBtn = /^(?:view\s*result|see\s*result|પરિણામ\s*જુઓ|પરિણામ|परिणाम\s*देखें|परिणाम)$/i.test(String(nextRes.label || '').trim());
   const totalMs = Date.now() - questionStartedAt;
@@ -3173,6 +3188,13 @@ function watchQuizCondition(mode, arg, timeoutMs, waitId) {
         point.gradedIncorrect = hasIncorrect;
         point.gradedCorrect = hasCorrect && !hasIncorrect;
         if (/^\/practice-quiz\/?$/.test(location.pathname)) {
+          // A choice named "Correct" is not proof of grading. Only accept
+          // a standalone grade in a feedback region for grade-only reuse.
+          const regions = panel.matches('[role="dialog"], dialog') ? [panel] :
+            [...panel.querySelectorAll('.feedback, [role="status"], [data-quiz-feedback]')];
+          point.confirmedGrade = point.gradedCorrect && !lines.some(line => /^Correct Answer:/i.test(line)) &&
+            regions.some(el => el.getClientRects().length && !el.closest('button, [role="button"]') &&
+              (el.innerText || '').split(/\r?\n/).some(line => /^(?:correct answer|your answer is correct)[!.]?$/i.test(clean(line))));
           point.practiceAnswer = answers.length === 1 ? answers[0].replace(/^Correct Answer:\s*/i, '') : '';
         }
         return point;
@@ -3873,14 +3895,18 @@ function drainPendingQuestion(failedSig = '', failedTabId = null) {
 
 function isSameQuestionReload(prev, next) {
   return !!(prev && next &&
-    prev.signature === next.signature &&
+    !!prev.hasMedia === !!next.hasMedia && prev.signature === next.signature &&
     prev.prompt === next.prompt &&
     JSON.stringify(prev.itemIds) === JSON.stringify(next.itemIds));
 }
 
-// Volatile, tab-local practice feedback. Never reuse AI guesses or option positions.
+// Keep unconfirmed site corrections tab-local. Share only graded answers
+// from regular practice tabs, and only within this browser session.
 const practiceKeys = new Map();
 function practiceIdentity(q) {
+  if (q.hasMedia) return null;
+  if (q.type === 'Reorder' && (!Array.isArray(q.itemIds) || q.itemIds.length !== q.items?.length ||
+      new Set(q.itemIds).size !== q.itemIds.length || q.itemIds.some(id => !id))) return null;
   const labels = q.type === 'Reorder' ? q.items : q.options;
   if (!q.question || !Array.isArray(labels) || labels.length < 2 ||
       new Set(labels).size !== labels.length || labels.some(x => !x)) return null;
@@ -3890,15 +3916,74 @@ function practiceIdentity(q) {
     return JSON.stringify([q.type, q.question, [...q.rows].sort(), [...labels].sort()]);
   }
   if (!['Multiple choice', 'True/False', 'Reorder', 'Fill in the blank'].includes(q.type)) return null;
-  return JSON.stringify([q.type, q.question, q.expectedBlankCount, [...labels].sort()]);
+  // References such as "Both A and B" depend on the original option order.
+  const positional = [q.question, ...labels].some(text =>
+    /\b(?:(?:both|either|neither|options?|choices?)\s+\(?[A-H1-9]\b|[A-H]\s+(?:and|or|&)\s+[A-H]\b|(?:all|none) of (?:the )?(?:above|below))\b/i.test(text));
+  return JSON.stringify([q.type, q.question, q.expectedBlankCount, positional ? labels : [...labels].sort()]);
 }
 
-function rememberPracticeKey(tabId, q, answer, confirmed = null) {
+// Store answer text only, in canonical row order for Match. Never persist
+// indices or DOM IDs. Validate membership again against each new card.
+function validPracticeLabels(q, labels) {
+  if (!Array.isArray(labels) || new Set(labels).size !== labels.length) return false;
+  const pool = q.type === 'Reorder' ? q.items : q.options;
+  const count = q.type === 'Reorder' ? pool.length : q.type === 'Match' ? q.rows.length :
+    q.type === 'Fill in the blank' ? q.expectedBlankCount : 1;
+  return count > 0 && labels.length === count && labels.every(x => typeof x === 'string' && pool.includes(x));
+}
+
+function submittedLabels(q, parsed) {
+  if (!parsed) return null;
+  if (q.type === 'Reorder') {
+    return parsed.orderedIds?.map(id => q.items[q.itemIds.indexOf(id)]);
+  }
+  if (q.type === 'Match') {
+    return [...q.rows].sort().map(row => parsed.pairs?.find(pair => pair.rowText === row)?.optionText);
+  }
+  if (q.type === 'Fill in the blank') {
+    return parsed.picks?.map((_, i) => parsed.picks.find(p => p.blankNumber === i + 1)?.optionText);
+  }
+  return [parsed.optionText];
+}
+
+function saveVerifiedPractice() {
+  if (!hasSessionStorage()) return;
+  const entries = [...verifiedPractice.values()].filter(entry => entry.expires > Date.now());
+  chrome.storage.session.set({ [SESSION_KEY_PRACTICE]: entries }).catch(() => {
+    // If a write failed, avoid restoring an older, invalidated answer.
+    chrome.storage.session.remove?.(SESSION_KEY_PRACTICE)?.catch(() => {});
+  });
+}
+
+function rememberPracticeKey(tabId, q, answer, confirmed = null, confirmedGrade = false) {
   const key = practiceIdentity(q);
   if (!key) return;
   const keys = practiceKeys.get(tabId) || new Map();
   keys.delete(key);
-  if (!answer) return;
+  const submitted = submittedLabels(q, confirmed);
+  const labels = answer ? parsePracticeFeedback(q, answer, confirmed) : (confirmedGrade ? submitted : null);
+  const valid = validPracticeLabels(q, labels) && (!confirmed || sameOrder(labels, submitted));
+  if (q.sharePractice) {
+    const removed = verifiedPractice.delete(key);
+    // Invalidate older corrections on other regular tabs as well.
+    for (const local of practiceKeys.values()) {
+      if (local.get(key)?.shared) local.delete(key);
+    }
+    if (valid && confirmed && key.length <= 4096) {
+      verifiedPractice.set(key, { key, labels, expires: Date.now() + PRACTICE_TTL });
+      if (verifiedPractice.size > PRACTICE_LIMIT) verifiedPractice.delete(verifiedPractice.keys().next().value);
+      saveVerifiedPractice();
+      return;
+    }
+    if (removed) saveVerifiedPractice();
+  }
+  if (!valid) return;
+  keys.set(key, { labels, shared: !!q.sharePractice, expires: Date.now() + PRACTICE_TTL });
+  if (keys.size > 100) keys.delete(keys.keys().next().value);
+  practiceKeys.set(tabId, keys);
+}
+
+function parsePracticeFeedback(q, answer, confirmed) {
   let labels;
   if (q.type === 'Match') {
     // Require both the correct badge and agreement with the site's entire row key.
@@ -3941,17 +4026,19 @@ function rememberPracticeKey(tabId, q, answer, confirmed = null) {
     if (!q.options.includes(text)) return;
     labels = [text];
   }
-  keys.set(key, labels);
-  if (keys.size > 100) keys.delete(keys.keys().next().value);
-  practiceKeys.set(tabId, keys);
+  return q.type === 'Match' ? [...q.rows].sort().map(row => labels.get(row)) : labels;
 }
 
 function readPracticeKey(tabId, q) {
-  const labels = practiceKeys.get(tabId)?.get(practiceIdentity(q));
-  if (!labels) return null;
+  const key = practiceIdentity(q);
+  if (!key) return null;
+  const entry = (q.sharePractice && verifiedPractice.get(key)) || practiceKeys.get(tabId)?.get(key);
+  if (!entry || entry.expires <= Date.now() || !validPracticeLabels(q, entry.labels)) return null;
+  const labels = entry.labels;
   if (q.type === 'Match') {
+    const byRow = new Map([...q.rows].sort().map((row, i) => [row, labels[i]]));
     return { type: 'match', pairs: q.rows.map((rowText, rowIndex) => ({
-      rowText, rowIndex, optionText: labels.get(rowText), optionIndex: q.options.indexOf(labels.get(rowText))
+      rowText, rowIndex, optionText: byRow.get(rowText), optionIndex: q.options.indexOf(byRow.get(rowText))
     })) };
   }
   if (q.type === 'Reorder') {
@@ -4025,7 +4112,7 @@ async function handleAutoQuestion(tabId, question) {
       if (known) {
         lastAiMs = 0;
         await emitStatus({ progress, qType, startedAt, frozenMs: null, aiMs: 0, fillMs: null,
-          step: 'filling', text: 'Using quiz correction…', error: '' }, tabId);
+          step: 'filling', text: 'Using saved practice answer…', error: '' }, tabId);
       } else {
         const secProvId = (!isRetry && settings.secondaryProvider && settings.secondaryProvider !== 'none' && settings.secondaryProvider !== 'clipboard')
           ? settings.secondaryProvider
@@ -4608,6 +4695,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'NEW_QUESTION') {
     if (!isQuizSender) return;
     if (senderTabId == null || !msg.question?.signature) return;
+    // Extension storage is shared with incognito in spanning mode.
+    msg.question.sharePractice = sender.tab.incognito === false && msg.question.practiceQuiz === true &&
+      /^https:\/\/quiz\.g3q\.ai\/practice-quiz\/?(?:[?#]|$)/.test(sender.tab.url) && !msg.question.hasMedia;
     const previous = lastQuestionByTab.get(senderTabId);
     if (previous && previous.pageId > msg.question.pageId) return;
     if (previous && previous.pageId < msg.question.pageId) {

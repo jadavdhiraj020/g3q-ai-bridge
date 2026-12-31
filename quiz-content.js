@@ -690,6 +690,7 @@
     }
 
     const payload = {
+      hasMedia: !!card.querySelector('img, video, audio, canvas, iframe, [role="img"]'),
       practiceQuiz: /^\/practice-quiz\/?$/.test(location.pathname),
       pageId: performance.timeOrigin,
       type,
