@@ -1767,10 +1767,18 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     }
 
     const idToNum = new Map(want.map((id, idx) => [id, parsed.orderNumbers[idx]]));
+    let preferredDragMode = null;
+    const orderByPreferred = (strategies) => {
+      if (!preferredDragMode) return strategies;
+      const idx = strategies.findIndex((s) => s.mode === preferredDragMode);
+      if (idx <= 0) return strategies;
+      return [strategies[idx], ...strategies.slice(0, idx), ...strategies.slice(idx + 1)];
+    };
     const tryDragStrategies = async (itemId, targetIdx, strategies) => {
       let lastPrevOrder = null;
-      for (let si = 0; si < strategies.length; si++) {
-        const st = strategies[si];
+      const ordered = orderByPreferred(strategies);
+      for (let si = 0; si < ordered.length; si++) {
+        const st = ordered[si];
         if (shouldStop()) return { stopped: true };
         const drag = await execInTab(tabId, getReorderDragCoords, [itemId, targetIdx, { mode: st.mode }]);
         if (!drag) throw new Error('Question card disappeared during reorder.');
@@ -1794,13 +1802,15 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
         if (shouldStop()) return { stopped: true };
         if (nextOrder) {
           cur = nextOrder;
+          preferredDragMode = st.mode;
           return { moved: true, ids: nextOrder };
         }
-        if (si === strategies.length - 1) {
+        if (si === ordered.length - 1) {
           const after = await execInTab(tabId, getReorderIds);
           if (!after) throw new Error('Question card disappeared during reorder.');
           cur = after;
           if (!sameOrder(cur, prevOrder)) {
+            preferredDragMode = st.mode;
             return { moved: true, ids: cur };
           }
         }
@@ -1810,16 +1820,16 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
 
     const directStrategies = [
       // Strategy 1: fast crisp edge drag (fewer steps jump cleanly past tall/short overlap band without ping-ponging!)
-      { mode: 'edge', steps: 3, holdMs: 20, stepMs: 7, holdEndMs: 16, waitMs: 140 },
+      { mode: 'edge', steps: 3, holdMs: 18, stepMs: 6, holdEndMs: 14, waitMs: 110 },
       // Strategy 2: overshoot past outer edge (for picky sites requiring pointer past edge)
-      { mode: 'overshoot', steps: 6, holdMs: 50, stepMs: 12, holdEndMs: 36, waitMs: 220 },
+      { mode: 'overshoot', steps: 4, holdMs: 28, stepMs: 8, holdEndMs: 22, waitMs: 150 },
       // Strategy 3: grip handle drag (if handle/grab icon owns pointer drag)
-      { mode: 'handle', steps: 5, holdMs: 50, stepMs: 12, holdEndMs: 36, waitMs: 220 }
+      { mode: 'handle', steps: 4, holdMs: 28, stepMs: 8, holdEndMs: 22, waitMs: 150 }
     ];
     const adjStrategies = [
-      { mode: 'edge', steps: 3, holdMs: 40, stepMs: 10, holdEndMs: 30, waitMs: 180 },
-      { mode: 'overshoot', steps: 4, holdMs: 50, stepMs: 12, holdEndMs: 36, waitMs: 220 },
-      { mode: 'handle', steps: 4, holdMs: 50, stepMs: 12, holdEndMs: 36, waitMs: 220 }
+      { mode: 'edge', steps: 3, holdMs: 24, stepMs: 8, holdEndMs: 18, waitMs: 120 },
+      { mode: 'overshoot', steps: 4, holdMs: 28, stepMs: 8, holdEndMs: 22, waitMs: 150 },
+      { mode: 'handle', steps: 4, holdMs: 28, stepMs: 8, holdEndMs: 22, waitMs: 150 }
     ];
 
     let isOrdered = sameOrder(cur, want);
@@ -1831,14 +1841,15 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
         if (from < 0) throw new Error('Question card disappeared during reorder.');
         if (from === i) continue;
 
-        const direct = await tryDragStrategies(want[i], i, pass === 0 ? directStrategies.slice(0, 1) : directStrategies);
+        const firstTry = orderByPreferred(directStrategies);
+        const direct = await tryDragStrategies(want[i], i, pass === 0 ? firstTry.slice(0, 1) : firstTry);
         if (direct.stopped) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
         let movedThisItem = false;
         if (direct.moved) {
           movedThisItem = true;
           passMoved = true;
         } else if (!direct.tooTall && pass === 0) {
-          const retryDirect = await tryDragStrategies(want[i], i, directStrategies.slice(1));
+          const retryDirect = await tryDragStrategies(want[i], i, firstTry.slice(1));
           if (retryDirect.stopped) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
           if (retryDirect.moved) {
             movedThisItem = true;
@@ -1848,11 +1859,11 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
 
         // If item moved partway (e.g. overshoot jumped 1 slot), immediately finish to target index i
         if (movedThisItem && cur.indexOf(want[i]) !== i) {
-          const finishDirect = await tryDragStrategies(want[i], i, directStrategies.slice(1));
+          const finishDirect = await tryDragStrategies(want[i], i, orderByPreferred(directStrategies));
           if (finishDirect.stopped) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
         }
 
-        // Fallback: adjacent-swap step-by-step with edge -> overshoot -> handle escalation
+        // Fallback: adjacent-swap step-by-step with winning mode -> remaining strategies
         if (!movedThisItem) {
           let guard = 0;
           while (guard++ < want.length + 2) {

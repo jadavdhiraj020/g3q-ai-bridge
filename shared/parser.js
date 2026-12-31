@@ -234,8 +234,8 @@
         ? ' Keep any arrows inside row/option text verbatim; use the outer " -> " as the pair separator.'
         : '';
       return rowCount > 0
-        ? `${rowCount} lines (plain text, no markdown table, no bullets): <exact row> -> <exact option>. ${uniqRule}${arrowNote}`
-        : `<exact row> -> <exact option>, one pair per line (plain text, no markdown table, no bullets). ${uniqRule}${arrowNote}`;
+        ? `${rowCount} lines (plain text, no markdown table, no bullets): <exact row> -> <exact option>. Keep rows on the left and options on the right. ${uniqRule}${arrowNote}`
+        : `<exact row> -> <exact option>, one pair per line (plain text, no markdown table, no bullets). Keep rows on the left and options on the right. ${uniqRule}${arrowNote}`;
     }
     if (q.type === 'Reorder') {
       const items = q.items || [];
@@ -266,13 +266,16 @@
       });
     }
     if (q.type === 'Reorder') {
-      lines.push('Follow the direction asked. For timelines or processes, check dates and prerequisites, then verify the item numbers.');
+      const count = (q.items || []).length;
+      lines.push(count > 0
+        ? `Follow the exact direction asked and output all ${count} item indices (1-${count}) exactly once in order.`
+        : 'Follow the exact direction asked and verify the item indices before answering.');
     }
   }
 
   function formatPrompt(q) {
     const lines = [
-      'Answer in ONE plain-text code block only. No explanation, no [1] citations, no URLs, no Source:, no follow-up text.',
+      'Reply immediately with the final answer in ONE plain-text code block only. Do not restate the question. No explanation, no [1] citations, no URLs, no Source:, no follow-up text.',
       `Format: ${buildFormatSpec(q)}`,
       `Type: ${q.type}`,
       `Q: ${q.question}`
