@@ -14,9 +14,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
+
+      - name: Run regression tests before publishing
+        run: |
+          node tests/cancellation-safety-test.cjs
+          node tests/delay-cancellation-test.cjs
+          node tests/enter-draft-safety-test.cjs
+          node tests/live-parser-bugs-test.cjs
+          node tests/provider-conversation-test.cjs
+          node tests/provider-selection-test.cjs
+          node tests/provider-send-race-test.cjs
+          node tests/quiz-text-read-test.cjs
+          node tests/r3-repro-verify.cjs
+          node tests/stress-test-parser.cjs
+          node tests/submit-safety-test.cjs
+          node tests/transport-safety-test.cjs
+          node tests/worker-reload-test.cjs
 
       - name: Package and check extension
         shell: bash
