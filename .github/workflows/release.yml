@@ -46,6 +46,7 @@ jobs:
           node tests/browser-providers-test.cjs
           node tests/browser-bridge-test.cjs
           node tests/browser-bridge-test.cjs --clipboard
+          node tests/reorder-drag-e2e-test.cjs
 
   release:
     needs: checks

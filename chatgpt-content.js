@@ -566,6 +566,23 @@
     return /^(?:loading)$/i.test(stripped);
   };
 
+  const hasClosedFencedCodeBlock = (text) => {
+    const s = String(text || '');
+    if (!s.includes('```')) return false;
+    const allFences = s.match(/(?:^|\r?\n)```/g);
+    if (!allFences || allFences.length < 2 || allFences.length % 2 !== 0) return false;
+    const blockRe = /(?:^|\r?\n)```[^\r\n]*\r?\n([\s\S]*?)\r?\n```(?=[ \t]*(?:\r?\n|$))/g;
+    let count = 0;
+    let hasValidInner = false;
+    let m;
+    while ((m = blockRe.exec(s)) !== null) {
+      count++;
+      const inner = stripInvisible(m[1]).trim();
+      if (inner && !isPlaceholderOnly(inner, true, false)) hasValidInner = true;
+    }
+    return hasValidInner && count * 2 === allFences.length;
+  };
+
   const collectCleanText = (root, isProse = false) => {
     if (!root) return '';
     const out = [];
@@ -1123,11 +1140,14 @@
 
             const isComplete = !isStreaming && (turnState === 'complete' || turnState === 'completed' || turnState === 'done' || turnState === 'finished');
             if (lastExtracted.text && !isPlaceholderOnly(lastExtracted.text, lastExtracted.fromCodeBlock, isComplete)) {
+              const closedFence = !lastExtracted.fromCodeBlock && hasClosedFencedCodeBlock(lastExtracted.text);
               if (!isStreaming) {
                 const hasCodeControls = lastExtracted.fromCodeBlock && !!last.querySelector('[data-code-block-controls="true"], button[aria-label*="Copy" i]');
                 const requiredStableMs = isComplete
-                  ? (hasCodeControls ? 20 : 40)
-                  : (hasCodeControls && !hasStopBtn ? 45 : 100);
+                  ? ((hasCodeControls || closedFence) ? 20 : 40)
+                  : closedFence
+                    ? 20
+                    : (hasCodeControls && !hasStopBtn ? 45 : 100);
                 if (lastExtracted.text === candidate) {
                   const elapsed = Date.now() - stableSince;
                   if (elapsed >= requiredStableMs) {
@@ -1146,6 +1166,26 @@
                   candidate = lastExtracted.text;
                   stableSince = Date.now();
                   nextSleepMs = requiredStableMs;
+                }
+              } else if (closedFence) {
+                if (lastExtracted.text === candidate) {
+                  const elapsed = Date.now() - stableSince;
+                  if (elapsed >= 20) {
+                    if (extractAnswerFromMessage(last).text !== candidate) {
+                      lastRawSig = '';
+                      candidate = '';
+                      errDirty = true;
+                      continue;
+                    }
+                    const finalErr = detectErrorBanner(last, lastExtracted.fromCodeBlock, snap.beforeAlertTexts);
+                    if (finalErr) throw makeChatGptError(finalErr);
+                    return lastExtracted.text;
+                  }
+                  nextSleepMs = Math.max(4, 20 - elapsed);
+                } else {
+                  candidate = lastExtracted.text;
+                  stableSince = Date.now();
+                  nextSleepMs = 20;
                 }
               } else {
                 candidate = lastExtracted.text;

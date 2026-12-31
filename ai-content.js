@@ -954,14 +954,25 @@
     return st === 'completed' || st === 'complete' || st === 'done';
   };
 
-  const hasCompleteCodeFence = (text, fromCodeBlock) => {
-    if (fromCodeBlock) return true;
-    const fences = text.match(/(?:^|\n)```/g);
-    return !!fences && fences.length >= 2 && fences.length % 2 === 0;
+  const hasClosedFencedCodeBlock = (text) => {
+    const s = String(text || '');
+    if (!s.includes('```')) return false;
+    const allFences = s.match(/(?:^|\r?\n)```/g);
+    if (!allFences || allFences.length < 2 || allFences.length % 2 !== 0) return false;
+    const blockRe = /(?:^|\r?\n)```[^\r\n]*\r?\n([\s\S]*?)\r?\n```(?=[ \t]*(?:\r?\n|$))/g;
+    let count = 0;
+    let hasValidInner = false;
+    let m;
+    while ((m = blockRe.exec(s)) !== null) {
+      count++;
+      const inner = stripInvisible(m[1]).trim();
+      if (inner && !isPlaceholderOnly(inner, true)) hasValidInner = true;
+    }
+    return hasValidInner && count * 2 === allFences.length;
   };
   const hasUnclosedCodeFence = (text, fromCodeBlock) => {
     if (fromCodeBlock) return false;
-    const fences = text.match(/(?:^|\n)```/g);
+    const fences = text.match(/(?:^|\r?\n)```/g);
     return !!fences && fences.length % 2 === 1;
   };
 
@@ -1618,24 +1629,27 @@
           }
 
           if (lastExtracted.text && !isPlaceholderOnly(lastExtracted.text, lastExtracted.fromCodeBlock)) {
+            const closedFence = !lastExtracted.fromCodeBlock && hasClosedFencedCodeBlock(lastExtracted.text);
             if (!isStreaming) {
-              const completeCode = hasCompleteCodeFence(lastExtracted.text, lastExtracted.fromCodeBlock);
+              const completeCode = lastExtracted.fromCodeBlock || closedFence;
               const unclosedCode = hasUnclosedCodeFence(lastExtracted.text, lastExtracted.fromCodeBlock);
               const explicitComplete = hasExplicitCompleteState(last);
               const geminiFinishedCode = hostKind === 'gemini' && sawCandidateStopButton &&
                 lastExtracted.fromCodeBlock && lastExtracted.text === candidate;
               const explicitDone = explicitComplete || sawStreaming || geminiFinishedCode;
-              const requiredStableMs = explicitComplete
-                ? (completeCode && !unclosedCode ? 20 : Math.min(adapter.preferStableMs || 55, 40))
-                : geminiFinishedCode
-                  ? Math.min(adapter.preferStableMs || 55, 40)
-                  : unclosedCode
-                    ? (adapter.fallbackStableMs || 160)
-                    : (sawStreaming && completeCode)
-                      ? 40
-                      : explicitDone
-                        ? (adapter.preferStableMs || 55)
-                        : (adapter.fallbackStableMs || 90);
+              const requiredStableMs = closedFence
+                ? 20
+                : explicitComplete
+                  ? (completeCode && !unclosedCode ? 20 : Math.min(adapter.preferStableMs || 55, 40))
+                  : geminiFinishedCode
+                    ? Math.min(adapter.preferStableMs || 55, 40)
+                    : unclosedCode
+                      ? (adapter.fallbackStableMs || 160)
+                      : (sawStreaming && completeCode)
+                        ? 40
+                        : explicitDone
+                          ? (adapter.preferStableMs || 55)
+                          : (adapter.fallbackStableMs || 90);
               if (lastExtracted.text === candidate) {
                 if (Date.now() - stableSince >= requiredStableMs) {
                   // Recheck attribution after attribute-only DOM updates.
@@ -1659,6 +1673,34 @@
               continue;
             }
             if (hasStopNow) sawCandidateStopButton = true;
+            if (closedFence) {
+              if (lastExtracted.text === candidate) {
+                const elapsed = Date.now() - stableSince;
+                if (elapsed >= 20) {
+                  if (extractAnswerFromMessage(last).text !== candidate) {
+                    lastText = '';
+                    lastChildCount = -1;
+                    candidate = '';
+                    continue;
+                  }
+                  const finalErr = detectErrorBanner(last, lastExtracted.fromCodeBlock, snap.beforeAlertTexts, lastExtracted.text);
+                  if (finalErr) {
+                    const e = new Error(`${adapter.name} error: ${finalErr}`);
+                    e.retryable = !NON_RETRYABLE_ERR_RE.test(finalErr);
+                    throw e;
+                  }
+                  return lastExtracted.text;
+                }
+                if (finalPassDone) break;
+                await domWake.wait(Math.max(4, 20 - elapsed));
+                continue;
+              }
+              candidate = lastExtracted.text;
+              stableSince = Date.now();
+              if (finalPassDone) break;
+              await domWake.wait(20);
+              continue;
+            }
             candidate = lastExtracted.text;
             stableSince = Date.now();
           }

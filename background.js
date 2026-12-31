@@ -807,13 +807,24 @@ function getOptionCoords(targetText, preferDraggable) {
   const { r, didScroll } = ensureInView(el);
   const subBtn = [...card.querySelectorAll('button')].find((b) => b.offsetParent !== null && /^(?:submit(?:\s*answer)?|સબમિટ(?:\s*કરો)?|सबमिट(?:\s*करें)?|जमा\s*करें)$/i.test(stripIcon(b.innerText)));
   const submitState = !subBtn ? 'missing' : (subBtn.disabled || subBtn.getAttribute('aria-disabled') === 'true' ? 'disabled' : 'ready');
+  let submitPos = null;
+  if (submitState === 'ready') {
+    const sr = subBtn.getBoundingClientRect();
+    const inView = sr.width > 0 && sr.height > 0 && sr.top >= 0 && sr.bottom <= window.innerHeight && sr.left >= 0 && sr.right <= window.innerWidth;
+    if (inView) {
+      const nextRe = /^(?:next\s*question|view\s*result|see\s*result|આગળ(?:નો\s*પ્રશ્ન)?|પરિણામ\s*જુઓ|પરિણામ|अगला\s*प्रश्न|परिणाम\s*देखें|अगला|परिणाम)$/i;
+      const hasNext = [...document.querySelectorAll('button')].some((b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && nextRe.test(stripIcon(b.innerText)));
+      submitPos = { state: 'ready', x: sr.left + sr.width / 2, y: sr.top + sr.height / 2, hasNext };
+    }
+  }
   return {
     x: r.left + r.width / 2,
     y: r.top + r.height / 2,
     text: clean(el.innerText),
     isSelected: isSelectedBtn(el),
     didScroll,
-    submitState
+    submitState,
+    submitPos
   };
 }
 
@@ -1574,6 +1585,8 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     }
   };
   let preSubmitWatchHandle = null;
+  let preSubmitRes = null;
+  let preSubmitFromBeforeClick = false;
   if (shouldStop()) return;
   await verifyPage(state.completedFills.size > 0 || state.completedPairs.size > 0);
   if (shouldStop()) return;
@@ -1593,6 +1606,10 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           preSubmitWatchHandle?.cancel();
           throw err;
         }
+      }
+      if (settings.autoSubmit && !(Number(settings.delaySec || 0) > 0) && pos.submitState === 'ready' && pos.submitPos && (pos.isSelected || !pos.didScroll)) {
+        preSubmitRes = pos.submitPos;
+        preSubmitFromBeforeClick = !pos.isSelected;
       }
       state.pickClicked = true;
     }
@@ -1903,6 +1920,13 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   }
 
   const fillMs = Date.now() - fillStartedAt;
+  let submitMs = null;
+  const logTiming = (totalMs) => {
+    if (typeof console === 'undefined' || typeof console.debug !== 'function') return;
+    const qType = question?.type || parsed.type || 'unknown';
+    const fmt = (v) => (v == null ? 'n/a' : `${Math.max(0, Math.round(Number(v) || 0))}ms`);
+    console.debug(`[G3Q Timing] ${qType} total=${fmt(totalMs)} ai=${fmt(aiMs)} fill=${fmt(fillMs)} submit=${fmt(submitMs)}`);
+  };
   if (shouldStop()) {
     preSubmitWatchHandle?.cancel();
     await stopBail('Paused before Submit');
@@ -1912,12 +1936,15 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   if (!settings.autoSubmit) {
     preSubmitWatchHandle?.cancel();
     const totalMs = Date.now() - questionStartedAt;
+    logTiming(totalMs);
     await emitStatus({ step: 'done', text: 'Filled! Review & click Submit.', error: '', startedAt: null, frozenMs: totalMs, aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
     return;
   }
 
   const minDelayMs = Math.max(0, Number(settings.delaySec || 0) * 1000);
   if (minDelayMs > 0) {
+    preSubmitRes = null;
+    preSubmitFromBeforeClick = false;
     const elapsed = Date.now() - questionStartedAt;
     if (elapsed < minDelayMs) await sleepUntilCancelled(minDelayMs - elapsed);
   }
@@ -1930,9 +1957,12 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   const currentQNum = question?.questionNumber?.current ?? null;
   let preNextWatchHandle = null;
   if (!state.submitted) {
-    const submitRes = preSubmitWatchHandle ? await preSubmitWatchHandle.promise : await watchInTab(tabId, 'submit', null, 8000, shouldStop);
-    const submitPos = submitRes && submitRes.state === 'ready' ? submitRes : null;
-    const lastSubState = submitRes && submitRes.state ? submitRes.state : 'missing';
+    const submitStartedAt = Date.now();
+    let submitRes = preSubmitRes
+      ? preSubmitRes
+      : (preSubmitWatchHandle ? await preSubmitWatchHandle.promise : await watchInTab(tabId, 'submit', null, 8000, shouldStop));
+    let submitPos = submitRes && submitRes.state === 'ready' ? submitRes : null;
+    let lastSubState = submitRes && submitRes.state ? submitRes.state : 'missing';
 
     if (shouldStop()) {
       await stopBail('Paused before Submit');
@@ -1950,12 +1980,40 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       preNextWatchHandle.promise.catch(() => {});
     }
     try {
-      await verifyPage(true, submitPos);
+      try {
+        await verifyPage(true, submitPos);
+      } catch (verifyErr) {
+        if (!preSubmitFromBeforeClick || !/Selection or Submit button changed/.test(String(verifyErr && verifyErr.message || ''))) {
+          throw verifyErr;
+        }
+        preNextWatchHandle?.cancel();
+        preNextWatchHandle = null;
+        submitRes = await watchInTab(tabId, 'submit', null, 8000, shouldStop);
+        submitPos = submitRes && submitRes.state === 'ready' ? submitRes : null;
+        lastSubState = submitRes && submitRes.state ? submitRes.state : 'missing';
+        if (shouldStop()) {
+          await stopBail('Paused before Submit');
+          return;
+        }
+        if (!submitPos) {
+          throw new Error(
+            lastSubState === 'disabled'
+              ? 'Submit button stayed disabled after filling answer.'
+              : 'Submit button not found.'
+          );
+        }
+        if (settings.autoNext && !submitRes.hasNext) {
+          preNextWatchHandle = createTabWatch(tabId, 'next', currentQNum, currentQNum != null ? 7500 : 20000, shouldStop);
+          preNextWatchHandle.promise.catch(() => {});
+        }
+        await verifyPage(true, submitPos);
+      }
       if (shouldStop()) { preNextWatchHandle?.cancel(); return; }
       submittedQuestionByTab.set(tabId, question.signature);
       if (hasSessionStorage()) chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) }).catch(() => {});
       if (shouldStop()) { preNextWatchHandle?.cancel(); return; }
       await cdpClick(tabId, submitPos.x, submitPos.y);
+      submitMs = Date.now() - submitStartedAt;
     } catch (err) {
       preNextWatchHandle?.cancel();
       throw err;
@@ -1967,6 +2025,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   if (!settings.autoNext) {
     preNextWatchHandle?.cancel();
     const totalMs = Date.now() - questionStartedAt;
+    logTiming(totalMs);
     emitStatus({ step: 'done', text: 'Submitted!', error: '', startedAt: null, frozenMs: totalMs, aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
     return;
   }
@@ -1985,15 +2044,20 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   if (!nextRes) throw new Error('Timed out waiting for Next question / View Result button.');
   if (nextRes.state === 'result') {
     const totalMs = Date.now() - questionStartedAt;
+    logTiming(totalMs);
     emitStatus({ step: 'done', text: 'Quiz complete!', error: '', startedAt: null, frozenMs: totalMs, aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
     return;
   }
   if (nextRes.state === 'advanced') {
-    emitStatus({ step: 'idle', text: 'Loading next…', error: '', startedAt: null, frozenMs: null, aiMs, ...recordQuestionDone(Date.now() - questionStartedAt, fillMs) }, tabId);
+    const totalMs = Date.now() - questionStartedAt;
+    logTiming(totalMs);
+    emitStatus({ step: 'idle', text: 'Loading next…', error: '', startedAt: null, frozenMs: null, aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
     return;
   }
   await cdpClick(tabId, nextRes.x, nextRes.y);
-  emitStatus({ step: 'checking', text: 'Loading next…', error: '', aiMs, ...recordQuestionDone(Date.now() - questionStartedAt, fillMs) }, tabId);
+  const totalMs = Date.now() - questionStartedAt;
+  logTiming(totalMs);
+  emitStatus({ step: 'checking', text: 'Loading next…', error: '', aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
   // Confirm Next click actually took effect (cancelled immediately if NEW_QUESTION arrives!)
   if (shouldStop() || lastQuestionByTab.get(tabId)?.signature !== question.signature) return;
   let superseded = false;
@@ -2490,6 +2554,31 @@ async function prewarmAiTab(providerId = null, customAiUrl = null) {
     }
   })();
   return prewarmPromise;
+}
+
+async function prewarmQuizDebugger() {
+  try {
+    await stateReady;
+    if (!settings.enabled || !isAutoMode() || debuggerCanceled || busy) return;
+    if (!chrome?.debugger || typeof chrome.debugger.attach !== 'function') return;
+    let targetId = null;
+    if (lastQuizTabId != null && typeof chrome?.tabs?.get === 'function') {
+      try {
+        const t = await chrome.tabs.get(lastQuizTabId);
+        if (t && !t.discarded && isQuizUrl(t.url)) targetId = t.id;
+      } catch {}
+    }
+    if (targetId == null && typeof chrome?.tabs?.query === 'function') {
+      try {
+        const tabs = await chrome.tabs.query({ url: QUIZ_URLS });
+        const live = (tabs || []).filter((t) => t && !t.discarded);
+        live.sort((a, b) => (Number(b.active) - Number(a.active)) || ((b.lastAccessed || 0) - (a.lastAccessed || 0)));
+        if (live[0]?.id != null) targetId = live[0].id;
+      } catch {}
+    }
+    if (targetId == null || !settings.enabled || !isAutoMode() || debuggerCanceled || busy) return;
+    await ensureDebugger(targetId, 'quiz');
+  } catch {}
 }
 
 async function rememberTabChoice(provider, tabId) {
@@ -3060,6 +3149,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             emitStatus({ step: 'idle', text: 'Paused', error: '', startedAt: null, frozenMs: null });
           } else {
             prewarmAiTab(getActiveProviderId(s), s.customAiUrl).catch(() => {});
+            if (isAutoMode(s)) {
+              prewarmQuizDebugger().catch(() => {});
+            }
           }
         }
         sendResponse({ ok: true, settings: s });
