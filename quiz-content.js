@@ -667,6 +667,8 @@
     let signature;
     if (isChoice(type)) {
       signature = JSON.stringify([qNum?.current, qNum?.total, type, question, options]);
+    } else if (type === 'Reorder') {
+      signature = JSON.stringify([qNum?.current, qNum?.total, type, question, itemIds, items]);
     } else if (qNum) {
       signature = `${qNum.current}/${qNum.total}::${P.norm(question).slice(0, 48)}`;
     } else {
@@ -1234,7 +1236,7 @@
     // Cheap header short-circuit before expensive extractQuestion(card) innerText reads.
     // Trust the header counter across mid-question Fill/Match/Reorder card DOM replacements!
     let hdrNum;
-    if (!forceNotify && lastQKey && card === lastCardEl && !isChoice(currentQuestion?.type)) {
+    if (!forceNotify && lastQKey && card === lastCardEl && !isChoice(currentQuestion?.type) && currentQuestion?.type !== 'Reorder') {
       hdrNum = getQuestionNumber();
       if (hdrNum && `${hdrNum.current}/${hdrNum.total}` === lastQKey) return;
     }
@@ -1248,7 +1250,7 @@
       // Some pages replace the entire card after each partial fill. The
       // question counter remains authoritative through those replacements.
       if (curQKey && curQKey === lastQKey) {
-        if (!isChoice(currentQuestion?.type)) return;
+        if (!isChoice(currentQuestion?.type) && currentQuestion?.type !== 'Reorder') return;
         // Some quizzes append feedback to the stem before showing Next.
         if (isChoice(q.type) && q.question.startsWith(currentQuestion.question) &&
             JSON.stringify(q.options) === JSON.stringify(currentQuestion.options) &&
@@ -1411,7 +1413,21 @@
           }
         }
       }
-      sendResponse({ question: q });
+      let unsafeSubmit = false;
+      if (msg.submitPos && card) {
+        const { x, y } = msg.submitPos;
+        const button = document.elementFromPoint(x, y)?.closest('button');
+        unsafeSubmit = !button || !card.contains(button) || button.disabled ||
+          button.getAttribute('aria-disabled') === 'true' ||
+          !P.SUBMIT_RE.test(P.stripTrailingIconText(getText(button)));
+        if (msg.expectedChoice != null) {
+          const selected = [...card.querySelectorAll('button.selected,button[aria-pressed="true"],button[data-selected="true"]')]
+            .filter(isVisible);
+          if (selected.length) unsafeSubmit ||= selected.length !== 1 ||
+            cleanText(P.stripTrailingIconText(getText(selected[0]))) !== cleanText(msg.expectedChoice);
+        }
+      }
+      sendResponse({ question: q, unsafeSubmit });
       return;
     }
     if (msg.type === 'COPY_CURRENT_QUESTION') {

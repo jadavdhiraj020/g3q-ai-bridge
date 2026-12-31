@@ -1356,19 +1356,40 @@ function getNextOrAdvanceState(expectedQNum) {
 }
 
 function getReorderIds(withPositions = false) {
-  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
-  if (!card) return null;
-  const items = [...card.querySelectorAll('li[data-item-id]')];
-  const ids = items.map(li => li.dataset.itemId);
-  if (!withPositions) return ids;
-  const boxes = items.map(li => li.getBoundingClientRect());
-  const aligned = boxes.every((box, i) => {
-    if (!i) return true;
-    const prev = boxes[i - 1];
-    const sameCol = Math.abs(box.left - prev.left) < Math.max(box.width, prev.width) * 0.5;
-    return !sameCol || box.top >= prev.bottom - 2;
+  const sample = () => {
+    const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
+    if (!card) return null;
+    const items = [...card.querySelectorAll('li[data-item-id]')];
+    const ids = items.map(li => li.dataset.itemId);
+    if (!withPositions) return ids;
+    const boxes = items.map(li => li.getBoundingClientRect());
+    const aligned = boxes.every((box, i) => {
+      if (!i) return true;
+      const prev = boxes[i - 1];
+      const sameCol = Math.abs(box.left - prev.left) < Math.max(box.width, prev.width) * 0.5;
+      return !sameCol || box.top >= prev.bottom - 2;
+    });
+    return { ids, aligned, positions: boxes.flatMap(box => [box.top, box.bottom]) };
+  };
+  const first = sample();
+  if (!withPositions || !first?.aligned || document.hidden) return first;
+  // Sample layout locally while visible. Hidden tabs use worker timers.
+  return new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', finish);
+      const last = sample();
+      if (last?.aligned && last.ids.length === first.ids.length &&
+          last.ids.every((id, i) => id === first.ids[i]) &&
+          last.positions.every((v, i) => Math.abs(v - first.positions[i]) <= 1)) {
+        last.stable = performance.now() - started >= 38;
+      }
+      resolve(last);
+    };
+    const started = performance.now();
+    const timer = setTimeout(finish, 40);
+    document.addEventListener('visibilitychange', finish);
   });
-  return { ids, aligned, positions: boxes.flatMap(box => [box.top, box.bottom]) };
 }
 
 function getReorderDragCoords(itemId, targetIndex, opts = false) {
@@ -1493,6 +1514,7 @@ async function waitReorderChange(tabId, prevIds, timeoutMs, shouldStop) {
     const next = await execInTab(tabId, getReorderIds, [true]);
     if (!next || !next.ids.length) throw new Error('Question card disappeared during reorder.');
     const now = Date.now();
+    if (next.stable && !sameOrder(next.ids, prevIds)) return next.ids;
     if (!next.aligned || !anchor || !sameOrder(next.ids, anchor.ids) ||
         next.positions.some((value, i) => Math.abs(value - anchor.positions[i]) > 1)) {
       stableSince = now;
@@ -1530,9 +1552,13 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   };
 
   // A reload can reuse the URL, counter and text while an AI reply is in flight.
-  const verifyPage = async (afterFill = false) => {
+  const verifyPage = async (afterFill = false, submitPos = null) => {
     if (question.pageId == null) return;
-    const { question: live } = await chrome.tabs.sendMessage(tabId, { type: 'GET_CURRENT_QUESTION', afterFill }, { frameId: 0 });
+    const { question: live, unsafeSubmit } = await chrome.tabs.sendMessage(tabId, {
+      type: 'GET_CURRENT_QUESTION', afterFill, submitPos,
+      expectedChoice: parsed.type === 'pick' ? parsed.optionText : null
+    }, { frameId: 0 });
+    if (unsafeSubmit) throw new Error('Selection or Submit button changed. Review the quiz before submitting manually.');
     if (live?.pageId !== question.pageId || live.signature !== question.signature ||
         (!afterFill && (live.prompt !== question.prompt ||
           JSON.stringify(live.itemIds) !== JSON.stringify(question.itemIds)))) {
@@ -1905,7 +1931,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       preNextWatchHandle.promise.catch(() => {});
     }
     try {
-      await verifyPage(true);
+      await verifyPage(true, submitPos);
       if (shouldStop()) { preNextWatchHandle?.cancel(); return; }
       submittedQuestionByTab.set(tabId, question.signature);
       if (hasSessionStorage()) await chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) });
@@ -2553,6 +2579,7 @@ async function handleAutoQuestion(tabId, question) {
     let stopFirst = false;
     let askRetriesLeft = 2;
     let parseRetriesLeft = 1;
+    let retryReason = '';
 
     let lastAiMs = null;
     while (true) {
@@ -2564,7 +2591,7 @@ async function handleAutoQuestion(tabId, question) {
       const isRetry = askRetriesLeft < 2 || parseRetriesLeft < 1;
       await emitStatus({
         step: isRetry ? 'retrying' : 'asking',
-        text: isRetry ? `Retrying ${provShort}…` : `Waiting for ${provShort}…`,
+        text: isRetry ? `${retryReason} · Retry ${3 - askRetriesLeft - parseRetriesLeft}/3 with ${provShort}…` : `Waiting for ${provShort}…`,
         error: '',
         progress,
         qType,
@@ -2590,6 +2617,7 @@ async function handleAutoQuestion(tabId, question) {
         const errText = String(askErr.message || '');
         // Only send buildRetryPrompt when the AI actually started answering; keep original prompt for mount/transport errors!
         const transportErr = /input box not found|input changed before sending|could not enter prompt|message port closed|receiving end|could not establish connection|still stopping/i.test(errText);
+        retryReason = transportErr ? 'Waiting for the input box' : 'AI response interrupted';
         if (!transportErr) {
           promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, errText);
         }
@@ -2611,6 +2639,7 @@ async function handleAutoQuestion(tabId, question) {
         if (isCancelled()) return;
         if (parseRetriesLeft <= 0) throw parseErr;
         parseRetriesLeft--;
+        retryReason = parseErr.conflicting ? 'Conflicting answers' : 'Answer format unclear';
         promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, parseErr.message);
         stopFirst = false;
         continue;

@@ -11,7 +11,7 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
       window.questions = [];
       window.chrome = {
         runtime: {
-          id: 'test', onMessage: { addListener() {} },
+          id: 'test', onMessage: { addListener(fn) { window.receive = fn; } },
           sendMessage: async msg => { if (msg.type === 'NEW_QUESTION') questions.push(msg.question); }
         },
         storage: { local: { get: (_, cb) => cb({ g3qBridgeSettings: { autoCopy: false } }) } }
@@ -34,7 +34,37 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
     await page.waitForFunction(() => questions.length === 3);
     const signatures = await page.evaluate(() => questions.map(q => q.signature));
     assert.equal(new Set(signatures).size, 3);
-    console.log('Reused counter with changed choice labels passed');
+    const checks = await page.evaluate(() => {
+      const [first, second, submit] = document.querySelectorAll('button');
+      const rect = submit.getBoundingClientRect();
+      const pos = { x: rect.left + 2, y: rect.top + 2 };
+      function check(submitPos) {
+        let blocked;
+        receive({ type: 'GET_CURRENT_QUESTION', expectedChoice: 'Mumbai', submitPos },
+          { id: 'test' }, reply => { blocked = reply.unsafeSubmit; });
+        return blocked;
+      }
+      first.classList.add('selected');
+      const valid = check(pos);
+      first.classList.remove('selected');
+      second.setAttribute('aria-pressed', 'true');
+      return [valid, check(pos), check({ x: 0, y: 0 })];
+    });
+    assert.deepEqual(checks, [false, true, true]);
+    await page.evaluate(() => {
+      document.querySelector('[data-quiz-question-card]').innerHTML =
+        '<h2>Order these</h2><ul><li data-item-id="a">Alpha</li><li data-item-id="b">Beta</li></ul><button>Submit</button>';
+    });
+    await page.waitForFunction(() => questions.at(-1).type === 'Reorder');
+    await page.evaluate(() => {
+      const ul = document.querySelector('ul');
+      ul.append(ul.firstElementChild);
+    });
+    await page.waitForTimeout(100);
+    assert.equal(await page.evaluate(() => questions.length), 4, 'drag keeps original identity');
+    await page.evaluate(() => { document.querySelector('li').textContent = 'Gamma'; });
+    await page.waitForFunction(() => questions.length === 5);
+    console.log('Choice, selection, submit position and reorder identity passed');
   } finally {
     await browser.close();
   }
