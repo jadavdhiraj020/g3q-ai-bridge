@@ -60,6 +60,18 @@
     }
   ],
   "commands": {
+    "start-auto": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "Start G3Q Auto on the current quiz tab"
+    },
+    "restart-auto": {
+      "suggested_key": {
+        "default": "Alt+Shift+R"
+      },
+      "description": "Restart G3Q Auto on the current question using the existing AI tab"
+    },
     "fill-from-clipboard": {
       "suggested_key": {
         "default": "Alt+Shift+F"

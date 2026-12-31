@@ -9,6 +9,7 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
     await page.evaluate(() => {
       const settings = { provider: 'chatgpt', mode: 'auto-chatgpt', enabled: false, autoSubmit: false, autoNext: true };
       window.toggles = [];
+      window.restarts = 0;
       window.chrome = {
         runtime: { id: 'test', sendMessage(msg, cb) {
           if (msg.type === 'GET_STATE' && !window.toggles.length) {
@@ -16,6 +17,9 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
           } else if (msg.type === 'SET_ENABLED') {
             window.toggles.push(msg.enabled);
             cb({ ok: true, settings: { ...settings, enabled: msg.enabled } });
+          } else if (msg.type === 'RESTART_AUTO') {
+            window.restarts++;
+            cb({ ok: true, settings: { ...settings, enabled: true } });
           }
         } },
         storage: { onChanged: { addListener(fn) { window.change = fn; } } }
@@ -37,9 +41,10 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
     await page.evaluate(() => window.pushSettings({ autoSubmit: true, autoNext: false }));
     assert.match(await summary.textContent(), /Next manually/);
     await toggle.click();
-    assert.equal(await toggle.textContent(), 'Pause Auto');
+    assert.equal(await toggle.textContent(), 'Restart Auto');
     await toggle.click();
-    assert.deepEqual(await page.evaluate(() => window.toggles), [true, false]);
+    assert.deepEqual(await page.evaluate(() => window.toggles), [true]);
+    assert.equal(await page.evaluate(() => window.restarts), 1);
     await page.evaluate(() => window.pushSettings({ mode: 'clipboard-only', provider: 'clipboard' }));
     assert(await toggle.isHidden());
     assert(await page.isVisible('#fillBtn'));
@@ -52,7 +57,7 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
       step: 'error', manualReview: false, error: 'AI is unavailable'
     } } }, 'session'));
     assert.equal(await page.locator('#retryBtn').count(), 0);
-    console.log('PASS: automation summary, unpinned start, immediate pause and manual clipboard');
+    console.log('PASS: automation summary, unpinned start, immediate restart and manual clipboard');
   } finally {
     await browser.close();
   }

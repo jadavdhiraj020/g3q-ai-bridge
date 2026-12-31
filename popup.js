@@ -232,7 +232,7 @@ function updateDraftControls() {
     chip.disabled = connectPending;
   });
   // Starting while a provider change is being saved can start with the previous
-  // provider and bypass its access and tab checks. Pausing must remain available.
+  // provider and bypass its access and tab checks. Restarting must remain available.
   const providerSettled = lastState && currentSettings && !pendingWrites && !choosingProvider
     && getEffectiveProvider(currentSettings) === providerEl.value
     && (!lastState.aiProvider || lastState.aiProvider === providerEl.value);
@@ -373,10 +373,10 @@ function render(state) {
   }
 
   const en = !!state.settings.enabled;
-  const sCheck = state.status || { step: 'idle', text: state.lastStatus || 'Ready' };
-  const quizDone = en && sCheck.step === 'done' && /Quiz complete/i.test(sCheck.text || '');
-  setTextIfChanged(toggleAuto, en ? (quizDone ? 'Stop Auto' : 'Pause Auto') : 'Start Auto');
-  toggleAuto.title = en ? 'Pause cancels the current run and stops future AI requests.' : '';
+  setTextIfChanged(toggleAuto, en ? 'Restart Auto' : 'Start Auto');
+  toggleAuto.title = en
+    ? 'Restart G3Q Auto on the current question using the existing AI tab (Alt+Shift+R).'
+    : 'Start G3Q Auto on the current quiz tab (Alt+Shift+S).';
   toggleAuto.hidden = effectiveProvider === 'clipboard' && !en;
   toggleAuto.classList.toggle('on', en);
 
@@ -765,12 +765,12 @@ toggleAuto.addEventListener('click', () => {
     return;
   }
   localNoticeUntil = 0;
-  const next = !currentSettings.enabled;
+  const isRestart = !!currentSettings.enabled;
   const settledSameProvider = lastState && !pendingWrites && !choosingProvider
     && getEffectiveProvider(currentSettings) === providerEl.value
     && (!lastState.aiProvider || lastState.aiProvider === providerEl.value);
-  if (next && !settledSameProvider) return;
-  if (next && settledSameProvider && currentSettings.mode !== 'clipboard-only') {
+  if (!isRestart && !settledSameProvider) return;
+  if (!isRestart && settledSameProvider && currentSettings.mode !== 'clipboard-only') {
     const provId = getEffectiveProvider(currentSettings);
     const meta = getProviderMeta(provId);
     if (!meta.isClipboard) {
@@ -792,7 +792,8 @@ toggleAuto.addEventListener('click', () => {
   revision++;
   pendingWrites++;
   updateDraftControls();
-  safeMsg({ type: 'SET_ENABLED', enabled: next }, (res) => {
+  const payload = isRestart ? { type: 'RESTART_AUTO' } : { type: 'SET_ENABLED', enabled: true };
+  safeMsg(payload, (res) => {
     pendingWrites--;
     revision++;
     togglePending = false;
@@ -803,7 +804,7 @@ toggleAuto.addEventListener('click', () => {
     }
     updateDraftControls();
     if ((!res || res.ok === false) && chrome.runtime?.id) {
-      showLocalError(res?.error || 'Could not update Auto mode');
+      showLocalError(res?.error || (isRestart ? 'Could not restart Auto' : 'Could not start Auto'));
     }
     refresh();
   });

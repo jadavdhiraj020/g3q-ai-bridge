@@ -1338,6 +1338,16 @@
     perplexity: /^\/search\/([^/]+)/i
   };
   const getConversationKey = (href, kind) => {
+    if (kind === 'google-ai') {
+      try {
+        const u = new URL(href);
+        // Ignore live query-param churn (gs_lcrp, sxsrf, atvm, ei, ved, oq, mstk, q, client, sourceid, etc.)
+        // while still protecting against leaving /search or switching origins.
+        return u.pathname.startsWith('/search') ? `google-ai:${u.origin}/search` : null;
+      } catch {
+        return null;
+      }
+    }
     const pattern = conversationPatterns[kind];
     if (!pattern) return null;
     let pathname;
@@ -1526,7 +1536,7 @@
         const nowCheck = Date.now();
         // Non-retryable CAPTCHA / unusual-traffic check (Google /sorry/, reCAPTCHA, Cloudflare Turnstile)
         if (/^\/sorry(?:\/|$)/i.test(location.pathname) || (!hasStopNow && nowCheck - lastCaptchaCheckAt >= 500 && ((lastCaptchaCheckAt = nowCheck), document.querySelector('#captcha-form, #challenge-form, #cf-challenge-running, iframe[src*="recaptcha"], iframe[src*="challenges.cloudflare.com"]')))) {
-          const e = new Error(`${adapter.name} asked for CAPTCHA / human verification. Solve it in the AI tab, then pause and restart Auto.`);
+          const e = new Error(`${adapter.name} asked for CAPTCHA / human verification. Solve it in the AI tab, then press Restart (Alt+Shift+R).`);
           e.retryable = false;
           throw e;
         }

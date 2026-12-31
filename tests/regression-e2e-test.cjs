@@ -621,18 +621,14 @@ async function readHud(page) {
     // Capture live HUD running screenshot
     await quizPage.screenshot({ path: path.join(ARTIFACT_DIR, 'hud-live-running.png') });
 
-    // PAUSE mid-flight via HUD button!
+    // RESTART mid-flight via HUD button (no Pause concept; cancels active stream & restarts Q5)!
+    const hudBeforeRestart = await readHud(quizPage);
     await quizPage.evaluate(() => document.getElementById('g3q-ai-bridge-widget').shadowRoot.getElementById('hudAutoBtn').click());
     await quizPage.waitForTimeout(800);
-    const stopClicksAfterPause = await chatPage.evaluate(() => window.__stopClicks);
-    const stillOnR5 = await quizPage.evaluate(() => window.__currentQId === 'r5');
-    const hudWhilePaused = await readHud(quizPage);
-    record('Pause mid-flight stops active stream & holds Q5', stillOnR5 && stopClicksAfterPause >= 1 && hudWhilePaused?.autoBtnText === 'Start', `stopClicks=${stopClicksAfterPause}, stillOnR5=${stillOnR5}, btn=${hudWhilePaused?.autoBtnText}`);
-
-    // RESUME via popup button!
-    await popupPage.bringToFront();
-    await popupPage.click('#toggleAuto');
-    await quizPage.bringToFront();
+    const stopClicksAfterRestart = await chatPage.evaluate(() => window.__stopClicks);
+    const hudAfterRestart = await readHud(quizPage);
+    const q5PromptsAfterRestart = await chatPage.evaluate(() => window.__chatLog.filter((x) => x.qId === 'r5').length);
+    record('Restart mid-flight stops active stream & restarts Q5', stopClicksAfterRestart >= 1 && q5PromptsAfterRestart >= 2 && hudBeforeRestart?.autoBtnText === 'Restart' && hudAfterRestart?.autoBtnText === 'Restart', `stopClicks=${stopClicksAfterRestart}, r5Prompts=${q5PromptsAfterRestart}, btn=${hudAfterRestart?.autoBtnText}`);
 
     await quizPage.waitForFunction(() => /Total Time/i.test(document.body.innerText), null, { timeout: 20000, polling: 150 });
 

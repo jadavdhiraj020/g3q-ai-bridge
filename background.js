@@ -22,6 +22,7 @@ let settings = { ...DEFAULT_SETTINGS };
 let lastQuizTabId = null;
 let lastChatGptTabId = null;
 const lastAiTabIdByProvider = new Map();
+const masterPromptSentByTab = new Map();
 const selectedTabs = new Map();
 let activeRunTabId = null;
 let activeRunSig = null;
@@ -312,6 +313,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     stopActiveAiIfOpen();
   }
   if (tabId === activeAiTabId) activeAiTabId = null;
+  masterPromptSentByTab.delete(tabId);
   if (lastQuizTabId === tabId) {
     setLastQuizTabId(null);
   }
@@ -352,6 +354,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     lastHandledByTab.delete(tabId);
     lastQuestionByTab.delete(tabId);
     pendingByTab.delete(tabId);
+    masterPromptSentByTab.delete(tabId);
     if (tabId === activeRunTabId || tabId === activeAiTabId) {
       if (tabId === activeAiTabId) {
         activeAiTabId = null;
@@ -498,22 +501,22 @@ function saveSettings(patch, opts = {}) {
 
 function toUserError(err) {
   const m = String(err && err.message || err || '');
-  if (/another debugger/i.test(m)) return 'DevTools is open on that tab — close it, then pause and restart Auto.';
+  if (/another debugger/i.test(m)) return 'DevTools is open on that tab — close it, then press Restart (Alt+Shift+R).';
   if (/debugger closed|canceled_by_user/i.test(m)) return 'Stopped — the browser control bar was closed. Click Start to resume.';
-  if (/captcha|human verification|\/sorry\//i.test(m)) return 'The AI asked for a human check (CAPTCHA) — solve it in the AI tab, then pause and restart Auto.';
-  if (/tab was asleep|discarded/i.test(m)) return 'That tab went to sleep — click Focus (or reload it with F5), then pause and restart Auto.';
+  if (/captcha|human verification|\/sorry\//i.test(m)) return 'The AI asked for a human check (CAPTCHA) — solve it in the AI tab, then press Restart (Alt+Shift+R).';
+  if (/tab was asleep|discarded/i.test(m)) return 'That tab went to sleep — click Focus (or reload it with F5), then press Restart (Alt+Shift+R).';
   if (/grant access|permission/i.test(m)) return 'Site access is missing — open the popup and click Grant Access for your AI.';
   if (/invalid custom ai url|invalid url|valid domain|enter your custom ai url|url scheme is not allowed|only http/i.test(m)) return 'Check your Custom AI URL for typos (example: https://grok.com or http://localhost:3000), then click Save & Connect.';
   if (/rate limit|too many requests|quota exceeded|(?:usage|rate|daily|plan|free|plus|pro)\s+limit|reached your .* limit|hit .* limit/i.test(m)) return 'AI limit reached — wait a moment or switch to another AI in the popup.';
-  if (/input box not found|log in|sign in|session expired|unauthorized/i.test(m)) return 'AI chat box not found — open the AI tab, sign in if needed, start a chat, then pause and restart Auto.';
-  if (/could not (?:enter|paste) prompt/i.test(m)) return 'Could not type into the AI box — click inside the AI chat box once, then pause and restart Auto.';
-  if (/conversation changed|conversation cleared|ai tab changed/i.test(m)) return 'The AI tab switched chats or reloaded — keep it on one chat, then pause and restart Auto.';
-  if (/target closed|no tab with given id|frame was detached/i.test(m)) return 'The quiz or AI tab closed — reopen it, then pause and restart Auto.';
-  if (/message port closed|receiving end does not exist|context invalidated|could not establish connection/i.test(m)) return 'Tab lost connection — reload the quiz/AI tab (F5), then pause and restart Auto.';
+  if (/input box not found|log in|sign in|session expired|unauthorized/i.test(m)) return 'AI chat box not found — open the AI tab, sign in if needed, start a chat, then press Restart (Alt+Shift+R).';
+  if (/could not (?:enter|paste) prompt/i.test(m)) return 'Could not type into the AI box — click inside the AI chat box once, then press Restart (Alt+Shift+R).';
+  if (/conversation changed|conversation cleared|ai tab changed/i.test(m)) return 'The AI tab switched chats or reloaded — keep it on one chat, then press Restart (Alt+Shift+R).';
+  if (/target closed|no tab with given id|frame was detached/i.test(m)) return 'The quiz or AI tab closed — reopen it, then press Restart (Alt+Shift+R).';
+  if (/message port closed|receiving end does not exist|context invalidated|could not establish connection/i.test(m)) return 'Tab lost connection — reload the quiz/AI tab (F5), then press Restart (Alt+Shift+R).';
   if (/cannot access contents|debugger attach failed|cannot attach to this target/i.test(m)) return 'Cannot connect to that tab — reload it (F5) and avoid chrome:// pages.';
-  if (/still stopping/i.test(m)) return 'AI is still finishing the last reply — wait 2 seconds, then pause and restart Auto.';
+  if (/still stopping/i.test(m)) return 'AI is still finishing the last reply — wait 2 seconds, then press Restart (Alt+Shift+R).';
   if (/timed out waiting for .* answer/i.test(m)) return 'AI took too long to reply — check the chat before restarting Auto.';
-  return m.replace(/\b(?:click|tap|press)\s+Retry\b/gi, 'pause and restart Auto') || 'Check the chat and quiz before restarting Auto.';
+  return m.replace(/\b(?:click|tap|press)\s+Retry\b/gi, 'press Restart (Alt+Shift+R)') || 'Check the chat and quiz before restarting Auto.';
 }
 
 const detachPromises = new Map();
@@ -1065,7 +1068,7 @@ function getMatchDropCoords(rowText, rowIndex, totalRows) {
           if (lr.right > br.left + 8) continue;
           const dist = Math.abs((br.top + br.height / 2) - labelY);
           const xGap = Math.max(0, br.left - lr.right);
-          const maxDist = Math.max(52, Math.min(180, Math.max(lr.height, br.height) * 0.85));
+          const maxDist = Math.max(28, Math.min(180, Math.max(lr.height, br.height) * 0.85));
           if (dist <= maxDist && (!bestPair || dist < bestPair.dist - 2 || (Math.abs(dist - bestPair.dist) <= 2 && xGap < bestPair.xGap))) {
             bestPair = { btn, dist, xGap };
           }
@@ -1265,7 +1268,7 @@ function getMatchStepState(optionText, rowText, rowIndex, totalRows) {
           if (lr.right > br.left + 8) continue;
           const dist = Math.abs((br.top + br.height / 2) - labelY);
           const xGap = Math.max(0, br.left - lr.right);
-          const maxDist = Math.max(52, Math.min(180, Math.max(lr.height, br.height) * 0.85));
+          const maxDist = Math.max(28, Math.min(180, Math.max(lr.height, br.height) * 0.85));
           if (dist <= maxDist && (!bestPair || dist < bestPair.dist - 2 || (Math.abs(dist - bestPair.dist) <= 2 && xGap < bestPair.xGap))) {
             bestPair = { btn, dist, xGap };
           }
@@ -2495,6 +2498,15 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
   return res;
 }
 
+function getMasterPromptKey(url) {
+  try {
+    const u = new URL(String(url || ''));
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return String(url || '');
+  }
+}
+
 async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerId = getActiveProviderId(), customAiUrl = settings.customAiUrl) {
   const info = getProviderInfo(providerId);
   const permOk = await hasHostPermissionForProvider(info.id, customAiUrl);
@@ -2539,6 +2551,29 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
   }
   activeAiTabId = aiTab.id;
   try {
+    const masterPromptKey = getMasterPromptKey(currentTab.url);
+    if (typeof self.G3QBridgeParser?.buildMasterPrompt === 'function' &&
+        masterPromptSentByTab.get(aiTab.id) !== masterPromptKey) {
+      const masterPrompt = self.G3QBridgeParser.buildMasterPrompt();
+      if (masterPrompt && typeof masterPrompt === 'string') {
+        if (isCancelled?.()) throw Object.assign(new Error('Cancelled'), { cancelled: true });
+        emitStatus({ step: 'asking', text: `Priming ${info.short || info.label}…` });
+        try {
+          const primeRes = await sendToAiTabWithFallback(aiTab.id, masterPrompt, false, isCancelled, info.id, customAiUrl);
+          if (isCancelled?.() || primeRes?.cancelled) {
+            throw Object.assign(new Error('Cancelled'), { cancelled: true });
+          }
+          if (primeRes?.ok || primeRes?.retryable === false) {
+            masterPromptSentByTab.set(aiTab.id, masterPromptKey);
+          }
+        } catch (primeErr) {
+          if (isCancelled?.() || primeErr?.cancelled) throw primeErr;
+          if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+            console.warn('[G3Q MasterPrompt] skipped:', primeErr?.message || primeErr);
+          }
+        }
+      }
+    }
     const res = await sendToAiTabWithFallback(aiTab.id, prompt, stopFirst, isCancelled, info.id, customAiUrl);
     if (!res || !res.ok) {
       const errMsg = res?.error || `${info.short || info.label} returned no answer.`;
@@ -3063,6 +3098,81 @@ async function handleRetryCurrentQuestion(candidateTabId, clipboardTextOverride)
   return { ok: true };
 }
 
+async function startAutoOnTab(candidateTabId) {
+  await stateReady;
+  const quizTabId = await resolveQuizTabId(candidateTabId);
+  if (!quizTabId) {
+    await emitStatus({ step: 'error', text: 'No quiz tab', error: 'Open a G3Q quiz tab first.', progress: '', qType: '', startedAt: null, frozenMs: null });
+    return { ok: false, error: 'Open a G3Q quiz tab first.' };
+  }
+  debuggerCanceled = false;
+  if (!isAutoMode()) {
+    return { ok: false, error: 'Switch to an AI provider in the popup to start Auto.' };
+  }
+  await saveSettings({ enabled: true }, { skipCheck: true });
+  prewarmAiTab(getActiveProviderId(settings), settings.customAiUrl).catch(() => {});
+  prewarmQuizDebugger().catch(() => {});
+  let q = null;
+  try {
+    const qRes = await getCurrentQuestionWithInject(quizTabId);
+    if (qRes?.question) q = qRes.question;
+  } catch {}
+  if (!q) {
+    await emitStatus({ step: 'idle', text: 'Watching questions…', error: '', startedAt: null, frozenMs: null }, quizTabId);
+    return { ok: true };
+  }
+  lastQuestionByTab.set(quizTabId, q);
+  await handleAutoQuestion(quizTabId, q);
+  return { ok: true };
+}
+
+async function restartAutoOnTab(candidateTabId) {
+  await stateReady;
+  const quizTabId = await resolveQuizTabId(candidateTabId);
+  if (!quizTabId) {
+    await emitStatus({ step: 'error', text: 'No quiz tab', error: 'Open a G3Q quiz tab first.', progress: '', qType: '', startedAt: null, frozenMs: null });
+    return { ok: false, error: 'Open a G3Q quiz tab first.' };
+  }
+  if (!isAutoMode()) {
+    return { ok: false, error: 'Switch to an AI provider in the popup to restart Auto.' };
+  }
+  cancelRuns();
+  const restartRun = autoRunId;
+  debuggerCanceled = false;
+  lastHandledByTab.delete(quizTabId);
+  pendingByTab.delete(quizTabId);
+  if (submittedQuestionByTab.delete(quizTabId) && hasSessionStorage()) {
+    chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) }).catch(() => {});
+  }
+  if (busy) stopActiveAiIfOpen();
+  if (!settings.enabled) {
+    await saveSettings({ enabled: true }, { skipCheck: true });
+  }
+  let q = null;
+  try {
+    const qRes = await chrome.tabs.sendMessage(quizTabId, { type: 'GET_CURRENT_QUESTION' });
+    if (qRes?.question) q = qRes.question;
+  } catch (err) {
+    if (/receiving end does not exist/i.test(String(err && err.message || err))) {
+      try {
+        await chrome.scripting.executeScript({ target: { tabId: quizTabId }, files: ['shared/parser.js', 'quiz-content.js'] });
+        const qRes = await chrome.tabs.sendMessage(quizTabId, { type: 'GET_CURRENT_QUESTION' });
+        if (qRes?.question) q = qRes.question;
+      } catch {}
+    }
+  }
+  if (restartRun !== autoRunId) return { ok: true };
+  if (!q) {
+    await emitStatus({ step: 'error', text: 'No question found', error: 'Open an active quiz question (or press F5) and press Restart (Alt+Shift+R).', progress: '', qType: '', startedAt: null, frozenMs: null }, quizTabId);
+    return { ok: false, error: 'Open an active quiz question (or press F5) and press Restart (Alt+Shift+R).' };
+  }
+  lastQuestionByTab.set(quizTabId, q);
+  await waitForBusyClear(1500);
+  if (restartRun !== autoRunId) return { ok: true };
+  await handleAutoQuestion(quizTabId, q);
+  return { ok: true };
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) return;
   const senderUrl = String(sender.url || sender.tab?.url || '');
@@ -3309,6 +3419,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
     return true;
   }
+
+  if (msg.type === 'RESTART_AUTO') {
+    if (!isPopup && !isQuizSender) return;
+    const targetId = isPopup ? msg.tabId : senderTabId;
+    restartAutoOnTab(targetId)
+      .then((res) => sendResponse(res && res.ok === false ? res : { ok: true }))
+      .catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
+    return true;
+  }
 });
 
 chrome.commands.onCommand.addListener(async (command) => {
@@ -3318,7 +3437,11 @@ chrome.commands.onCommand.addListener(async (command) => {
     const quizTabId = await resolveQuizTabId(activeTab?.id);
     if (!quizTabId) return;
 
-    if (command === 'fill-from-clipboard') {
+    if (command === 'start-auto') {
+      await startAutoOnTab(quizTabId);
+    } else if (command === 'restart-auto') {
+      await restartAutoOnTab(quizTabId);
+    } else if (command === 'fill-from-clipboard') {
       await handleFillFromClipboard(quizTabId);
     } else if (command === 'copy-current-question') {
       chrome.tabs.sendMessage(quizTabId, { type: 'COPY_CURRENT_QUESTION' }).catch(() => {});

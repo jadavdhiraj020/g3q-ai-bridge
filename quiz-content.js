@@ -906,7 +906,7 @@
     errorBox.append(errorText);
 
     const controls = makeEl('div', { class: 'controls' });
-    const autoBtn = makeEl('button', { class: 'btn btn-toggle', id: 'hudAutoBtn', type: 'button', 'aria-label': 'Start or pause G3Q Auto', 'aria-pressed': String(!!settings.enabled) }, 'Start');
+    const autoBtn = makeEl('button', { class: 'btn btn-toggle', id: 'hudAutoBtn', type: 'button', 'aria-label': settings.enabled ? 'Restart G3Q Auto' : 'Start G3Q Auto', 'aria-keyshortcuts': settings.enabled ? 'Alt+Shift+R' : 'Alt+Shift+S', title: settings.enabled ? 'Restart Auto on current question (Alt+Shift+R)' : 'Start Auto (Alt+Shift+S)', 'aria-pressed': String(!!settings.enabled) }, settings.enabled ? 'Restart' : 'Start');
     const copyBtn = makeEl('button', { class: 'btn btn-copy', id: 'hudCopyBtn', type: 'button', 'aria-label': 'Copy quiz prompt', 'aria-keyshortcuts': 'Alt+Shift+C', title: 'Copy prompt (Alt+Shift+C)' }, 'Copy');
     const fillBtn = makeEl('button', { class: 'btn btn-fill', id: 'hudFillBtn', type: 'button', 'aria-label': 'Fill answer from clipboard', 'aria-keyshortcuts': 'Alt+Shift+F', title: 'Fill answer from clipboard (Alt+Shift+F)' }, 'Fill');
     controls.append(autoBtn, copyBtn, fillBtn);
@@ -955,7 +955,9 @@
     hudRefs.toggle.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleCollapse(); }
     });
-    hudRefs.autoBtn.addEventListener('click', () => safeSend({ type: 'SET_ENABLED', enabled: !settings.enabled }));
+    hudRefs.autoBtn.addEventListener('click', () => safeSend(
+      settings.enabled ? { type: 'RESTART_AUTO' } : { type: 'SET_ENABLED', enabled: true }
+    ));
     hudRefs.copyBtn.addEventListener('click', () => { if (!tornDown) copyCurrentPrompt(true); });
     hudRefs.fillBtn.addEventListener('click', () => safeSend({ type: 'FILL_FROM_CLIPBOARD' }));
     lastTimerKey = '';
@@ -1040,13 +1042,14 @@
     if (hudRefs.root.dataset.collapsed !== String(collapsedNow)) hudRefs.root.dataset.collapsed = String(collapsedNow);
     if (hudRefs.toggle.getAttribute('aria-expanded') !== String(!collapsedNow)) hudRefs.toggle.setAttribute('aria-expanded', String(!collapsedNow));
 
-    const quizDone = !!settings.enabled && s.step === 'done' && /Quiz complete/i.test(s.text || '');
-    setHudText(hudRefs.autoBtn, settings.enabled ? (quizDone ? 'Stop' : 'Pause') : 'Start');
-    const nextTitle = quizDone ? 'Auto is still on for the next quiz — click to pause' : '';
-    if (hudRefs.autoBtn.title !== nextTitle) hudRefs.autoBtn.title = nextTitle;
-    const nextAria = settings.enabled ? (quizDone ? 'Stop G3Q Auto' : 'Pause G3Q Auto') : 'Start G3Q Auto';
-    if (hudRefs.autoBtn.getAttribute('aria-label') !== nextAria) hudRefs.autoBtn.setAttribute('aria-label', nextAria);
     const isOn = !!settings.enabled;
+    setHudText(hudRefs.autoBtn, isOn ? 'Restart' : 'Start');
+    const nextTitle = isOn ? 'Restart Auto on current question (Alt+Shift+R)' : 'Start Auto (Alt+Shift+S)';
+    if (hudRefs.autoBtn.title !== nextTitle) hudRefs.autoBtn.title = nextTitle;
+    const nextAria = isOn ? 'Restart G3Q Auto' : 'Start G3Q Auto';
+    if (hudRefs.autoBtn.getAttribute('aria-label') !== nextAria) hudRefs.autoBtn.setAttribute('aria-label', nextAria);
+    const nextShortcut = isOn ? 'Alt+Shift+R' : 'Alt+Shift+S';
+    if (hudRefs.autoBtn.getAttribute('aria-keyshortcuts') !== nextShortcut) hudRefs.autoBtn.setAttribute('aria-keyshortcuts', nextShortcut);
     if (hudRefs.autoBtn.getAttribute('aria-pressed') !== String(isOn)) hudRefs.autoBtn.setAttribute('aria-pressed', String(isOn));
     if (hudRefs.autoBtn.classList.contains('on') !== isOn) hudRefs.autoBtn.classList.toggle('on', isOn);
     syncTimer();
@@ -1338,7 +1341,7 @@
         lastBgStatusStep = 'idle';
         updateStatus({
           step: 'idle',
-          text: settings.enabled ? 'Watching questions…' : 'Paused',
+          text: settings.enabled ? 'Watching questions…' : 'Ready (click Start)',
           error: '',
           startedAt: null,
           frozenMs: null

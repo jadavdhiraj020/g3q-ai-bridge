@@ -303,6 +303,56 @@
     return lines.join('\n');
   }
 
+  function buildMasterPrompt() {
+    return [
+      'I will send quiz questions one at a time.',
+      'For every question: think carefully for maximum accuracy, then reply as fast as possible in ONE plain-text code block only.',
+      'No explanation, no [1] citations, no URLs, no Source:, no restating the question, and no follow-up text.',
+      'Copy option/row text verbatim in the original script. For Reorder, output ASCII digits only.',
+      '',
+      'Examples:',
+      '',
+      '1) Multiple choice:',
+      'Q: Capital of France?',
+      'Options: Paris | London | Berlin | Rome',
+      '```text',
+      'Paris',
+      '```',
+      '',
+      '2) True/False:',
+      'Q: Water boils at 100°C at sea level.',
+      'Options: True | False',
+      '```text',
+      'True',
+      '```',
+      '',
+      '3) Fill in the blank:',
+      'Q: ___1___ is the red planet and ___2___ is the largest.',
+      'Options: Mars | Jupiter | Venus',
+      '```text',
+      'Blank 1: Mars',
+      'Blank 2: Jupiter',
+      '```',
+      '',
+      '4) Match:',
+      'Rows: H2O | NaCl',
+      'Options: Salt | Water',
+      '```text',
+      'H2O -> Water',
+      'NaCl -> Salt',
+      '```',
+      '',
+      '5) Reorder:',
+      'Q: Arrange earliest to latest.',
+      'Items: 1. Deploy | 2. Code | 3. Test',
+      '```text',
+      '2 -> 3 -> 1',
+      '```',
+      '',
+      'Reply only: READY'
+    ].join('\n');
+  }
+
   function stripFenceInfo(rawInner, preserveFenceInfo) {
     if (preserveFenceInfo) return rawInner;
     const nlIdx = rawInner.indexOf('\n');
@@ -808,6 +858,94 @@
     return bestIdx >= 0 && !tied ? bestIdx : -1;
   }
 
+  const FUZZY_MIN_TOKEN_OVERLAP = 0.45;
+  const FUZZY_MIN_SUBSTR_LEN = 4;
+  const FUZZY_MIN_SUBSTR_COVER = 0.40;
+  const FUZZY_SUBSTR_BONUS = 0.15;
+  const FUZZY_AMBIGUITY_MARGIN = 0.05;
+
+  function computeFuzzySimilarity(wantNorm, wantTokens, optNorm, optTokens) {
+    if (!wantNorm || !optNorm) return 0;
+
+    let tokenOverlap = 0;
+    if (wantTokens.size && optTokens.size) {
+      let common = 0;
+      wantTokens.forEach((t) => { if (optTokens.has(t)) common++; });
+      if (common > 0) {
+        tokenOverlap = common / Math.sqrt(wantTokens.size * optTokens.size);
+      }
+    }
+
+    const minLen = Math.min(wantNorm.length, optNorm.length);
+    const maxLen = Math.max(wantNorm.length, optNorm.length);
+    let substrQualifies = false;
+    let substrBonus = 0;
+    if (minLen >= FUZZY_MIN_SUBSTR_LEN && (optNorm.includes(wantNorm) || wantNorm.includes(optNorm))) {
+      const shorterCover = 1.0;
+      const longerCover = minLen / maxLen;
+      if (shorterCover >= FUZZY_MIN_SUBSTR_COVER) {
+        substrQualifies = true;
+        substrBonus = FUZZY_SUBSTR_BONUS + 0.35 * longerCover;
+      }
+    }
+
+    if (tokenOverlap < FUZZY_MIN_TOKEN_OVERLAP && !substrQualifies) return 0;
+    return tokenOverlap + substrBonus;
+  }
+
+  function findFuzzyMatchIndex(targetText, candidates, usedIndices) {
+    const used = usedIndices || new Set();
+    const list = (candidates || []).map((o) => String(o ?? '').trim());
+    if (!list.length) return -1;
+
+    const rawOrig = String(targetText ?? '').trim();
+    if (!rawOrig) return -1;
+    const rawClean = stripQuotesAndStyle(stripTrailingPunct(stripCitationsAndTrailingNoise(stripAnswerPrefixes(stripQuotesAndStyle(rawOrig)))));
+    const want = rawClean || rawOrig;
+    const wantNorm = norm(want);
+    if (!wantNorm) return -1;
+
+    const wantTokens = new Set(wantNorm.split(' ').filter(Boolean));
+    const wantNeg = hasNegation(want);
+    const wantDigits = digitSig(want);
+    const wantSym = symbolSignature(want);
+    const wantOpSym = operatorSignature(wantSym);
+    const wantNumSep = numSepSig(want);
+    const isShort = wantNorm.length <= 4;
+
+    let bestIdx = -1;
+    let bestScore = 0;
+    let runnerUpScore = 0;
+
+    for (let i = 0; i < list.length; i++) {
+      if (used.has(i)) continue;
+      const opt = list[i];
+      if (!opt) continue;
+      const optNorm = norm(opt);
+      if (!optNorm) continue;
+      if (hasNegation(opt) !== wantNeg) continue;
+      if (digitSig(opt) !== wantDigits) continue;
+      const optSym = symbolSignature(opt);
+      if (isShort ? optSym !== wantSym : (operatorSignature(optSym) !== wantOpSym || numSepSig(opt) !== wantNumSep)) continue;
+
+      const optTokens = new Set(optNorm.split(' ').filter(Boolean));
+      const score = computeFuzzySimilarity(wantNorm, wantTokens, optNorm, optTokens);
+      if (score <= 0) continue;
+
+      if (score > bestScore) {
+        runnerUpScore = bestScore;
+        bestScore = score;
+        bestIdx = i;
+      } else if (score > runnerUpScore) {
+        runnerUpScore = score;
+      }
+    }
+
+    if (bestIdx < 0) return -1;
+    if (runnerUpScore > 0 && bestScore - runnerUpScore < FUZZY_AMBIGUITY_MARGIN) return -1;
+    return bestIdx;
+  }
+
   function splitCommaSafe(line) {
     // Protect both Indian (1,27,500) and Western (1,000,000) tight digit grouping,
     // while always splitting on semicolons or commas touched by whitespace.
@@ -1259,7 +1397,8 @@
         }
         for (const pr of unmatchedRaw) {
           if (matchesAnyUsedExact(pr.left, rowTexts, usedRows)) continue;
-          const fuzzyRow = findBestOptionIndex(pr.left, rowTexts, usedRows);
+          let fuzzyRow = findBestOptionIndex(pr.left, rowTexts, usedRows);
+          if (fuzzyRow < 0) fuzzyRow = findFuzzyMatchIndex(pr.left, rowTexts, usedRows);
           if (fuzzyRow >= 0) {
             usedRows.add(fuzzyRow);
             matchedRows.push({ rowIdx: fuzzyRow, right: pr.right });
@@ -1286,14 +1425,15 @@
           if (matchesAnyUsedExact(item.right, optTexts, usedOpts)) {
             throw new Error(`Duplicate option "${item.right}" for row "${rowTexts[item.rowIdx]}"`);
           }
-          const optIdx = findBestOptionIndex(item.right, optTexts, usedOpts);
-          if (optIdx < 0) throw new Error(`Could not match option "${item.right}" for row "${rowTexts[item.rowIdx]}"`);
-          usedOpts.add(optIdx);
+          let matchedOptIdx = findBestOptionIndex(item.right, optTexts, usedOpts);
+          if (matchedOptIdx < 0) matchedOptIdx = findFuzzyMatchIndex(item.right, optTexts, usedOpts);
+          if (matchedOptIdx < 0) throw new Error(`Could not match option "${item.right}" for row "${rowTexts[item.rowIdx]}"`);
+          usedOpts.add(matchedOptIdx);
           pairs[item.rowIdx] = {
             rowIndex: item.rowIdx,
             rowText: rowTexts[item.rowIdx],
-            optionIndex: optIdx,
-            optionText: optTexts[optIdx]
+            optionIndex: matchedOptIdx,
+            optionText: optTexts[matchedOptIdx]
           };
         }
       }
@@ -1343,10 +1483,11 @@
             if (matchesAnyUsedExact(slice[r], optTexts, usedOpts)) {
               throw new Error(`Duplicate option "${slice[r]}" for row "${rowTexts[r]}"`);
             }
-            const optIdx = findBestOptionIndex(slice[r], optTexts, usedOpts);
-            if (optIdx >= 0) {
-              usedOpts.add(optIdx);
-              pairs[r] = { rowIndex: r, rowText: rowTexts[r], optionIndex: optIdx, optionText: optTexts[optIdx] };
+            let matchedOptIdx = findBestOptionIndex(slice[r], optTexts, usedOpts);
+            if (matchedOptIdx < 0) matchedOptIdx = findFuzzyMatchIndex(slice[r], optTexts, usedOpts);
+            if (matchedOptIdx >= 0) {
+              usedOpts.add(matchedOptIdx);
+              pairs[r] = { rowIndex: r, rowText: rowTexts[r], optionIndex: matchedOptIdx, optionText: optTexts[matchedOptIdx] };
             }
           }
         }
@@ -1606,6 +1747,7 @@
     countBlanksInQuestion,
     formatPrompt,
     buildRetryPrompt,
+    buildMasterPrompt,
     stripCodeFence,
     findBestOptionIndex,
     parseAnswer
