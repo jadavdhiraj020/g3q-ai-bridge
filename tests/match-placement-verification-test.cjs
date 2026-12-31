@@ -23,6 +23,7 @@ async function rejectsWrongPlacementBeforeSubmit() {
       ? { opt: { isSelected: true }, drop: { x: 10, y: 20, inView: true, remainingDrops: 1 } }
       : fn.name === 'inspectMatchPlacement' ? 'mismatch' : null,
     cdpClick: async (_tab, x, y) => clicks.push([x, y]),
+    ensureDebugger: async () => {},
     createTabWatch: () => ({ promise: Promise.resolve({ state: 'ready' }), cancel() {} }),
     watchInTab: async () => true, emitStatus: async () => {}
   };

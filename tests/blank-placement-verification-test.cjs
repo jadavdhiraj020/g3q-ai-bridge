@@ -23,6 +23,7 @@ async function stopsBeforeSubmit() {
       : fn.name === 'captureBlankPlacement' ? { kind: 'ordinal', index: 0, count: 1 }
       : fn.name === 'inspectBlankPlacement' ? 'mismatch' : null,
     cdpClick: async (_tab, x, y) => clicks.push([x, y]),
+    ensureDebugger: async () => {},
     createTabWatch: () => ({ promise: Promise.resolve({ state: 'ready' }), cancel() {} }),
     watchInTab: async () => 'filled', emitStatus: async () => {}
   };
