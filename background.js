@@ -3182,9 +3182,6 @@ async function restartAutoOnTab(candidateTabId) {
   debuggerCanceled = false;
   lastHandledByTab.delete(quizTabId);
   pendingByTab.delete(quizTabId);
-  if (submittedQuestionByTab.delete(quizTabId) && hasSessionStorage()) {
-    chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) }).catch(() => {});
-  }
   if (busy) stopActiveAiIfOpen();
   if (!settings.enabled) {
     await saveSettings({ enabled: true }, { skipCheck: true });
@@ -3206,6 +3203,19 @@ async function restartAutoOnTab(candidateTabId) {
   if (!q) {
     await emitStatus({ step: 'error', text: 'No question found', error: 'Open an active quiz question (or press F5) and press Restart (Alt+Shift+R).', progress: '', qType: '', startedAt: null, frozenMs: null }, quizTabId);
     return { ok: false, error: 'Open an active quiz question (or press F5) and press Restart (Alt+Shift+R).' };
+  }
+  // Protect against duplicate submit if Restart is pressed right after a question already answered.
+  if (submittedQuestionByTab.get(quizTabId) === q.signature && typeof execInTab === 'function' && typeof getNextOrAdvanceState === 'function') {
+    try {
+      const nextState = await execInTab(quizTabId, getNextOrAdvanceState, [q?.questionNumber?.current ?? null]);
+      if (nextState && (nextState.state === 'next' || nextState.state === 'result')) {
+        await emitStatus({ step: 'done', text: nextState.state === 'result' ? 'Quiz complete!' : 'Already answered — click Next.', error: '', progress: questionProgress(q), qType: q.type, startedAt: null, frozenMs: null }, quizTabId);
+        return { ok: true, skippedAlreadyAnswered: true };
+      }
+    } catch {}
+  }
+  if (submittedQuestionByTab.delete(quizTabId) && hasSessionStorage()) {
+    chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) }).catch(() => {});
   }
   lastQuestionByTab.set(quizTabId, q);
   await waitForBusyClear(1500);

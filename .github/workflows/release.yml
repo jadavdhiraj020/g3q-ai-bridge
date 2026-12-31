@@ -23,6 +23,7 @@ jobs:
           node tests/cancellation-safety-test.cjs
           node tests/delay-cancellation-test.cjs
           node tests/enter-draft-safety-test.cjs
+          node tests/fuzzy-master-prompt-test.cjs
           node tests/live-parser-bugs-test.cjs
           node tests/parser-speed-safety-test.cjs
           node tests/prewarm-ai-tab-test.cjs

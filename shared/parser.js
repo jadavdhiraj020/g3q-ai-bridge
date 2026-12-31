@@ -798,7 +798,7 @@
     // 4. Word-boundary, negation-safe & operator-symbol-safe containment match
     let bestIdx = -1;
     let bestScore = 0;
-    let tied = false;
+    let secondBestScore = 0;
     const isShort = wantedNorm.length <= 4;
     const wantWords = new Set(wantedNorm.split(' ').filter(Boolean));
     const wantWordsArr = [...wantWords];
@@ -820,22 +820,23 @@
         const minRatio = isShort ? 0.70 : 0.45;
         if (ratio >= minRatio) {
           if (ratio > bestScore + 1e-9) {
+            secondBestScore = bestScore;
             bestScore = ratio;
             bestIdx = i;
-            tied = false;
-          } else if (Math.abs(ratio - bestScore) <= 1e-9) {
-            tied = true;
+          } else if (ratio > secondBestScore) {
+            secondBestScore = ratio;
           }
         }
       }
     }
-    if (bestIdx >= 0 && !tied) return bestIdx;
-    if (tied) return -1;
+    const subAmbiguous = bestIdx >= 0 && secondBestScore > 0 && (bestScore - secondBestScore) < 0.05;
+    if (bestIdx >= 0 && !subAmbiguous) return bestIdx;
+    if (subAmbiguous) return -1;
 
     // 5. Fallback: token overlap (reset score cleanly; reject ambiguous exact ties!)
     bestIdx = -1;
     bestScore = 0;
-    tied = false;
+    let tied = false;
     for (let i = 0; i < list.length; i++) {
       if (used.has(i)) continue;
       const optNorm = meta[i].norm;
