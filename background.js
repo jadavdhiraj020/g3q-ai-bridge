@@ -2043,7 +2043,9 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       }
       if (shouldStop()) { preNextWatchHandle?.cancel(); return; }
       submittedQuestionByTab.set(tabId, question.signature);
-      if (hasSessionStorage()) chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) }).catch(() => {});
+      // Persist the uncertainty marker before clicking, so a restarted worker
+      // cannot mistake an in-flight submit for a safe retry.
+      if (hasSessionStorage()) await chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) });
       if (shouldStop()) { preNextWatchHandle?.cancel(); return; }
       await cdpClick(tabId, submitPos.x, submitPos.y);
       submitMs = Date.now() - submitStartedAt;

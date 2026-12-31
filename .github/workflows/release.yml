@@ -37,6 +37,7 @@ jobs:
           node tests/r3-repro-verify.cjs
           node tests/stress-test-parser.cjs
           node tests/submit-safety-test.cjs
+          node tests/submission-persistence-test.cjs
           node tests/transport-safety-test.cjs
           node tests/worker-reload-test.cjs
 
