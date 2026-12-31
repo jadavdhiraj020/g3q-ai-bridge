@@ -3160,13 +3160,6 @@ function watchInTab(tabId, mode, arg, timeoutMs, shouldStop) {
 
 async function waitForTabComplete(tabId, timeoutMs = 10000, isCancelled = null) {
   if (isCancelled && isCancelled()) return false;
-  try {
-    const initial = await chrome.tabs.get(tabId);
-    if (!initial || initial.discarded) return false;
-    if (initial.status === 'complete' && !initial.pendingUrl) return true;
-  } catch {
-    return false;
-  }
   return await new Promise((resolve) => {
     let settled = false;
     const finish = (val) => {
@@ -3180,7 +3173,7 @@ async function waitForTabComplete(tabId, timeoutMs = 10000, isCancelled = null) 
     };
     const onUpd = (id, info, tab) => {
       if (id !== tabId) return;
-      if (info.status === 'complete' && (!tab || !tab.discarded)) finish(true);
+      if (info.status === 'complete' && !tab?.discarded && !tab?.pendingUrl) finish(!isCancelled?.());
     };
     const onRem = (id) => { if (id === tabId) finish(false); };
     const cancelTick = setInterval(() => {
@@ -3189,6 +3182,12 @@ async function waitForTabComplete(tabId, timeoutMs = 10000, isCancelled = null) 
     const timer = setTimeout(() => finish(false), timeoutMs);
     chrome.tabs.onUpdated.addListener(onUpd);
     chrome.tabs.onRemoved.addListener(onRem);
+    // Subscribe first so a load completing during tabs.get cannot be missed.
+    chrome.tabs.get(tabId).then(tab => {
+      if (settled) return;
+      if (!tab || tab.discarded || isCancelled?.()) finish(false);
+      else if (tab.status === 'complete' && !tab.pendingUrl) finish(true);
+    }).catch(() => finish(false));
   });
 }
 
@@ -3222,9 +3221,13 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
           throw uncertain;
         }
         if (!isTransientSendErr(msg) || tryIdx >= 2) throw err;
-        await waitForTabComplete(aiTabId, 6000, isCancelled);
+        const ready = await waitForTabComplete(aiTabId, 6000, isCancelled);
         throwIfCancelled();
         const target = await chrome.tabs.get(aiTabId);
+        throwIfCancelled();
+        if (!ready || target.pendingUrl || target.status !== 'complete') {
+          throw Object.assign(new Error('AI input box not found while loading.'), { retryable: payload.type === askType });
+        }
         if (target.discarded) {
           const e = new Error('That tab went to sleep — open the tab to wake it.');
           e.retryable = false;
@@ -3402,12 +3405,15 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
       }
       needsRefresh = true;
     } else if (aiTab.status === 'loading' || aiTab.pendingUrl) {
-      await waitForTabComplete(aiTab.id, 10000, isCancelled);
+      if (!await waitForTabComplete(aiTab.id, 10000, isCancelled)) {
+        if (isCancelled?.()) throw Object.assign(new Error('Cancelled'), { cancelled: true });
+        throw Object.assign(new Error('AI input box not found while loading.'), { retryable: true });
+      }
       needsRefresh = true;
     }
     if (isCancelled?.()) throw Object.assign(new Error('Cancelled'), { cancelled: true });
     const currentTab = needsRefresh ? await chrome.tabs.get(aiTab.id) : aiTab;
-    if (currentTab.pendingUrl || !P.scoreTabForProvider(currentTab.url, info.id, customAiUrl)) {
+    if (currentTab.discarded || currentTab.status === 'loading' || currentTab.pendingUrl || !P.scoreTabForProvider(currentTab.url, info.id, customAiUrl)) {
       throw new Error('AI tab changed or requires sign-in. Check the tab and retry.');
     }
     const primeKey = getMasterPromptKey(currentTab.url);
