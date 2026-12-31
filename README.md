@@ -150,6 +150,8 @@ node tests/browser-bridge-test.cjs --clipboard  # HUD Copy and Fill, writes the 
 node tests/browser-providers-test.cjs  # six other AI adapters
 node tests/provider-multiple-blocks-browser-test.cjs # multiple blocks in Google and ChatGPT mock pages
 node tests/quiz-identity-test.cjs      # reused counter with changed choices
+node tests/match-placement-verification-test.cjs # detect a mismatched visible Match slot
+node tests/blank-placement-verification-test.cjs # detect a mismatched identifiable blank
 node tests/popup-automation-test.cjs   # submission settings and pause
 node tests/popup-provider-pending-test.cjs
 node tests/r2-hardening-checks.cjs

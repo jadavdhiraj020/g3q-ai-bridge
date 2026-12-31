@@ -1379,6 +1379,73 @@ function getNextOrAdvanceState(expectedQNum) {
   return null;
 }
 
+// Verify only when the same visible row and a recognisable drop slot can be
+// identified after the DOM update. Unknown layouts keep the existing checks.
+function inspectMatchPlacement(x, y, rowText, optionText, options) {
+  const clean = (s) => String(s || '').normalize('NFC').replace(/[\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+  const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←\u2713\u2714\u25B6\u25BC\u2B05-\u2B07\uFE0F]+$/g, '').trim();
+  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((el) => el.offsetParent !== null);
+  const target = document.elementFromPoint(x, y)?.closest('button');
+  if (!card || !target || !card.contains(target) || target.offsetParent === null ||
+      !(target.classList.contains('drop-slot') || target.hasAttribute('data-drop'))) return 'unknown';
+  const labels = [...card.querySelectorAll('div, span, p, label, td, th, li, dt, dd')].filter((el) =>
+    el.offsetParent !== null && !el.closest('button, [aria-hidden="true"], [role="status"], .feedback, [data-feedback]') &&
+    !el.querySelector('button') && clean(el.innerText || el.textContent) === clean(rowText));
+  const leafLabels = labels.filter((el) => !labels.some((other) => other !== el && el.contains(other)));
+  if (leafLabels.length !== 1) return 'unknown';
+  const labelRect = leafLabels[0].getBoundingClientRect();
+  const targetRect = target.getBoundingClientRect();
+  const distance = Math.abs((labelRect.top + labelRect.height / 2) - (targetRect.top + targetRect.height / 2));
+  // A nearby row is not evidence for this row. Require the centers to align
+  // within the smaller element's height before drawing a conclusion.
+  const maxDistance = Math.max(5, Math.min(labelRect.height, targetRect.height) * 0.65);
+  if (labelRect.right > targetRect.left + 8 || distance > maxDistance) return 'unknown';
+  const actual = stripIcon(target.innerText || target.textContent);
+  if (actual === stripIcon(optionText)) return 'verified';
+  if (/^(?:drop\s*here|અહીં\s*(?:મૂકો|ડ્રોપ\s*કરો)|यहा[ँं]\s*(?:छोड़ें|डालें|रखें))$/i.test(actual) ||
+      (Array.isArray(options) && options.some((option) => stripIcon(option) === actual))) return 'mismatch';
+  return 'unknown';
+}
+
+function captureBlankPlacement(x, y, blankNumber) {
+  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((el) => el.offsetParent !== null);
+  const target = document.elementFromPoint(x, y)?.closest('button');
+  if (!card || !target || !card.contains(target) || target.offsetParent === null) return null;
+  const text = String(target.innerText || target.textContent || '').replace(/[૦-૯]/g, c => String(c.charCodeAt(0) - 0x0ae6)).replace(/[०-९]/g, c => String(c.charCodeAt(0) - 0x0966)).trim();
+  const placeholder = text.match(/^_+\s*(\d+)$/);
+  if (!placeholder) return null;
+  if (Number(placeholder[1]) !== Number(blankNumber)) return { kind: 'wrong-target' };
+  const buttons = [...card.querySelectorAll('button')];
+  if (target.id && buttons.filter((el) => el.id === target.id).length === 1) return { kind: 'id', value: target.id };
+  const dataBlank = target.getAttribute('data-blank');
+  if (dataBlank !== null && buttons.filter((el) => el.getAttribute('data-blank') === dataBlank).length === 1) return { kind: 'data', value: dataBlank };
+  if (target.classList.contains('blank-btn')) {
+    const blanks = [...card.querySelectorAll('button.blank-btn')];
+    return { kind: 'ordinal', index: blanks.indexOf(target), count: blanks.length };
+  }
+  return null;
+}
+
+function inspectBlankPlacement(identity, optionText, options) {
+  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((el) => el.offsetParent !== null);
+  if (!card || !identity) return 'unknown';
+  const buttons = [...card.querySelectorAll('button')];
+  let matches = [];
+  if (identity.kind === 'id') matches = buttons.filter((el) => el.id === identity.value);
+  else if (identity.kind === 'data') matches = buttons.filter((el) => el.getAttribute('data-blank') === identity.value);
+  else if (identity.kind === 'ordinal') {
+    const blanks = [...card.querySelectorAll('button.blank-btn')];
+    if (blanks.length !== identity.count) return 'unknown';
+    matches = [blanks[identity.index]].filter(Boolean);
+  }
+  if (matches.length !== 1 || matches[0].offsetParent === null) return 'unknown';
+  const clean = (s) => String(s || '').normalize('NFC').replace(/[\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim().replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←\u2713\u2714\u25B6\u25BC\u2B05-\u2B07\uFE0F]+$/g, '').trim();
+  const actual = clean(matches[0].innerText || matches[0].textContent);
+  if (actual === clean(optionText)) return 'verified';
+  if (/^_+\s*[\d૦-૯०-९]+$/.test(actual) || (Array.isArray(options) && options.some((option) => clean(option) === actual))) return 'mismatch';
+  return 'unknown';
+}
+
 function getReorderIds(withPositions = false, withMeta = false) {
   const sample = () => {
     const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
@@ -1573,9 +1640,13 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     seenFillBlanks: new Set(),
     completedPairs: new Set(),
     lastPairBeforeDrops: new Map(),
+    lastPairTargets: new Map(),
+    lastBlankTargets: new Map(),
     pickClicked: false,
     submitted: false
   };
+  if (!state.lastPairTargets) state.lastPairTargets = new Map();
+  if (!state.lastBlankTargets) state.lastBlankTargets = new Map();
   const shouldStop = () => debuggerCanceled || runId !== autoRunId ||
     (isAuto && (!settings.enabled || !isAutoMode())) ||
     (lastQuestionByTab.has(tabId) && lastQuestionByTab.get(tabId)?.signature !== question.signature);
@@ -1671,6 +1742,10 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
             }
             blankTarget = br;
           }
+          const identity = await execInTab(tabId, captureBlankPlacement, [blankTarget.x, blankTarget.y, p.blankNumber]);
+          if (shouldStop()) { preSubmitWatchHandle?.cancel(); await stopBail('Paused'); return; }
+          if (identity?.kind === 'wrong-target') throw new Error('Blank placement target changed. Review the quiz before retrying.');
+          if (identity) state.lastBlankTargets.set(p.blankNumber, identity);
           if (isLastFill) startEarlySubmitWatch();
           await cdpClick(tabId, blankTarget.x, blankTarget.y);
         } else {
@@ -1699,6 +1774,10 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           if (!blankRes || blankRes.state !== 'ready') {
             throw new Error(`Blank slot "___ ${p.blankNumber}" not ready`);
           }
+          const identity = await execInTab(tabId, captureBlankPlacement, [blankRes.x, blankRes.y, p.blankNumber]);
+          if (shouldStop()) { preSubmitWatchHandle?.cancel(); await stopBail('Paused'); return; }
+          if (identity?.kind === 'wrong-target') throw new Error('Blank placement target changed. Review the quiz before retrying.');
+          if (identity) state.lastBlankTargets.set(p.blankNumber, identity);
           if (isLastFill) startEarlySubmitWatch();
           await cdpClick(tabId, blankRes.x, blankRes.y);
         }
@@ -1709,6 +1788,12 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       }
       if (shouldStop()) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
       if (!filled) throw new Error(`Blank slot "___ ${p.blankNumber}" stayed empty after clicking "${p.optionText}".`);
+      const identity = state.lastBlankTargets.get(p.blankNumber);
+      if (identity) {
+        const outcome = await execInTab(tabId, inspectBlankPlacement, [identity, p.optionText, question.options]);
+        if (shouldStop()) { preSubmitWatchHandle?.cancel(); await stopBail('Paused'); return; }
+        if (outcome === 'mismatch') throw new Error(`Blank placement for "${p.optionText}" changed. Review the quiz before retrying.`);
+      }
       state.completedFills.add(p.blankNumber);
     }
   } else if (parsed.type === 'match') {
@@ -1756,6 +1841,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
             dropTarget = freshDrop;
           }
           if (isLastPair) startEarlySubmitWatch();
+          state.lastPairTargets.set(pairKey, { x: dropTarget.x, y: dropTarget.y });
           await cdpClick(tabId, dropTarget.x, dropTarget.y);
         } else {
           // Verify late render didn't already decrement empty drops before touching any chip
@@ -1787,6 +1873,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
             state.lastPairBeforeDrops.set(pairKey, beforeDrops);
           }
           if (isLastPair) startEarlySubmitWatch();
+          state.lastPairTargets.set(pairKey, { x: dropPos.x, y: dropPos.y });
           await cdpClick(tabId, dropPos.x, dropPos.y);
         }
 
@@ -1795,6 +1882,12 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       }
       if (shouldStop()) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
       if (!placed) throw new Error(`Match row "${pair.rowText}" did not accept "${pair.optionText}".`);
+      const point = state.lastPairTargets.get(pairKey);
+      if (point) {
+        const outcome = await execInTab(tabId, inspectMatchPlacement, [point.x, point.y, pair.rowText, pair.optionText, question.options]);
+        if (shouldStop()) { preSubmitWatchHandle?.cancel(); await stopBail('Paused'); return; }
+        if (outcome === 'mismatch') throw new Error(`Match placement for "${pair.rowText}" changed. Review the quiz before retrying.`);
+      }
       state.completedPairs.add(pairKey);
     }
   } else if (parsed.type === 'order') {

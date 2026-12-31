@@ -53,6 +53,8 @@ jobs:
         run: |
           npm install --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.57.0
           node tests/quiz-identity-test.cjs
+          node tests/match-placement-verification-test.cjs
+          node tests/blank-placement-verification-test.cjs
           node tests/popup-automation-test.cjs
           node tests/popup-provider-pending-test.cjs
           node tests/browser-providers-test.cjs
