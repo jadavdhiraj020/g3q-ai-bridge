@@ -267,7 +267,7 @@
       const prevPrevVal = parts.length >= 3 ? P.toAsciiDigits(parts[parts.length - 3].val) : '';
       // Unstyled list badges follow complete sentences, including years.
       // Preserve split decimals unless every row has a separate position number.
-      if (/\d[.,]$/.test(prevVal) && !/\s(?:19|20)\d{2}\.$/.test(prevVal)) return true;
+      if (/\d[.,]$/.test(prevVal) && !/\s\d{3,4}\.$/.test(prevVal)) return true;
       if ((prevVal === '.' || prevVal === ',') && parts.length >= 3 && /\d$/.test(prevPrevVal)) return true;
       if (!lastHasBadgeClass && /^\d+$/.test(P.toAsciiDigits(last.val)) && REORDER_NUM_LABEL_RE.test(prev.val)) return true;
       return false;
@@ -1362,13 +1362,19 @@
     const btns = document.querySelectorAll('button');
     let hasNextOrResult = false;
     let hasResultBtn = false;
+    let hasModalResultBtn = false;
+    let hasCardResultBtn = false;
     for (let i = 0; i < btns.length; i++) {
       const b = btns[i];
       if (!isVisible(b)) continue;
       const label = cleanText(P.stripTrailingIconText(getText(b)));
       if (NEXT_OR_RESULT_BTN_RE.test(label)) {
         hasNextOrResult = true;
-        if (RESULT_BTN_UI_RE.test(label)) hasResultBtn = true;
+        const enabled = !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+        if (RESULT_BTN_UI_RE.test(label) && enabled) {
+          if (b.closest('[data-quiz-question-card]')) hasCardResultBtn = true;
+          else hasModalResultBtn = true;
+        }
       }
     }
     if (!hasNextOrResult && !ANSWER_FEEDBACK_HINT_RE.test(getText(document.body).slice(0, 4000))) {
@@ -1387,6 +1393,7 @@
       if (INCORRECT_BADGE_RE.test(txt)) { result = 'incorrect'; break; }
       if (CORRECT_BADGE_RE.test(txt)) { result = 'correct'; }
     }
+    hasResultBtn = hasModalResultBtn || (hasCardResultBtn && !!result);
     return { result, hasResultBtn };
   };
 
@@ -1438,7 +1445,7 @@
           updateStatus({ result: fb.result, scoreCorrect, scoreIncorrect });
         }
       }
-      if (fb.hasResultBtn && statusObj.step === 'checking' && /Loading next|Opening result/i.test(statusObj.text || '')) {
+      if (fb.hasResultBtn && fb.result && statusObj.step === 'checking' && /Loading next|Opening result/i.test(statusObj.text || '')) {
         if (!resultModalSeenAt) {
           resultModalSeenAt = Date.now();
         } else if (Date.now() - resultModalSeenAt >= 2500) {

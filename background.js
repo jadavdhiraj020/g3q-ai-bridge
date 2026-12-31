@@ -8,6 +8,7 @@ const DEFAULT_SETTINGS = {
   autoCopy: true,
   autoSubmit: true,
   autoNext: true,
+  doubleCheck: false,
   delaySec: 0
 };
 
@@ -447,6 +448,7 @@ function sanitizeSettings(raw, fallback = DEFAULT_SETTINGS) {
   if (typeof raw.autoCopy === 'boolean') out.autoCopy = raw.autoCopy;
   if (typeof raw.autoSubmit === 'boolean') out.autoSubmit = raw.autoSubmit;
   if (typeof raw.autoNext === 'boolean') out.autoNext = raw.autoNext;
+  if (typeof raw.doubleCheck === 'boolean') out.doubleCheck = raw.doubleCheck;
   if (raw.delaySec !== undefined && raw.delaySec !== null && raw.delaySec !== '') {
     const n = Number(raw.delaySec);
     if (Number.isFinite(n)) out.delaySec = Math.max(0, Math.min(60, n));
@@ -3337,7 +3339,7 @@ async function handleAutoQuestion(tabId, question) {
           question.options?.length && question.options.every(x => /%|percent/i.test(x));
         const numericClaim = qType === 'True/False' && /[0-9૦-૯०-९]/.test(question.question);
         const isTrickyType = numericClaim || datedShare || qType === 'Fill in the blank' || qType === 'Match' || qType === 'Reorder';
-        if (isTrickyType && typeof self.G3QBridgeParser?.buildVerifyPrompt === 'function' && settings.doubleCheck !== false) {
+        if (isTrickyType && typeof self.G3QBridgeParser?.buildVerifyPrompt === 'function' && settings.doubleCheck === true) {
           if (lastQuestionByTab.get(tabId)?.signature !== question.signature) {
             if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
             return;
