@@ -53,12 +53,13 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
     assert.deepEqual(checks, [false, true, true]);
     await page.evaluate(() => {
       document.querySelector('[data-quiz-question-card]').innerHTML =
-        '<h2>Order these</h2><ul><li data-item-id="a">Alpha</li><li data-item-id="b">Beta</li></ul><button>Submit</button>';
+        '<h2>Order these</h2><ul><li data-item-id="a">Alpha 2026.<em class="badge">1</em></li><li data-item-id="b">Beta<em class="badge">2</em></li></ul><button>Submit</button>';
     });
     await page.waitForFunction(() => questions.at(-1).type === 'Reorder');
     await page.evaluate(() => {
       const ul = document.querySelector('ul');
       ul.append(ul.firstElementChild);
+      ul.querySelectorAll('em').forEach((badge, index) => { badge.textContent = index + 1; });
     });
     await page.waitForTimeout(100);
     assert.equal(await page.evaluate(() => questions.length), 4, 'drag keeps original identity');

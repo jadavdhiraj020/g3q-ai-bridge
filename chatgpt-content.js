@@ -991,6 +991,19 @@
 
   const waitForNewAnswer = async (snap, requestId, timeoutMs = 45000) => {
     const started = Date.now();
+    // Allow a visibly active reply one grace period without sending again.
+    let deadline = started + timeoutMs;
+    let extended = false;
+    const expired = () => {
+      if (Date.now() < deadline) return false;
+      if (!getStopButton()) return true;
+      if (extended || Date.now() >= deadline + Math.min(timeoutMs, 30000)) {
+        throw Object.assign(new Error('AI is still replying. Check the chat before retrying.'), { retryable: false });
+      }
+      extended = true;
+      deadline += Math.min(timeoutMs, 30000);
+      return Date.now() >= deadline;
+    };
     let candidate = '';
     let stableSince = 0;
     let lastRawSig = '';
@@ -1008,7 +1021,7 @@
     });
 
     try {
-      while (Date.now() - started < timeoutMs) {
+      while (!expired()) {
         checkNotCancelled(requestId);
 
         if (isConversationNavigated(snap)) {

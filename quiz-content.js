@@ -251,7 +251,8 @@
       );
     };
     const isTrailNumContinue = (parts, lastHasBadgeClass) => {
-      if (parts.length < 2) return false;
+      // A separate position badge after a year ("2026.") is not a decimal.
+      if (parts.length < 2 || lastHasBadgeClass) return false;
       const last = parts[parts.length - 1];
       const prev = parts[parts.length - 2];
       const prevVal = P.toAsciiDigits(prev.val);

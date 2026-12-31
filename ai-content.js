@@ -1467,6 +1467,19 @@
     const hostKind = getHostKind();
     let conversationKey = getConversationKey(snap.beforeUrl, hostKind);
     const started = Date.now();
+    // Allow a visibly active reply one grace period without sending again.
+    let deadline = started + timeoutMs;
+    let extended = false;
+    const expired = () => {
+      if (Date.now() < deadline) return false;
+      if (!getStopButton()) return true;
+      if (extended || Date.now() >= deadline + Math.min(timeoutMs, 30000)) {
+        throw Object.assign(new Error('AI is still replying. Check the chat before retrying.'), { retryable: false });
+      }
+      extended = true;
+      deadline += Math.min(timeoutMs, 30000);
+      return Date.now() >= deadline;
+    };
     let candidate = '';
     let stableSince = 0;
     let lastSeenEl = null;
@@ -1484,7 +1497,7 @@
 
     try {
       while (true) {
-        const timedOut = Date.now() - started >= timeoutMs;
+        const timedOut = expired();
         if (timedOut && finalPassDone) break;
         if (timedOut) finalPassDone = true;
         checkNotCancelled(requestId);

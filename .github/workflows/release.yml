@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  checks:
     if: github.event.deleted != true && github.ref_type == 'branch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -34,6 +34,28 @@ jobs:
           node tests/transport-safety-test.cjs
           node tests/worker-reload-test.cjs
 
+      - name: Run controlled browser regressions
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+        run: |
+          npm install --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.57.0
+          node tests/quiz-identity-test.cjs
+          node tests/popup-automation-test.cjs
+          node tests/popup-provider-pending-test.cjs
+          node tests/browser-providers-test.cjs
+          node tests/browser-bridge-test.cjs
+          node tests/browser-bridge-test.cjs --clipboard
+
+  release:
+    needs: checks
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Package and check extension
         shell: bash
         run: |

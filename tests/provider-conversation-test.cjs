@@ -44,3 +44,24 @@ async function check(kind, before, locations, expected) {
   await check('google-ai', 'https://www.google.com/search?udm=50', ['https://www.google.com/search?udm=50', 'https://www.google.com/search?q=changed&udm=50'], /test complete/);
   console.log('Provider conversation checks passed');
 })().catch((err) => { console.error(err); process.exitCode = 1; });
+
+// A still-streaming reply gets one bounded extension, never a second send.
+for (const file of ['ai-content.js', 'chatgpt-content.js']) {
+  const src = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+  const start = src.indexOf('    let deadline =', src.indexOf('  const waitForNewAnswer ='));
+  const end = src.indexOf('\n    };', start);
+  assert(start > 0 && end > start);
+  let now = 0;
+  let active = false;
+  const expired = vm.runInNewContext(src.slice(start, end + 7) + '\nexpired', {
+    started: 0, timeoutMs: 45000, Date: { now: () => now }, getStopButton: () => active
+  });
+  now = 45000;
+  assert.equal(expired(), true);
+  active = true;
+  assert.equal(expired(), false);
+  now = 74999;
+  assert.equal(expired(), false);
+  now = 75000;
+  assert.throws(expired, err => err.retryable === false && /still replying/.test(err.message));
+}
