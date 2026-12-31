@@ -310,6 +310,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   detachPromises.delete(tabId);
   lastHandledByTab.delete(tabId);
   lastQuizPathByTab.delete(tabId);
+  practiceKeys.delete(tabId);
   lastQuestionByTab.delete(tabId);
   rememberedReorderModeByTab.delete(tabId);
   if (tabId === activeRunTabId) {
@@ -2084,7 +2085,12 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           const goalIdx = getReorderInsertIndex(cur, itemId, anchored, wantRank);
           if (curIdx === goalIdx) break;
           const stepIdx = curIdx > goalIdx ? curIdx - 1 : curIdx + 1;
-          const adj = await tryDragStrategies(itemId, stepIdx, adjStrategies);
+          let adj = await tryDragStrategies(itemId, stepIdx, adjStrategies);
+          // A long row can refuse an upward drag in a narrow viewport. The
+          // opposite adjacent drag performs the same swap. Re-read after each.
+          if (!adj.moved && !adj.stopped && cur[curIdx] === itemId && cur[stepIdx]) {
+            adj = await tryDragStrategies(cur[stepIdx], curIdx, adjStrategies);
+          }
           if (adj.stopped) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
           if (!adj.moved) break;
           passMoved = true;
@@ -2221,7 +2227,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       throw err;
     }
     state.submitted = true;
-    emitStatus({ step: 'checking', text: 'Checking answer…', error: '', aiMs, fillMs }, tabId);
+    emitStatus({ step: 'checking', text: 'Waiting for quiz result…', error: '', aiMs, fillMs }, tabId);
     // Pre-warm the AI tab while the quiz grades the current answer so the next question starts immediately.
     if (typeof prewarmAiTab === 'function') prewarmAiTab(getActiveProviderId(), settings.customAiUrl).catch(() => {});
   }
@@ -2258,6 +2264,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     emitStatus({ step: 'idle', text: 'Loading next…', error: '', startedAt: null, frozenMs: null, aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
     return;
   }
+  if (isAuto && nextRes.practiceAnswer !== undefined) rememberPracticeKey(tabId, question, nextRes.practiceAnswer, nextRes.gradedCorrect ? parsed : null);
   const isResultBtn = /^(?:view\s*result|see\s*result|પરિણામ\s*જુઓ|પરિણામ|परिणाम\s*देखें|परिणाम)$/i.test(String(nextRes.label || '').trim());
   await cdpClick(tabId, nextRes.x, nextRes.y);
   const totalMs = Date.now() - questionStartedAt;
@@ -2285,7 +2292,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       emitStatus({ step: 'done', text: 'Quiz complete!', error: '', startedAt: null, frozenMs: totalMs, aiMs }, tabId);
       return;
     }
-    if (retryNext && retryNext.state === 'next' && !superseded && !shouldStop() && lastQuestionByTab.get(tabId)?.signature === question.signature) {
+    if (retryNext && retryNext.state === 'next' && retryNext.label === nextRes.label && !superseded && !shouldStop() && lastQuestionByTab.get(tabId)?.signature === question.signature) {
       await cdpClick(tabId, retryNext.x, retryNext.y);
       // Confirm retry click resolved; never leave the timer spinning indefinitely on Loading next…
       let retrySuperseded = false;
@@ -2454,6 +2461,8 @@ function watchQuizCondition(mode, arg, timeoutMs, waitId) {
   let lastSubState = 'missing';
   let lastBlankState = null;
   let lastScrolledNext = null;
+  const startedWatching = Date.now();
+  const resultRe = /^(?:view\s*result|see\s*result|પરિણામ\s*જુઓ|પરિણામ|परिणाम\s*देखें|परिणाम)$/i;
 
   const evalOnce = () => {
     const card = visibleCard();
@@ -2477,10 +2486,22 @@ function watchQuizCondition(mode, arg, timeoutMs, waitId) {
       const hasNext = [...document.querySelectorAll('button')].some((b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && nextRe.test(stripIcon(b.innerText)));
       return { state: 'ready', x: r.left + r.width / 2, y: r.top + r.height / 2, hasNext };
     }
-    const scope = card || document;
-    let nextEl = [...scope.querySelectorAll('button')].find((b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && nextRe.test(stripIcon(b.innerText)));
-    if (!nextEl && card) nextEl = [...document.querySelectorAll('button')].find((b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && nextRe.test(stripIcon(b.innerText)));
-    if (mode === 'next-gone') return !nextEl ? true : null;
+    // The card can expose View Result underneath the grading modal before grading ends.
+    // Prefer the modal action and allow a bounded grace period for the modal to appear.
+    const actions = [...document.querySelectorAll('button')].filter(b => b.offsetParent !== null &&
+      !b.disabled && b.getAttribute('aria-disabled') !== 'true' && nextRe.test(stripIcon(b.innerText)));
+    const nextEl = actions.find(b => b.closest('[role="dialog"], dialog') || (card && !card.contains(b))) || actions[0];
+    if (mode === 'next' && nextEl && card?.contains(nextEl) && resultRe.test(stripIcon(nextEl.innerText)) &&
+        Date.now() - startedWatching < 4000 && !/correct answer:|(?:^|\n)(?:in)?correct(?: answer)?!?(?:\n|$)/i.test(card.innerText)) {
+      return null;
+    }
+    if (mode === 'next-gone') {
+      // A busy result button can briefly disable and then re-enable on the same modal.
+      if (nextEl) return null;
+      const busy = [...document.querySelectorAll('button:disabled, button[aria-disabled="true"]')]
+        .some(b => b.offsetParent !== null && nextRe.test(stripIcon(b.innerText)));
+      return busy ? null : true;
+    }
     if (nextEl) {
       const hitPoint = () => {
         const rect = nextEl.getBoundingClientRect();
@@ -2503,12 +2524,29 @@ function watchQuizCondition(mode, arg, timeoutMs, waitId) {
         }
         return null;
       };
+      const withFeedback = point => {
+        if (!point || !/^\/practice-quiz\/?$/.test(location.pathname)) return point;
+        // Read the visible feedback before the trusted Next click removes it.
+        let panel = nextEl.parentElement;
+        // A modal may have a separate footer and no dialog role.
+        while (panel && panel !== document.body && !/Correct Answer:/i.test(panel.textContent)) {
+          if (panel.matches('[role="dialog"], dialog, [data-quiz-question-card]')) break;
+          panel = panel.parentElement;
+        }
+        if (!panel || panel === document.body) return point;
+        const lines = (panel?.innerText || '').split(/\r?\n/).map(clean);
+        const answers = lines.filter(line => /^Correct Answer:\s*\S/i.test(line));
+        point.gradedCorrect = lines.some(line => /^correct answer!$/i.test(line)) &&
+          !lines.some(line => /^(?:incorrect|wrong)(?: answer)?[!.]?$/i.test(line));
+        point.practiceAnswer = answers.length === 1 ? answers[0].replace(/^Correct Answer:\s*/i, '') : '';
+        return point;
+      };
       const currentPoint = hitPoint();
-      if (currentPoint) return currentPoint;
+      if (currentPoint) return withFeedback(currentPoint);
       if (lastScrolledNext !== nextEl) {
         lastScrolledNext = nextEl;
         nextEl.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-        return hitPoint();
+        return withFeedback(hitPoint());
       }
       return null;
     }
@@ -2535,16 +2573,39 @@ function watchQuizCondition(mode, arg, timeoutMs, waitId) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(grace);
       obs.disconnect();
-      if (mode === 'next') window.removeEventListener('popstate', check);
+      if (mode === 'next') {
+        window.removeEventListener('popstate', check);
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
       if (waiters[mode]?.id === waitId) delete waiters[mode];
     };
     const onCancel = () => { cleanup(); resolve(null); };
     const check = () => { const v = evalOnce(); if (v) { cleanup(); resolve(v); } };
     const obs = new MutationObserver(check);
     obs.observe(document.body || document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['disabled', 'aria-disabled', 'hidden', 'class', 'style'] });
-    if (mode === 'next') window.addEventListener('popstate', check);
-    const timer = setTimeout(() => { cleanup(); resolve(mode === 'submit' ? { state: lastSubState } : (mode === 'blank' ? lastBlankState : null)); }, timeoutMs);
+    let timer;
+    const grace = mode === 'next' ? setTimeout(check, 4050) : null;
+    const expire = () => {
+      check();
+      if (settled) return;
+      cleanup();
+      resolve(mode === 'submit' ? { state: lastSubState } : (mode === 'blank' ? lastBlankState : null));
+    };
+    // Occluded Chrome windows can freeze G3Q's animated grading dialog. Resume
+    // the normal timeout once visible, without ever sending another Submit.
+    const onVisibility = () => {
+      clearTimeout(timer);
+      const remaining = Math.max(0, 120000 - (Date.now() - startedWatching));
+      timer = setTimeout(expire, Math.min(document.hidden ? 120000 : timeoutMs, remaining));
+      check();
+    };
+    if (mode === 'next') {
+      window.addEventListener('popstate', check);
+      document.addEventListener('visibilitychange', onVisibility);
+      timer = setTimeout(expire, document.hidden ? 120000 : timeoutMs);
+    } else timer = setTimeout(expire, timeoutMs);
     waiters[mode] = { id: waitId, cancel: onCancel };
   });
 }
@@ -2730,7 +2791,8 @@ function withAiTabLock(aiTabId, fn) {
 }
 
 function primeAiTabIfNeeded(aiTab, info, customAiUrl, isCancelled = null) {
-  if (!aiTab || aiTab.id == null) return Promise.resolve(false);
+  // ChatGPT receives a complete question on the first turn, without a separate READY exchange.
+  if (info.id === 'chatgpt' || !aiTab || aiTab.id == null) return Promise.resolve(false);
   if (typeof self.G3QBridgeParser?.buildMasterPrompt !== 'function') return Promise.resolve(false);
   const primeKey = getMasterPromptKey(aiTab.url || aiTab.pendingUrl || '');
   if (!primeKey) return Promise.resolve(false);
@@ -2825,7 +2887,7 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
   try {
     const primeKey = getMasterPromptKey(currentTab.url);
     const wasAlreadyPrimed = masterPromptSentByTab.get(aiTab.id) === primeKey;
-    if (typeof self.G3QBridgeParser?.buildMasterPrompt === 'function' &&
+    if (info.id !== 'chatgpt' && typeof self.G3QBridgeParser?.buildMasterPrompt === 'function' &&
         !wasAlreadyPrimed &&
         !(info.id === 'google-ai' && googleFallbackPrimes.get(aiTab.id) === primeKey)) {
       emitStatus({ step: 'asking', text: `Priming ${info.short || info.label}…` });
@@ -2846,6 +2908,9 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
       e.retryable = (res?.retryable !== false) && !hardStopRe.test(errMsg);
       e.cancelled = !!res?.cancelled;
       throw e;
+    }
+    if (info.id === 'chatgpt' && primeKey && opts.question && opts.preferShortFollowUp) {
+      masterPromptSentByTab.set(aiTab.id, primeKey);
     }
     return res.answer;
   } finally {
@@ -3055,6 +3120,94 @@ function isSameQuestionReload(prev, next) {
     JSON.stringify(prev.itemIds) === JSON.stringify(next.itemIds));
 }
 
+// Volatile, tab-local practice feedback. Never reuse AI guesses or option positions.
+const practiceKeys = new Map();
+function practiceIdentity(q) {
+  const labels = q.type === 'Reorder' ? q.items : q.options;
+  if (!q.question || !Array.isArray(labels) || labels.length < 2 ||
+      new Set(labels).size !== labels.length || labels.some(x => !x)) return null;
+  if (q.type === 'Match') {
+    if (!Array.isArray(q.rows) || !q.rows.length || q.rows.some(x => !x) ||
+        new Set(q.rows).size !== q.rows.length) return null;
+    return JSON.stringify([q.type, q.question, [...q.rows].sort(), [...labels].sort()]);
+  }
+  if (!['Multiple choice', 'True/False', 'Reorder', 'Fill in the blank'].includes(q.type)) return null;
+  return JSON.stringify([q.type, q.question, q.expectedBlankCount, [...labels].sort()]);
+}
+
+function rememberPracticeKey(tabId, q, answer, confirmed = null) {
+  const key = practiceIdentity(q);
+  if (!key) return;
+  const keys = practiceKeys.get(tabId) || new Map();
+  keys.delete(key);
+  if (!answer) return;
+  let labels;
+  if (q.type === 'Match') {
+    // Require both the correct badge and agreement with the site's entire row key.
+    const pairs = answer.split(/\s*,\s*/);
+    if (!confirmed?.pairs || pairs.length !== q.rows.length || confirmed.pairs.length !== pairs.length) return;
+    labels = new Map();
+    for (const part of pairs) {
+      const hit = part.match(/^(\d+)\s*(?:→|->)\s*([A-Z])$/);
+      if (!hit) return;
+      const row = q.rows[Number(hit[1]) - 1];
+      const option = q.options[hit[2].charCodeAt(0) - 65];
+      if (!row || !option || labels.has(row) ||
+          !confirmed.pairs.some(p => p.rowText === row && p.optionText === option)) return;
+      labels.set(row, option);
+    }
+    if (new Set(labels.values()).size !== labels.size) return;
+  } else if (q.type === 'Fill in the blank' && confirmed?.picks) {
+    const picks = [...confirmed.picks].sort((a, b) => a.blankNumber - b.blankNumber);
+    if (!picks.length || picks.length !== q.expectedBlankCount ||
+        picks.some((x, i) => x.blankNumber !== i+1 || !q.options.includes(x.optionText))) return;
+    // Keep commas inside amounts. Never infer blank positions from pool order.
+    if (answer !== picks.map(x => x.blankNumber + '. ' + x.optionText).join(', ')) return;
+    labels = picks.map(x => x.optionText);
+    if (new Set(labels).size !== labels.length) return;
+  } else if (q.type === 'Reorder') {
+    if (!/^\d+(?:\s*(?:→|->)\s*\d+)+$/.test(answer)) return;
+    labels = answer.split(/\s*(?:→|->)\s*/).map(n => q.items[Number(n)-1]);
+    if (labels.includes(undefined) || labels.length !== q.items.length || new Set(labels).size !== labels.length) return;
+  } else if (q.type === 'Fill in the blank') {
+    // The site can list the two chips in pool order. Only use unambiguous units.
+    if (q.expectedBlankCount !== 2 || !/___\s*1\s+(?:billion|million|crore)\b.*\bby\s+___\s*2/i.test(q.question)) return;
+    const pair = answer.match(/^1\.\s*(FY\d{4}|\d+)\s*,\s*2\.\s*(FY\d{4}|\d+)$/i);
+    if (!pair) return;
+    labels = [pair.slice(1).find(x => /^\d+$/.test(x)), pair.slice(1).find(x => /^FY/i.test(x))];
+    if (!labels.every(x => q.options.includes(x))) return;
+  } else {
+    const m = answer.match(/^\(([A-Z])\)\s+(.+)$/);
+    if (m && q.options[m[1].charCodeAt(0)-65] !== m[2]) return;
+    const text = m ? m[2] : answer;
+    if (!q.options.includes(text)) return;
+    labels = [text];
+  }
+  keys.set(key, labels);
+  if (keys.size > 100) keys.delete(keys.keys().next().value);
+  practiceKeys.set(tabId, keys);
+}
+
+function readPracticeKey(tabId, q) {
+  const labels = practiceKeys.get(tabId)?.get(practiceIdentity(q));
+  if (!labels) return null;
+  if (q.type === 'Match') {
+    return { type: 'match', pairs: q.rows.map((rowText, rowIndex) => ({
+      rowText, rowIndex, optionText: labels.get(rowText), optionIndex: q.options.indexOf(labels.get(rowText))
+    })) };
+  }
+  if (q.type === 'Reorder') {
+    const orderNumbers = labels.map(x => q.items.indexOf(x)+1);
+    return { type: 'order', orderNumbers, orderedIds: orderNumbers.map(n => q.itemIds[n-1]) };
+  }
+  if (q.type === 'Fill in the blank') {
+    return { type: 'fill', picks: labels.map((optionText,i) => ({
+      blankNumber:i+1, optionText, optionIndex:q.options.indexOf(optionText)
+    })) };
+  }
+  return { type: 'pick', optionText: labels[0], optionIndex: q.options.indexOf(labels[0]) };
+}
+
 async function handleAutoQuestion(tabId, question) {
   await stateReady;
   if (tabId == null || !question || lastQuestionByTab.get(tabId) !== question) return;
@@ -3108,108 +3261,117 @@ async function handleAutoQuestion(tabId, question) {
         if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
         return;
       }
+      const known = question.practiceQuiz ? readPracticeKey(tabId, question) : null;
       const isRetry = askRetriesLeft < 2 || parseRetriesLeft < 2;
-      await emitStatus({
-        step: isRetry ? 'retrying' : 'asking',
-        text: isRetry ? `${retryReason} · Retry ${4 - askRetriesLeft - parseRetriesLeft}/4 with ${provShort}…` : `Waiting for ${provShort}…`,
-        error: '',
-        progress,
-        qType,
-        startedAt,
-        frozenMs: null,
-        aiMs: null,
-        fillMs: null
-      }, tabId);
+      let parsed = known;
+      if (known) {
+        lastAiMs = 0;
+        await emitStatus({ progress, qType, startedAt, frozenMs: null, aiMs: 0, fillMs: null,
+          step: 'filling', text: 'Using quiz correction…', error: '' }, tabId);
+      } else {
+        await emitStatus({
+          step: isRetry ? 'retrying' : 'asking',
+          text: isRetry ? `${retryReason} · Retry ${4 - askRetriesLeft - parseRetriesLeft}/4 with ${provShort}…` : `Waiting for ${provShort}…`,
+          error: '',
+          progress,
+          qType,
+          startedAt,
+          frozenMs: null,
+          aiMs: null,
+          fillMs: null
+        }, tabId);
 
-      let rawAnswer;
-      const askStartedAt = Date.now();
-      try {
-        rawAnswer = await askAiTab(promptToSend, stopFirst, isCancelled, provId, runCustomUrl, {
-          preferShortFollowUp: !isRetry && promptToSend === question.prompt,
-          question
-        });
-        lastAiMs = Date.now() - askStartedAt;
-      } catch (askErr) {
-        lastAiMs = Date.now() - askStartedAt;
-        if (isCancelled()) return;
-        if (askErr.cancelled) {
-          throw new Error('AI request interrupted. Check the chat before retrying.');
+        let rawAnswer;
+        const askStartedAt = Date.now();
+        try {
+          rawAnswer = await askAiTab(promptToSend, stopFirst, isCancelled, provId, runCustomUrl, {
+            preferShortFollowUp: !isRetry && promptToSend === question.prompt,
+            question
+          });
+          lastAiMs = Date.now() - askStartedAt;
+        } catch (askErr) {
+          lastAiMs = Date.now() - askStartedAt;
+          if (isCancelled()) return;
+          if (askErr.cancelled) {
+            throw new Error('AI request interrupted. Check the chat before retrying.');
+          }
+          if (askErr.fatal || askRetriesLeft <= 0 || !askErr.retryable) throw askErr;
+          askRetriesLeft--;
+          const errText = String(askErr.message || '');
+          // Only send buildRetryPrompt when the AI actually started answering; keep original prompt for mount/transport errors!
+          const transportErr = /input box not found|input box refreshed|could not (?:enter|paste) prompt|message port closed|receiving end|could not establish connection|still stopping/i.test(errText);
+          retryReason = transportErr ? 'Waiting for the input box' : 'AI response interrupted';
+          if (!transportErr) {
+            promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, errText);
+          }
+          stopFirst = /stream|timeout|timed\s*out|generating|busy|stopped|network|error/i.test(errText) && !transportErr;
+          await sleepUntilCancelled(transportErr ? (askRetriesLeft ? 300 : 1200) : 80);
+          continue;
         }
-        if (askErr.fatal || askRetriesLeft <= 0 || !askErr.retryable) throw askErr;
-        askRetriesLeft--;
-        const errText = String(askErr.message || '');
-        // Only send buildRetryPrompt when the AI actually started answering; keep original prompt for mount/transport errors!
-        const transportErr = /input box not found|input box refreshed|could not (?:enter|paste) prompt|message port closed|receiving end|could not establish connection|still stopping/i.test(errText);
-        retryReason = transportErr ? 'Waiting for the input box' : 'AI response interrupted';
-        if (!transportErr) {
-          promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, errText);
-        }
-        stopFirst = /stream|timeout|timed\s*out|generating|busy|stopped|network|error/i.test(errText) && !transportErr;
-        await sleepUntilCancelled(transportErr ? (askRetriesLeft ? 300 : 1200) : 80);
-        continue;
-      }
 
-      if (isCancelled()) return;
-      adoptSameQuestionReload();
-
-      if (lastQuestionByTab.get(tabId)?.signature !== question.signature) {
-        if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
-        return;
-      }
-      let parsed;
-      try {
-        parsed = self.G3QBridgeParser.parseAnswer(question, rawAnswer);
-      } catch (parseErr) {
         if (isCancelled()) return;
-        if (parseRetriesLeft <= 0) throw parseErr;
-        parseRetriesLeft--;
-        if (parseRetriesLeft === 0) await sleepUntilCancelled(250);
-        retryReason = parseErr.conflicting ? 'Conflicting answers' : 'Answer format unclear';
-        promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, parseErr.message);
-        stopFirst = false;
-        continue;
-      }
+        adoptSameQuestionReload();
 
-      if (isCancelled()) return;
-      adoptSameQuestionReload();
-
-      // Quick second-pass verification only on tricky question types (Fill, Match, Reorder).
-      const isTrickyType = qType === 'Fill in the blank' || qType === 'Match' || qType === 'Reorder';
-      if (isTrickyType && typeof self.G3QBridgeParser?.buildVerifyPrompt === 'function' && settings.doubleCheck !== false) {
         if (lastQuestionByTab.get(tabId)?.signature !== question.signature) {
           if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
           return;
         }
-        await emitStatus({ step: 'checking', text: `Double-checking ${qType}…`, error: '', progress, qType, startedAt, frozenMs: null, aiMs: lastAiMs, fillMs: null }, tabId);
-        const verifyStartedAt = Date.now();
         try {
-          const verifyPrompt = self.G3QBridgeParser.buildVerifyPrompt(question, parsed);
-          const verifyRaw = await askAiTab(verifyPrompt, false, isCancelled, provId, runCustomUrl);
-          lastAiMs = (lastAiMs || 0) + (Date.now() - verifyStartedAt);
+          parsed = self.G3QBridgeParser.parseAnswer(question, rawAnswer);
+        } catch (parseErr) {
           if (isCancelled()) return;
-          adoptSameQuestionReload();
+          if (parseRetriesLeft <= 0) throw parseErr;
+          parseRetriesLeft--;
+          if (parseRetriesLeft === 0) await sleepUntilCancelled(250);
+          retryReason = parseErr.conflicting ? 'Conflicting answers' : 'Answer format unclear';
+          promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, parseErr.message);
+          stopFirst = false;
+          continue;
+        }
+
+        if (isCancelled()) return;
+        adoptSameQuestionReload();
+
+        // A dated percentage can be well formatted but refer to the wrong fiscal year.
+        const datedShare = qType === 'Multiple choice' && /\b20\d{2}\b/.test(question.question) &&
+          question.options?.length && question.options.every(x => /%|percent/i.test(x));
+        const numericClaim = qType === 'True/False' && /[0-9૦-૯०-९]/.test(question.question);
+        const isTrickyType = numericClaim || datedShare || qType === 'Fill in the blank' || qType === 'Match' || qType === 'Reorder';
+        if (isTrickyType && typeof self.G3QBridgeParser?.buildVerifyPrompt === 'function' && settings.doubleCheck !== false) {
           if (lastQuestionByTab.get(tabId)?.signature !== question.signature) {
             if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
             return;
           }
-          const verified = self.G3QBridgeParser.parseAnswer(question, verifyRaw);
-          if (verified && typeof self.G3QBridgeParser?.isSameParsedAnswer === 'function' &&
-              !self.G3QBridgeParser.isSameParsedAnswer(question, parsed, verified)) {
-            parsed = verified;
+          await emitStatus({ step: 'checking', text: `Double-checking ${qType}…`, error: '', progress, qType, startedAt, frozenMs: null, aiMs: lastAiMs, fillMs: null }, tabId);
+          const verifyStartedAt = Date.now();
+          try {
+            const verifyPrompt = self.G3QBridgeParser.buildVerifyPrompt(question, parsed);
+            const verifyRaw = await askAiTab(verifyPrompt, false, isCancelled, provId, runCustomUrl);
+            if (isCancelled()) return;
+            adoptSameQuestionReload();
+            if (lastQuestionByTab.get(tabId)?.signature !== question.signature) {
+              if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
+              return;
+            }
+            const verified = self.G3QBridgeParser.parseAnswer(question, verifyRaw);
+            if (verified && typeof self.G3QBridgeParser?.isSameParsedAnswer === 'function' &&
+                !self.G3QBridgeParser.isSameParsedAnswer(question, parsed, verified)) {
+              parsed = verified;
+            }
+          } catch (verifyErr) {
+            if (isCancelled()) return;
+            // Safe fallback: if double-check fails/times out/is unparseable, keep Pass 1's valid answer.
+            console.warn('[G3Q Verify] Keeping initial answer:', verifyErr?.message || verifyErr);
+          } finally {
+            lastAiMs = (lastAiMs || 0) + (Date.now() - verifyStartedAt);
           }
-        } catch (verifyErr) {
-          if (isCancelled()) return;
-          lastAiMs = (lastAiMs || 0) + (Date.now() - verifyStartedAt);
-          // Safe fallback: if double-check fails/times out/is unparseable, keep Pass 1's valid answer.
-          console.warn('[G3Q Verify] Keeping initial answer:', verifyErr?.message || verifyErr);
         }
       }
-
       if (isCancelled()) return;
       adoptSameQuestionReload();
       // Once filling begins, stop adopting reloads so verifyPage() still catches mid-fill/pre-submit refreshes.
       activeRunCanAdoptReload = false;
-      await emitStatus({ step: 'filling', text: `Filling ${qType}…`, error: '', progress, qType, startedAt, frozenMs: null, aiMs: lastAiMs, fillMs: null }, tabId);
+      if (!known) await emitStatus({ step: 'filling', text: `Filling ${qType}…`, error: '', progress, qType, startedAt, frozenMs: null, aiMs: lastAiMs, fillMs: null }, tabId);
       const progressState = {
         completedFills: new Set(),
         seenFillBlanks: new Set(),

@@ -44,5 +44,13 @@ async function run(reply) {
   assert.equal(test.sent.size, 0, 'fallback priming must not be marked sent');
   await assert.rejects(test.context.askAiTab('Q1 QUESTION', false, null, 'google-ai', ''), /web results/i);
   assert.deepEqual(test.calls, ['Reply only: READY', 'Q1 QUESTION'], 'fallback priming must not loop on subsequent questions');
-  console.log('Master prompt failure: 4 passed');
+  test = await run({ok: true, answer: 'False'});
+  test.info.id = 'chatgpt';
+  test.tab.url = 'https://chatgpt.com/c/quiz';
+  const opts = {question: {}, preferShortFollowUp: true};
+  await test.context.primeAiTabIfNeeded(test.tab, test.info, '');
+  await test.context.askAiTab('Full question', false, null, 'chatgpt', '', opts);
+  assert.deepEqual(test.calls, ['Full question']);
+  assert.equal(test.sent.size, 1);
+  console.log('Master prompt and ChatGPT direct start: 5 passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

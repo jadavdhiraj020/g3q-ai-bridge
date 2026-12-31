@@ -189,6 +189,55 @@ function makeBgHarness({ aiResponder, initialPrimed = true }) {
     assert(h.sentPrompts[0].startsWith('New question only.'), 'Primed AI tab should receive shorter follow-up prompt');
     assert.equal(h.appliedAnswers.length, 1);
 
+    const share = { type: 'Multiple choice', question: 'Private share in 2025-26?',
+      options: ['15 percent', '24 percent', '30 percent'], signature: 'dated' };
+    share.prompt = P.formatPrompt(share);
+    const dated = makeBgHarness({
+      initialPrimed: true,
+      aiResponder: prompt => ({ok:true, answer: prompt.includes('Quick double-check') ? '24 percent' : '30 percent'})
+    });
+    await dated.ready();
+    vm.runInContext('lastQuestionByTab.set(1, __q);', Object.assign(dated.ctx, { __q: share }));
+    await dated.ctx.handleAutoQuestion(1, share);
+    assert.equal(dated.appliedAnswers[0].parsed.optionText, '24 percent');
+    dated.ctx.rememberPracticeKey(1, share, '(B) 24 percent');
+    assert.equal(dated.ctx.readPracticeKey(1, share).optionIndex, 1);
+    assert.equal(dated.ctx.readPracticeKey(2, share), null);
+    assert.equal(dated.ctx.readPracticeKey(1, {...share, question: 'Private share in 2026-27?'}), null);
+    assert.equal(dated.ctx.readPracticeKey(1, {...share, options: ['24 percent','30 percent']}), null);
+    dated.ctx.rememberPracticeKey(1, share, '(A) 24 percent');
+    assert.equal(dated.ctx.readPracticeKey(1, share), null, 'conflicting letter and text invalidate the key');
+
+    const confirmed = P.parseAnswer(match, 'Gujarat -> Gandhinagar\nMaharashtra -> Mumbai');
+    dated.ctx.rememberPracticeKey(1, match, '1 → A, 2 → B', confirmed);
+    const swapped = {...match, rows:[...match.rows].reverse(), options:[...match.options].reverse()};
+    const cached = dated.ctx.readPracticeKey(1, swapped);
+    assert.equal(cached.pairs[0].optionText, 'Mumbai');
+    assert.equal(cached.pairs[0].optionIndex, 0);
+    assert.equal(cached.pairs[1].optionText, 'Gandhinagar');
+    dated.ctx.rememberPracticeKey(1, match, '1 → B, 2 → A', confirmed);
+    assert.equal(dated.ctx.readPracticeKey(1, match), null);
+    const money = {type:'Fill in the blank', question:'___ 1 rupees by ___ 2', options:['10,000', 'May', 'June'], expectedBlankCount:2};
+    const paid = P.parseAnswer(money, 'Blank 1: 10,000\nBlank 2: May');
+    dated.ctx.rememberPracticeKey(1, money, '1. 10,000, 2. May', paid);
+    assert.equal(dated.ctx.readPracticeKey(1, {...money, options:[...money.options].reverse()}).picks[0].optionIndex, 2);
+    dated.ctx.rememberPracticeKey(1, money, '1. May, 2. 10,000', paid);
+    assert.equal(dated.ctx.readPracticeKey(1, money), null);
+
+    const claim = { type: 'True/False', question: 'The project will create over 10,000 jobs.',
+      options: ['True', 'False'], signature: 'projection' };
+    claim.prompt = P.formatPrompt(claim);
+    const tf = makeBgHarness({
+      initialPrimed: true,
+      aiResponder: prompt => ({ok: true, answer: prompt.includes('Quick double-check') ? 'False' : 'True'})
+    });
+    await tf.ready();
+    vm.runInContext('lastQuestionByTab.set(1, __q);', Object.assign(tf.ctx, { __q: claim }));
+    await tf.ctx.handleAutoQuestion(1, claim);
+    assert.equal(tf.sentPrompts.length, 2);
+    assert(tf.sentPrompts.every(prompt => prompt.includes('announced figure')));
+    assert.equal(tf.appliedAnswers[0].parsed.optionText, 'False');
+
     // Fill: Pass 1 swaps blanks, Pass 2 corrects them!
     const hFill = makeBgHarness({
       initialPrimed: true,
@@ -268,7 +317,8 @@ function makeBgHarness({ aiResponder, initialPrimed = true }) {
   // --- PART 3: Browser Playwright simulation (live score dedup/reset + draggable/clamped HUD + popup score chip) ---
   const b = await chromium.launch({ executablePath: findPlaywrightChromium() });
   try {
-    const outDir = 'C:/Users/jadav/.gemini/antigravity/brain/77bcc760-315e-4d7d-87b4-3926a6fb9fe5/scratch';
+    const outDir = path.join(__dirname, 'artifacts');
+    fs.mkdirSync(outDir, { recursive: true });
     const page = await b.newPage({ viewport: { width: 1280, height: 720 } });
     await page.setContent(`<!doctype html><html><body style="margin:0;background:#dbe4ee;font-family:system-ui,sans-serif;height:100vh;">
       <header style="display:flex;justify-content:center;padding:18px;">
@@ -313,7 +363,7 @@ function makeBgHarness({ aiResponder, initialPrimed = true }) {
 
     // Q1 Correct + 3 noisy DOM mutations -> must count ONCE!
     await page.evaluate(() => {
-      document.getElementById('modal').innerHTML = '<div>Correct Answer: Gandhinagar</div><div>Correct</div><button>Next Question</button>';
+      document.getElementById('modal').innerHTML = '<div>Correct Answer: Gandhinagar</div><div>Correct Answer!</div><button>Next Question</button>';
     });
     await page.waitForTimeout(150);
     await page.evaluate(() => {
@@ -328,7 +378,7 @@ function makeBgHarness({ aiResponder, initialPrimed = true }) {
     await page.evaluate(() => {
       document.getElementById('qCounter').textContent = 'Question 2/10';
       document.getElementById('qStem').textContent = 'Capital of Maharashtra?';
-      document.getElementById('modal').innerHTML = '<div>Correct Answer: Mumbai</div><div>Incorrect</div><button>Next Question</button>';
+      document.getElementById('modal').innerHTML = '<div>Correct Answer: Mumbai</div><div>Incorrect Answer!</div><button>Next Question</button>';
     });
     await page.waitForTimeout(200);
     assert.equal(await page.evaluate(() => document.getElementById('g3q-ai-bridge-widget').shadowRoot.getElementById('hudScore').textContent), '✓ 1 · ✗ 1');
@@ -392,6 +442,30 @@ function makeBgHarness({ aiResponder, initialPrimed = true }) {
     });
     await page.waitForTimeout(200);
     assert.equal(await page.evaluate(() => document.getElementById('g3q-ai-bridge-widget').shadowRoot.getElementById('hudScore').textContent), '', 'Score must reset on new quiz Q1');
+
+    // Narrow side-by-side viewport (640x720): HUD auto-docks to bottom and must NOT overlap header or question card!
+    await page.setViewportSize({ width: 640, height: 720 });
+    await page.waitForTimeout(150);
+    const narrowCheck = await page.evaluate(() => {
+      const hud = document.getElementById('g3q-ai-bridge-widget').getBoundingClientRect();
+      const card = document.querySelector('[data-quiz-question-card]').getBoundingClientRect();
+      const hdr = document.querySelector('header').getBoundingClientRect();
+      const overlapsCard = hud.top < card.bottom && hud.bottom > card.top && hud.left < card.right && hud.right > card.left;
+      const overlapsHdr = hud.top < hdr.bottom && hud.bottom > hdr.top && hud.left < hdr.right && hud.right > hdr.left;
+      return { hudTop: Math.round(hud.top), hudBottom: Math.round(hud.bottom), cardBottom: Math.round(card.bottom), overlapsCard, overlapsHdr };
+    });
+    assert.equal(narrowCheck.overlapsCard, false, `Narrow HUD must not overlap question card: ${JSON.stringify(narrowCheck)}`);
+    assert.equal(narrowCheck.overlapsHdr, false, `Narrow HUD must not overlap header: ${JSON.stringify(narrowCheck)}`);
+    await page.screenshot({ path: path.join(outDir, 'hud-narrow-side-by-side.png') });
+    await page.setViewportSize({ width: 1280, height: 720 });
+
+    // Leaving quiz back to /home removes stale HUD and resets score cleanly!
+    await page.evaluate(() => {
+      try { history.pushState({}, '', '/home'); } catch {}
+      document.querySelector('[data-quiz-question-card]')?.remove();
+    });
+    await page.waitForTimeout(450);
+    assert.equal(await page.evaluate(() => !!document.getElementById('g3q-ai-bridge-widget')), false, 'Stale HUD must be removed outside quiz');
 
     // Popup screenshot with live score chip!
     const pop = await b.newPage({ viewport: { width: 372, height: 420 } });

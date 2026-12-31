@@ -265,7 +265,9 @@
       const prev = parts[parts.length - 2];
       const prevVal = P.toAsciiDigits(prev.val);
       const prevPrevVal = parts.length >= 3 ? P.toAsciiDigits(parts[parts.length - 3].val) : '';
-      if (/\d[.,]$/.test(prevVal)) return true;
+      // Unstyled list badges follow complete sentences, including years.
+      // Preserve split decimals unless every row has a separate position number.
+      if (/\d[.,]$/.test(prevVal) && !/\s(?:19|20)\d{2}\.$/.test(prevVal)) return true;
       if ((prevVal === '.' || prevVal === ',') && parts.length >= 3 && /\d$/.test(prevPrevVal)) return true;
       if (!lastHasBadgeClass && /^\d+$/.test(P.toAsciiDigits(last.val)) && REORDER_NUM_LABEL_RE.test(prev.val)) return true;
       return false;
@@ -687,6 +689,7 @@
     }
 
     const payload = {
+      practiceQuiz: /^\/practice-quiz\/?$/.test(location.pathname),
       pageId: performance.timeOrigin,
       type,
       question,
@@ -814,6 +817,7 @@
       hudHost.style.top = '';
       hudHost.style.right = '';
       hudHost.style.bottom = '';
+      hudHost.style.transform = '';
       return;
     }
     const rect = hudHost.getBoundingClientRect();
@@ -826,6 +830,7 @@
     hudHost.style.top = `${clampedTop}px`;
     hudHost.style.right = 'auto';
     hudHost.style.bottom = 'auto';
+    hudHost.style.transform = 'none';
   };
   const onHudResize = () => {
     if (tornDown || !hudPos || !hudHost || !hudHost.isConnected) return;
@@ -879,6 +884,9 @@
 
   const HUD_CSS = `
     :host { all: initial; position: fixed; top: 16px; right: 16px; z-index: 2147483647; color-scheme: dark; -webkit-font-smoothing: antialiased; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+    @media (max-width: 1024px) {
+      :host { top: auto; bottom: 10px; left: 50%; right: auto; transform: translateX(-50%); }
+    }
     *, *::before, *::after { box-sizing: border-box; }
     .hud {
       --accent: #cbd5e1; --accent-bg: rgba(148,163,184,0.2);
@@ -1344,8 +1352,8 @@
 
   const RESULT_BTN_UI_RE = /^(?:view\s*result|see\s*result|પરિણામ\s*જુઓ|પરિણામ|परिणाम\s*देखें|परिणाम)$/i;
   const NEXT_OR_RESULT_BTN_RE = /^(?:next\s*question|view\s*result|see\s*result|આગળ(?:નો\s*પ્રશ્ન)?|પરિણામ\s*જુઓ|પરિણામ|अगला\s*प्रश्न|परिणाम\s*देखें|अगला|परिणाम)$/i;
-  const CORRECT_BADGE_RE = /^(?:correct|right(?:\s+answer)?|સાચો\s*જવાબ|સાચું|सही\s*उत्तर|सही)[!.:]?$/i;
-  const INCORRECT_BADGE_RE = /^(?:incorrect|wrong(?:\s+answer)?|ખોટો\s*જવાબ|ખોટું|गलत\s*उत्तर|गलत)[!.:]?$/i;
+  const CORRECT_BADGE_RE = /^(?:(?:correct|right)(?:\s+answer)?|સાચો\s*જવાબ|સાચું|सही\s*उत्तर|सही)[!.:]?$/i;
+  const INCORRECT_BADGE_RE = /^(?:(?:incorrect|wrong)(?:\s+answer)?|ખોટો\s*જવાબ|ખોટું|गलत\s*उत्तर|गलत)[!.:]?$/i;
   const ANSWER_FEEDBACK_HINT_RE = /(?:correct\s*answer|your\s*answer\s*is|did\s*you\s*know|સાચો\s*જવાબ|सही\s*उत्तर)/i;
   let resultModalSeenAt = 0;
 
@@ -1372,8 +1380,10 @@
       const el = candidates[i];
       if (el.children.length > 0 || !isVisible(el)) continue;
       if (hudHost && hudHost.contains(el)) continue;
+      if (el.closest('button, li[data-item-id]')) continue;
       const txt = cleanText(el.textContent || '');
       if (!txt || txt.length > 24) continue;
+      if (/^correct\s+answer:$/i.test(txt)) continue;
       if (INCORRECT_BADGE_RE.test(txt)) { result = 'incorrect'; break; }
       if (CORRECT_BADGE_RE.test(txt)) { result = 'correct'; }
     }
@@ -1440,6 +1450,29 @@
         resultModalSeenAt = 0;
       }
     }
+    const QUIZ_OR_RESULT_PATH_RE = /\/(?:practice-quiz|quiz|results?)(?:\/|$)/i;
+    const hideStaleHudIfOutsideQuiz = () => {
+      if (document.querySelector('[data-quiz-question-card]')) return false;
+      if (QUIZ_OR_RESULT_PATH_RE.test(location.pathname)) return false;
+      if (hudHost && hudHost.isConnected) {
+        try { hudHost.remove(); } catch {}
+        hudHost = null;
+        hudRefs = null;
+      }
+      if (scoreCorrect || scoreIncorrect || maxSeenQNum || lastSignature === 'RESULT_PAGE') {
+        lastSignature = '';
+        lastResultPath = '';
+        lastQKey = '';
+        lastFillKey = '';
+        lastCardEl = null;
+        cachedHeaderEl = null;
+        currentQuestion = null;
+        resetQuizScore(true);
+        statusObj = { ...statusObj, step: 'idle', text: settings.enabled ? 'Watching questions…' : 'Ready (Alt+Z to Start)', error: '', progress: '', qType: '', result: '', scoreCorrect: 0, scoreIncorrect: 0, startedAt: null, frozenMs: null };
+      }
+      return true;
+    };
+    if (hideStaleHudIfOutsideQuiz()) return;
     if (lastSignature === 'RESULT_PAGE') {
       const hasAnyCard = !!document.querySelector('[data-quiz-question-card]');
       if (!hasAnyCard) {

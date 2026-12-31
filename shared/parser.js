@@ -255,6 +255,15 @@
   }
 
   function appendPromptLists(lines, q) {
+    if (q.type === 'True/False' && /[0-9૦-૯०-९]/.test(q.question)) {
+      lines.push('For a reported target or projection, recall the announced figure, unit, location and period independently. A substituted figure is false even if it is a weaker lower bound (e.g. "over"). For pure math use literal inequalities.');
+    }
+    if (q.type === 'Fill in the blank' && /\bFY\s*\d/i.test((q.options || []).join(' '))) {
+      lines.push('Check the year and amount as a pair. Put each in its sentence slot by unit, regardless of option order.');
+    }
+    if (q.type === 'Multiple choice' && (q.options || []).every(x => /%|percent/i.test(x))) {
+      lines.push('Verify the exact reporting year, denominator and share. Distinguish share from growth rate.');
+    }
     const indentItem = (s) => String(s ?? '').replace(/\n/g, '\n  ');
     if (q.type === 'Match' && Array.isArray(q.rows) && q.rows.length) {
       lines.push('Rows:');
@@ -269,6 +278,7 @@
     }
     if (q.type === 'Reorder') {
       const count = (q.items || []).length;
+      if (/chronolog|growth|milestone/i.test(q.question)) lines.push('Distinguish intermediate actions from the final milestone.');
       lines.push(count > 0
         ? `Follow the exact direction asked and output all ${count} item indices (1-${count}) exactly once in order.`
         : 'Follow the exact direction asked and verify the item indices before answering.');
@@ -289,7 +299,7 @@
 
   function formatFollowUpPrompt(q) {
     const lines = [
-      'New question only. Think silently, reply in ONE plain-text code block only (no explanation, no added [1]/URL/Source:, keep literal option text & punctuation).',
+      'New question only. Recheck numbers, dates, units & negations silently; reply in ONE code block only (no explanation/added [1]/URL/Source:, keep literal text).',
       `Format: ${buildFormatSpec(q)}`,
       `Type: ${q.type}`,
       `Q: ${q.question}`
@@ -318,7 +328,7 @@
   function buildVerifyPrompt(q, parsed) {
     const candidate = formatParsedForVerify(q, parsed);
     const lines = [
-      'Quick double-check: verify every blank, pair, or order below against the question and options (check facts, negations, units, and exact direction). If completely right, repeat it verbatim. If anything is wrong, fix it. Reply with ONE plain-text code block only (no explanation).',
+      'Quick double-check: challenge the candidate answer below — could the figure, year, unit, blank, pair, or order be wrong or swapped? Recall the exact official fact independently before comparing. Only keep the candidate if 100% certain; otherwise reply with the corrected answer. Reply with ONE plain-text code block only (no explanation).',
       `Format: ${buildFormatSpec(q)}`,
       `Type: ${q.type}`,
       `Q: ${q.question}`

@@ -4,7 +4,7 @@ const os = require('os');
 const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
 
 const EXT_PATH = require('path').resolve(__dirname, '..');
-const OUT_DIR = __dirname;
+const OUT_DIR = path.join(__dirname, 'artifacts');
 const USER_DATA_DIR = path.join(os.tmpdir(), 'g3q-bridge-sim-' + Date.now());
 
 const QUESTIONS = [
@@ -95,7 +95,7 @@ const QUESTIONS = [
   }
 ];
 
-function buildQuizHtml() {
+function buildQuizHtml(questions = QUESTIONS) {
   return `<!doctype html>
 <html>
 <head>
@@ -127,7 +127,7 @@ function buildQuizHtml() {
   <header id="hdr"></header>
   <div id="app"></div>
   <script>
-    const QS = ${JSON.stringify(QUESTIONS)};
+    const QS = ${JSON.stringify(questions)};
     let idx = 0, correctCount = 0, wrongCount = 0, startTime = Date.now();
     let results = [];
     let selectedOpt = null;
@@ -310,7 +310,7 @@ function buildQuizHtml() {
           const span = document.createElement('span');
           span.textContent = item.text;
           const badge = document.createElement('em');
-          badge.className = 'badge';
+          badge.className = q.plainBadge ? '' : 'badge';
           badge.textContent = String(pos + 1);
           li.append(span, badge);
           li.addEventListener('mousedown', (e) => {
@@ -350,16 +350,23 @@ function buildQuizHtml() {
         submitBtn.disabled = true;
         const fb = document.createElement('div');
         fb.className = 'feedback' + (ok ? '' : ' wrong');
-        fb.textContent = ok ? 'Correct Answer!' : 'Incorrect';
+        fb.textContent = q.feedback ? 'Checking Answer...' : (ok ? 'Correct Answer!' : 'Incorrect');
         card.appendChild(fb);
 
         setTimeout(() => {
+          if (q.feedback) fb.innerText = 'Correct Answer: ' + q.feedback + '\\n' + (ok ? 'Correct Answer!' : 'Incorrect Answer!');
           const next = document.createElement('button');
           next.type = 'button';
           next.className = 'submit';
           next.textContent = idx + 1 >= QS.length ? 'View Result' : 'Next question';
           next.addEventListener('click', (ev) => {
             if (!isTrustedEvent(ev)) return;
+            if (q.retryResult && !next.dataset.tried) {
+              next.dataset.tried = '1';
+              next.disabled = true;
+              setTimeout(() => { next.disabled = false; }, 180);
+              return;
+            }
             idx++;
             selectedOpt = null;
             poolUsed = new Set();
@@ -369,7 +376,7 @@ function buildQuizHtml() {
             render();
           });
           card.appendChild(next);
-        }, 250);
+        }, q.feedback ? 2400 : 250);
       });
       card.appendChild(submitBtn);
       app.innerHTML = '';
@@ -381,7 +388,7 @@ function buildQuizHtml() {
 </html>`;
 }
 
-function buildMockChatGptHtml() {
+function buildMockChatGptHtml(questions) {
   return `<!doctype html>
 <html>
 <head><meta charset="utf-8"><title>ChatGPT Mock</title>
@@ -398,7 +405,7 @@ function buildMockChatGptHtml() {
   <button id="sendBtn" data-testid="send-button" type="button">Send</button>
   <button id="stopBtn" data-testid="stop-button" type="button" style="display:none">Stop</button>
   <script>
-    const QS = ${JSON.stringify(QUESTIONS)};
+    const QS = ${JSON.stringify(questions || QUESTIONS)};
     const messages = document.getElementById('messages');
     const composer = document.getElementById('prompt-textarea');
     const sendBtn = document.getElementById('sendBtn');
@@ -415,7 +422,8 @@ function buildMockChatGptHtml() {
       composer.innerText = '';
       window.__lastPrompt = prompt;
 
-      const q = QS[qIdx++];
+      ${questions ? `const q = QS.find(x => prompt.includes('Q: ' + x.question)) ||
+        {aiReply:'READY', asCode:true};` : 'const q = QS[qIdx++];'}
       stopBtn.style.display = 'inline-block';
       sendBtn.style.display = 'none';
 
@@ -468,6 +476,7 @@ function buildMockChatGptHtml() {
 
 module.exports = { buildQuizHtml, buildMockChatGptHtml, QUESTIONS };
 if (require.main === module) (async () => {
+  fs.mkdirSync(OUT_DIR, { recursive: true });
   const executablePath = findPlaywrightChromium();
   const context = await chromium.launchPersistentContext(USER_DATA_DIR, {
     headless: process.env.HEADLESS === '1',
@@ -492,12 +501,12 @@ if (require.main === module) (async () => {
     const popupPage = await context.newPage();
     popupPage.on('pageerror', (e) => pageErrors.push('POPUP: ' + e.message));
     await popupPage.goto(`chrome-extension://${extId}/popup.html`);
-    await popupPage.waitForSelector('#toggleAuto');
+    await popupPage.waitForSelector('#startBtn');
 
     const chatPage = await context.newPage();
     chatPage.on('pageerror', (e) => pageErrors.push('CHATGPT: ' + e.message));
     await chatPage.route('https://chatgpt.com/**', (route) => {
-      route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: buildMockChatGptHtml() });
+      route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: buildMockChatGptHtml(QUESTIONS) });
     });
     await chatPage.goto('https://chatgpt.com/', { waitUntil: 'domcontentloaded' });
 
@@ -511,12 +520,8 @@ if (require.main === module) (async () => {
 
     // Start Full Auto via the real popup UI!
     await popupPage.bringToFront();
-    await popupPage.evaluate(() => { const d = document.getElementById('moreOptions'); if (d) d.open = true; });
-    await popupPage.selectOption('#mode', 'auto-chatgpt');
-    await popupPage.check('#autoSubmit');
-    await popupPage.check('#autoNext');
-    await popupPage.fill('#delaySec', '0');
-    await popupPage.click('#toggleAuto');
+    await popupPage.selectOption('#provider', 'chatgpt');
+    await popupPage.click('#startBtn');
 
     await quizPage.bringToFront();
 
@@ -568,7 +573,7 @@ if (require.main === module) (async () => {
     };
     fs.writeFileSync(path.join(OUT_DIR, 'sim-report.json'), JSON.stringify(report, null, 2));
     console.log(JSON.stringify(report, null, 2));
-    if (!report.passed) process.exit(1);
+    if (!report.passed) process.exitCode = 1;
   } finally {
     await context.close();
     try { fs.rmSync(USER_DATA_DIR, { recursive: true, force: true }); } catch {}

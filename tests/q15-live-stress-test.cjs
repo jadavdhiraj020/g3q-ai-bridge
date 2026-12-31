@@ -521,7 +521,7 @@ function buildGoogleAiModeLiveHtml() {
 
     const badge = (await popup.textContent('#chatBadge') || '').trim();
     console.log(`POPUP_BADGE: ${badge}`);
-    await popup.click('#toggleAuto');
+    await popup.click('#startBtn');
 
     // Wait up to 90s for all 15 questions to finish! (options is the 3rd arg in Playwright)
     await quizPage.waitForFunction(() => !!window.__q15Results, null, { timeout: 90000 });

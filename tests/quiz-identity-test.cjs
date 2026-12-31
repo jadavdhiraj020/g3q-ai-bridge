@@ -65,6 +65,18 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
     assert.equal(await page.evaluate(() => questions.length), 4, 'drag keeps original identity');
     await page.evaluate(() => { document.querySelector('li').textContent = 'Gamma'; });
     await page.waitForFunction(() => questions.length === 5);
+    await page.evaluate(() => {
+      document.querySelector('ul').innerHTML =
+        '<li data-item-id="v1"><span>Achieve the target of 4,500 trains by 2047.</span><em>1</em></li>' +
+        '<li data-item-id="v2"><span>Plan to run 800 trains by 2030.</span><em>2</em></li>' +
+        '<li data-item-id="v3"><span>Make fast travel easier across the country.</span><em>3</em></li>';
+    });
+    await page.waitForFunction(() => questions.at(-1).items?.length === 3);
+    assert.deepEqual(await page.evaluate(() => questions.at(-1).items), [
+      'Achieve the target of 4,500 trains by 2047.',
+      'Plan to run 800 trains by 2030.',
+      'Make fast travel easier across the country.'
+    ]);
     console.log('Choice, selection, submit position and reorder identity passed');
   } finally {
     await browser.close();
