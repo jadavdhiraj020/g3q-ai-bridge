@@ -110,7 +110,7 @@ node -e "JSON.parse(require('fs').readFileSync('manifest.json','utf8')); console
 ```bash
 node tests/stress-test-parser.cjs      # 104 parser & prompt stress tests
 node tests/r3-repro-verify.cjs         # 15 edge-case regressions (Indic, bold, arrows, versions)
-node tests/live-parser-bugs-test.cjs   # 26 live AI noise/citation/URL/reorder cases
+node tests/live-parser-bugs-test.cjs   # 28 simulated AI noise/citation/URL/reorder cases
 node tests/provider-selection-test.cjs  # provider tab scoring
 node tests/worker-reload-test.cjs      # queued messages and Enter fallback
 node tests/provider-send-race-test.cjs # edited prompts, changed chats and cancellation
@@ -154,6 +154,22 @@ node tests/regression-e2e-test.cjs     # 6-Q regression (2-col Match, 3-blank In
 node tests/reorder-edge-test.cjs       # 4 variable-height drag edge tests
 node tests/clip-mode-test.cjs          # Clipboard / AI Sidebar mode E2E
 ```
+
+### Controlled comparison against d408e05
+
+The ten-question Chromium simulation used the same quiz and scripted ChatGPT replies across all five types. The browser harness simulates MV3 APIs. Two local runs per version are too few to establish a general speed improvement or live AI accuracy.
+
+| Measurement | Before | After |
+| --- | --- | --- |
+| Correct answers in each run | 10/10 | 10/10 |
+| Elapsed time per run | 70.72 s, 73.45 s | 72.92 s, 69.68 s |
+| Mean fill time across both runs | 4.279 s | 4.282 s |
+| Parser cases including conflicting labels and unfinished fences | 26/28 | 28/28 |
+| Worker calls in 20 simulated settled reorder checks | 72 | 20 |
+
+To reproduce the isolated reorder comparison from a Git checkout with history, run `node tests/benchmark-reorder.cjs --baseline`. The test simulates a visible tab and checks the returned order. Timing and polling counts vary with the machine. Run `node tests/browser-bridge-test.cjs` for end-to-end timing and set `TRACE_QUIZ=1` to trace the simulated questions.
+
+The release workflow runs 13 Node suites and controlled browser checks before packaging. A failed check blocks that release. Live provider logins and the live G3Q site are outside this test coverage.
 
 ### Historical baseline
 | Suite | Score | Speed | Errors |
