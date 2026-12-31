@@ -46,6 +46,7 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
             console.log(progress, msg.status.qType);
           }
           const status = msg.status;
+          if (process.env.TRACE_QUIZ && (status || msg.prompt)) console.log(status?.text || msg.prompt.slice(0, 100));
           if (status?.step === 'retrying') retries++;
           if (status?.step === 'checking' && status.text === 'Checking answer…') {
             assert(!timings.has(status.progress), 'Duplicate submission for ' + status.progress);
@@ -83,7 +84,10 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
       sessions.set(id, await context.newCDPSession(page));
       await page.route('**/*', route => route.request().url() === url ? route.fulfill({ contentType: 'text/html', body: html }) : route.abort());
       await page.goto(url);
-      await page.exposeFunction('dispatch', message => { receive(message, { id: 'test', tab: tab(id) }, () => {}); });
+      await page.exposeFunction('dispatch', message => {
+        if (process.env.TRACE_QUIZ && message.question) console.log(message.question.signature);
+        receive(message, { id: 'test', tab: tab(id) }, () => {});
+      });
       await page.evaluate(config => {
         window.chrome.runtime = { id: 'test', onMessage: { addListener(fn) { window.receive = fn; } }, sendMessage: msg => window.dispatch(msg) };
         window.chrome.storage = { local: { get: (_, cb) => cb({ g3qBridgeSettings: config }) } };

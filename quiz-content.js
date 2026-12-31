@@ -1050,6 +1050,7 @@
     if (hudRefs.errorBox.hidden !== !hasError) hudRefs.errorBox.hidden = !hasError;
     setHudText(hudRefs.errorText, errDisplay);
     if (hasError) {
+      hudRefs.retryBtn.hidden = !!s.manualReview;
       const isCopyErr = isCopyError(s);
       setHudText(hudRefs.retryBtn, isCopyErr ? '↻ Copy Again' : '↻ Retry');
       const nextRetryAria = isCopyErr ? 'Copy quiz prompt again' : 'Retry current question';

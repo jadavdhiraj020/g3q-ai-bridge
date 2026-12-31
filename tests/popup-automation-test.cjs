@@ -43,6 +43,15 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
     await page.evaluate(() => window.pushSettings({ mode: 'clipboard-only', provider: 'clipboard' }));
     assert(await toggle.isHidden());
     assert(await page.isVisible('#fillBtn'));
+    await page.evaluate(() => change({ g3qBridgeStatus: { newValue: {
+      step: 'error', manualReview: true, text: 'Check submission', error: 'Check the quiz result'
+    } } }, 'session'));
+    assert(await page.isHidden('#retryBtn'));
+    assert(await page.isVisible('#liveErrText'));
+    await page.evaluate(() => change({ g3qBridgeStatus: { newValue: {
+      step: 'error', manualReview: false, error: 'AI is unavailable'
+    } } }, 'session'));
+    assert(await page.isVisible('#retryBtn'));
     console.log('PASS: automation summary, unpinned start, immediate pause and manual clipboard');
   } finally {
     await browser.close();

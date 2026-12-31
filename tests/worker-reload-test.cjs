@@ -43,5 +43,28 @@ const notify = (pageId, signature) => receive({ type: 'NEW_QUESTION', question: 
   const response = await worker.sendToAiTabWithFallback(2, 'question', false, () => false, 'chatgpt');
   assert.equal(response.retryable, false);
   assert.equal(sends, 1);
+  // A transient composer failure keeps the prompt. Conflicting labels get
+  // one clarification. Only the final unambiguous answer may reach the quiz.
+  vm.runInContext('busy = false; pendingByTab.clear()', worker);
+  const q = { signature: 'retry', type: 'Multiple choice', question: 'Capital?',
+    options: ['Delhi', 'Surat'], prompt: 'Original question' };
+  vm.runInContext('lastQuestionByTab', worker).set(3, q);
+  const prompts = [], applied = [], retries = [];
+  worker.emitStatus = s => { if (s.step === 'retrying') retries.push(s.text); };
+  worker.askAiTab = async prompt => {
+    prompts.push(prompt);
+    if (prompts.length === 1) throw Object.assign(new Error('input box not found'), { retryable: true });
+    if (prompts.length === 2) return 'Delhi\nSurat';
+    return 'Delhi';
+  };
+  worker.applyParsedAnswer = async (_, question, parsed) => applied.push(parsed.optionText);
+  await worker.handleAutoQuestion(3, q);
+  assert.deepEqual(prompts.slice(0, 2), [q.prompt, q.prompt]);
+  assert.match(prompts[2], /Conflicting answers/);
+  assert.equal(prompts.length, 3);
+  assert.deepEqual(applied, ['Delhi']);
+  assert.match(retries[0], /Retry 1/);
+  assert.match(retries[1], /Conflicting answers/);
+  console.log('Recovered from transport and parsing failures with one fill');
   console.log('Stale page, submission guard and changed Enter draft passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

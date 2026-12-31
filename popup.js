@@ -434,7 +434,7 @@ function render(state) {
   const isCopyErr = hasErr && /copy failed|copy prompt|click.*copy again/i.test(`${s.text || ''} ${s.error || ''}`);
   if (!hasErr) lastLocalErrorKind = '';
   if (liveErrBox.hidden !== !hasErr) liveErrBox.hidden = !hasErr;
-  if (retryBtn.hidden !== !hasErr) retryBtn.hidden = !hasErr;
+  retryBtn.hidden = !hasErr || !!s.manualReview;
   setTextIfChanged(retryBtn, isCopyErr ? '↻ Copy Again' : '↻ Retry');
   setTextIfChanged(liveErrText, hasErr ? (s.error || s.text || 'Something went wrong') : '');
 }

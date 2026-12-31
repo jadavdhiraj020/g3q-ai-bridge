@@ -544,7 +544,7 @@ function questionProgress(q) {
 
 function emitStatus(patch, tabId = lastQuizTabId) {
   statusMutated = true;
-  lastStatusObj = { ...lastStatusObj, ...patch };
+  lastStatusObj = { ...lastStatusObj, ...patch, manualReview: patch.text === 'Check submission' };
   persistSessionStatus(lastStatusObj);
   if (tabId != null) {
     chrome.tabs.sendMessage(tabId, { type: 'BRIDGE_STATUS', status: lastStatusObj, text: lastStatusObj.text }).catch(() => {});
@@ -2679,8 +2679,10 @@ async function handleAutoQuestion(tabId, question) {
     if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
     await emitStatus({
       step: 'error',
-      text: 'Stopped on error',
-      error: toUserError(err),
+      text: submittedQuestionByTab.get(tabId) === question.signature ? 'Check submission' : 'Stopped on error',
+      error: submittedQuestionByTab.get(tabId) === question.signature
+        ? 'Submit may have gone through. Check the result and advance manually. Do not submit twice.'
+        : toUserError(err),
       progress,
       qType,
       startedAt: null,
@@ -2795,10 +2797,11 @@ async function handleFillFromClipboard(candidateTabId, clipboardTextOverride) {
     console.warn('[G3Q Fill]', err);
     lastHandledByTab.delete(targetTabId);
     if (debuggerCanceled || myRunId !== autoRunId) return { ok: false, cancelled: true };
-    const errMsg = toUserError(err);
+    const uncertain = activeRunSig && submittedQuestionByTab.get(targetTabId) === activeRunSig;
+    const errMsg = uncertain ? 'Check the quiz result and advance manually. Do not submit twice.' : toUserError(err);
     await emitStatus({
       step: 'error',
-      text: 'Fill failed',
+      text: uncertain ? 'Check submission' : 'Fill failed',
       error: errMsg,
       startedAt: null,
       frozenMs: Date.now() - startedAt
