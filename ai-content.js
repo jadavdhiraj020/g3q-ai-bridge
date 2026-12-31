@@ -1141,15 +1141,18 @@
       if (t) return { text: t, fromCodeBlock: true };
     }
 
-    // 2. Scan backward for the last non-empty code block outside skipped chrome/thinking drawers.
+    // 2. Preserve multiple answer blocks so the parser can reject conflicts.
     const codeNodes = el.querySelectorAll('pre code, [data-code-block-source="true"] code, [data-code-block="true"] code, [data-code-block-source="true"], pre');
+    const blocks = [];
     for (let i = codeNodes.length - 1; i >= 0; i--) {
       const node = codeNodes[i];
       if (node.closest(skipSel)) continue;
       if ((node.tagName === 'PRE' || node.matches?.('[data-code-block-source="true"]')) && node.querySelector('code')) continue;
       const t = stripInvisible(collectCleanText(node, skipSel)).trim();
-      if (t) return { text: t, fromCodeBlock: true };
+      if (t) blocks.unshift(t);
     }
+    if (blocks.length === 1) return { text: blocks[0], fromCodeBlock: true };
+    if (blocks.length > 1) return { text: blocks.map((t) => '```\n' + t + '\n```').join('\n'), fromCodeBlock: true };
 
     // 3. Fallback to clean prose extraction (preserving newlines, skipping citations/sources/thinking).
     const prose = stripProseNoise(stripHeadingPrefix(collectCleanText(el, skipSel)), adapter);

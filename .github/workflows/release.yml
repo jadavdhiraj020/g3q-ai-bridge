@@ -24,6 +24,7 @@ jobs:
           node tests/delay-cancellation-test.cjs
           node tests/enter-draft-safety-test.cjs
           node tests/fuzzy-master-prompt-test.cjs
+          node tests/google-observed-responses-test.cjs
           node tests/live-parser-bugs-test.cjs
           node tests/multiple-answer-safety-test.cjs
           node tests/negation-accuracy-test.cjs
@@ -34,6 +35,7 @@ jobs:
           node tests/prompt-literal-accuracy-test.cjs
           node tests/provider-conversation-test.cjs
           node tests/provider-incomplete-fence-test.cjs
+          node tests/provider-multiple-blocks-test.cjs
           node tests/provider-selection-test.cjs
           node tests/provider-send-race-test.cjs
           node tests/quiz-text-read-test.cjs
@@ -54,6 +56,7 @@ jobs:
           node tests/popup-automation-test.cjs
           node tests/popup-provider-pending-test.cjs
           node tests/browser-providers-test.cjs
+          node tests/provider-multiple-blocks-browser-test.cjs
           node tests/browser-bridge-test.cjs
           node tests/browser-bridge-test.cjs --clipboard
           node tests/reorder-drag-e2e-test.cjs

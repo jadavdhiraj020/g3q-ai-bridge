@@ -123,6 +123,8 @@ node tests/worker-reload-test.cjs      # queued messages and Enter fallback
 node tests/provider-send-race-test.cjs # edited prompts, changed chats and cancellation
 node tests/provider-conversation-test.cjs # conversation changes while waiting
 node tests/provider-incomplete-fence-test.cjs # wait for incomplete text code blocks
+node tests/provider-multiple-blocks-test.cjs # preserve blocks for conflict checks
+node tests/google-observed-responses-test.cjs # parse observed Google response text
 node tests/submit-safety-test.cjs      # changed questions and slow submission responses
 node tests/submission-persistence-test.cjs # persist the guard before Submit
 node tests/cancellation-safety-test.cjs # input cancellation and uncertain submissions
@@ -146,6 +148,7 @@ These controlled browser checks work without installing an unpacked extension. T
 node tests/browser-bridge-test.cjs     # ChatGPT auto-open and 10 questions across all five types
 node tests/browser-bridge-test.cjs --clipboard  # HUD Copy and Fill, writes the test clipboard
 node tests/browser-providers-test.cjs  # six other AI adapters
+node tests/provider-multiple-blocks-browser-test.cjs # multiple blocks in Google and ChatGPT mock pages
 node tests/quiz-identity-test.cjs      # reused counter with changed choices
 node tests/popup-automation-test.cjs   # submission settings and pause
 node tests/popup-provider-pending-test.cjs
@@ -191,7 +194,7 @@ One local comparison used three runs per revision on the same machine. The two s
 
 These runs establish no overall speed improvement. They do not establish a worst-case 2-second limit or live-provider accuracy.
 
-The release workflow runs 24 Node suites and controlled browser checks before packaging. A failed check blocks that release. Live provider logins and the live G3Q site are outside this test coverage.
+The release workflow runs 26 Node suites and controlled browser checks before packaging. A failed check blocks that release. Live provider logins and the live G3Q site are outside this test coverage.
 
 ### Historical baseline
 | Suite | Score | Speed | Errors |

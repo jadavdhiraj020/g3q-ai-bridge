@@ -660,6 +660,7 @@
     if (!el) return { text: '', fromCodeBlock: false };
     const tryNodes = (sel, skipIfHasCode) => {
       const nodes = el.querySelectorAll(sel);
+      const blocks = [];
       for (let i = nodes.length - 1; i >= 0; i--) {
         const node = nodes[i];
         if (node.closest(SKIP_CHROME_SEL)) continue;
@@ -667,8 +668,10 @@
         const t = stripInvisible(collectCleanText(node, false)).trim();
         if (!t) continue;
         if (skipIfHasCode && t.split('\n').every((l) => !l.trim() || CODE_CHROME_RE.test(l.trim()))) continue;
-        return { text: t, fromCodeBlock: true };
+        blocks.unshift(t);
       }
+      if (blocks.length === 1) return { text: blocks[0], fromCodeBlock: true };
+      if (blocks.length > 1) return { text: blocks.map((t) => '```\n' + t + '\n```').join('\n'), fromCodeBlock: true };
       return null;
     };
     return (
