@@ -55,7 +55,7 @@
   const INDIC_NEG_GLOBAL_RE = new RegExp(INDIC_NEG_RE.source, 'gu');
   const MATCH_SEP_RE = /(\s*(?:-->|->|→|➔|➡\uFE0F?|⇒|⟹|➜|⟶|➝|➞|»|=>)\s*)/;
   const MATCH_FALLBACK_SEP_RE = /\s*(?:[:=—–|]|\t)\s*|\s+-\s+/;
-  const MATCH_SPLIT_FALLBACK_RE = /(\s*[:=—–\t]\s*|\s+-\s+)/;
+  const MATCH_SPLIT_FALLBACK_RE = /(\s*[:=—–|\t]\s*|\s+-\s+)/;
   const MATCH_TABLE_RULE_RE = /^\|?[\s:-]+\|[\s:|-]*$/;
   const LEADING_NOISE_RE = /^(?:plain\s*text|plaintext|markdown|md|text|txt|json|csv|yaml|yml|sql|ini|log|code|output|copy(?:\s*code)?|copied!?|wrap|enable\s+word\s+wrap|chatgpt(?:\s*said\s*:)?)\s*\n+/i;
   const TRAILING_NOISE_RE = /\n+(?:copy(?:\s*code)?|copied!?|edit|wrap|run|download)\s*$/i;
@@ -220,7 +220,9 @@
           : '1 line: Blank 1: <exact option> (no added bullet or quotes).';
       }
       const commaNote = hasCommaOpt ? ', keeping commas inside options verbatim' : '';
-      const reuseNote = opts.length >= blankCount ? ' Use each option chip once.' : ' You may reuse an option chip if needed.';
+      const hasDupOpt = new Set(opts.map((o) => norm(o))).size < opts.length;
+      const dupNote = hasDupOpt ? ' (if an option text appears more than once in Options, you may use it that many times)' : '';
+      const reuseNote = opts.length >= blankCount ? ` Use each option chip once.${dupNote}` : ' You may reuse an option chip if needed.';
       return `${blankCount} lines (one per line, never comma-separated): Blank 1: <exact option> through Blank ${blankCount}: <exact option>${commaNote}.${reuseNote}`;
     }
     if (q.type === 'Match') {
@@ -228,9 +230,11 @@
       const opts = Array.isArray(q.options) ? q.options : [];
       const rowCount = rows.length;
       const optCount = opts.length;
+      const hasDupOpt = new Set(opts.map((o) => norm(o))).size < opts.length;
+      const dupNote = hasDupOpt ? ' (if an option text appears more than once in Options, you may use it that many times)' : '';
       const uniqRule = rowCount > 0 && optCount === rowCount
-        ? 'Use each row and option once.'
-        : (optCount > rowCount ? 'Use each row once; do not reuse an option.' : 'Use each row once.');
+        ? `Use each row and option once.${dupNote}`
+        : (optCount > rowCount ? `Use each row once; do not reuse an option.${dupNote}` : 'Use each row once.');
       const hasInnerArrow = [...rows, ...opts].some((s) => INNER_ARROW_RE.test(String(s || '')));
       const arrowNote = hasInnerArrow
         ? ' Keep any arrows inside row/option text verbatim; use the outer " -> " as the pair separator.'
@@ -255,18 +259,18 @@
   }
 
   function appendPromptLists(lines, q) {
+    const qAndOpts = `${q.question || ''} ${(q.options || []).join(' ')}`;
     if (q.type === 'True/False' && /[0-9૦-૯०-९]/.test(q.question)) {
       lines.push('Check the exact official figure, unit (crore/lakh/million/GW), date, location and period independently. A substituted figure or unit is False even with qualifiers like "over"/"up to". For pure math use literal inequalities.');
     }
-    if (q.type === 'Fill in the blank') {
-      const optStr = (q.options || []).join(' ');
-      if (/\bFY\s*\d/i.test(optStr)) {
-        lines.push('Verify each year and amount as a pair and place each slot by unit, regardless of option order.');
-      } else if (/[0-9૦-૯०-९]/.test(optStr) && /(?:crore|lakh|million|billion|GW|MW|km|%|rupee|budget|cost|worth|capacity)/i.test(`${q.question} ${optStr}`)) {
-        lines.push('Recall the exact official number and unit for the named project, city or scheme before choosing between close numeric options.');
+    if (q.type === 'Fill in the blank' || q.type === 'Match') {
+      if (/\bFY\s*\d/i.test(qAndOpts)) {
+        lines.push('Verify each year and amount as a pair and place each slot/row by unit, regardless of option order.');
+      } else if (/[0-9૦-૯०-९]/.test(qAndOpts) && /(?:crore|lakh|million|billion|GW|MW|km|%|rupee|budget|cost|worth|capacity|fund)/i.test(qAndOpts)) {
+        lines.push('Recall the exact official number and unit for each named project, city, fund or scheme before matching close numeric options.');
       }
     }
-    if (q.type === 'Multiple choice' && (q.options || []).length && (q.options || []).every(x => /%|percent/i.test(x))) {
+    if (q.type === 'Multiple choice' && (q.options || []).length && (q.options || []).some(x => /%|percent/i.test(x))) {
       lines.push('Verify the exact reporting year, denominator and share. Distinguish share from growth rate.');
     }
     const indentItem = (s) => String(s ?? '').replace(/\n/g, '\n  ');
@@ -294,7 +298,7 @@
 
   function formatPrompt(q) {
     const lines = [
-      'Reply immediately with the accurate, correct answer in ONE plain-text code block only (this question only, never repeat a previous answer). Do not restate the question. Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text.',
+      'Reply with ONLY the accurate, correct answer in ONE plain-text code block (this question only, never repeat a previous answer). Do not restate the question. Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve quotes, symbols, and punctuation if they are part of the exact required answer text.',
       `Format: ${buildFormatSpec(q)}`,
       `Type: ${q.type}`,
       `Q: ${q.question}`
@@ -306,7 +310,7 @@
 
   function formatFollowUpPrompt(q) {
     const lines = [
-      'New question only. Give the accurate, correct answer immediately in ONE code block only (no explanation/added [1]/URL/Source:, keep literal text).',
+      'New question only (never repeat a previous answer). Reply with ONLY the accurate, correct answer in ONE plain-text code block. Do not restate the question or add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve quotes, symbols, and punctuation if part of the exact answer.',
       `Format: ${buildFormatSpec(q)}`,
       `Type: ${q.type}`,
       `Q: ${q.question}`
@@ -365,23 +369,27 @@
 
   function isSameParsedAnswer(q, a, b) {
     if (!q || !a || !b) return false;
+    const sameOpt = (x, y) => norm(x) === norm(y) && sameSymbols(x, y);
     if (q.type === 'Fill in the blank') {
       const pa = a.picks || [];
       const pb = b.picks || [];
       if (pa.length !== pb.length) return false;
-      return pa.every((x, i) =>
-        (x.blankNumber || i + 1) === (pb[i].blankNumber || i + 1) &&
-        norm(x.optionText) === norm(pb[i].optionText)
-      );
+      const mapB = new Map(pb.map((x, i) => [x.blankNumber || i + 1, x.optionText]));
+      return pa.every((x, i) => {
+        const key = x.blankNumber || i + 1;
+        return mapB.has(key) && sameOpt(x.optionText, mapB.get(key));
+      });
     }
     if (q.type === 'Match') {
       const pa = a.pairs || [];
       const pb = b.pairs || [];
       if (pa.length !== pb.length) return false;
-      return pa.every((x, i) =>
-        norm(x.rowText) === norm(pb[i].rowText) &&
-        norm(x.optionText) === norm(pb[i].optionText)
-      );
+      const mapB = new Map(pb.map((x) => [x.rowIndex != null ? `i:${x.rowIndex}` : `t:${norm(x.rowText)}`, x]));
+      return pa.every((x) => {
+        const key = x.rowIndex != null ? `i:${x.rowIndex}` : `t:${norm(x.rowText)}`;
+        const peer = mapB.get(key);
+        return peer && sameOpt(x.rowText, peer.rowText) && sameOpt(x.optionText, peer.optionText);
+      });
     }
     if (q.type === 'Reorder') {
       const oa = a.orderNumbers || [];
@@ -389,7 +397,7 @@
       if (oa.length !== ob.length) return false;
       return oa.every((v, i) => v === ob[i]);
     }
-    return norm(a.optionText || a.answer || '') === norm(b.optionText || b.answer || '');
+    return sameOpt(a.optionText || a.answer || '', b.optionText || b.answer || '');
   }
 
   function buildRetryPrompt(q, reason) {
@@ -412,10 +420,10 @@
 
   function buildMasterPrompt() {
     return [
-      'English quiz questions, one at a time. Each is brand new — never repeat a previous answer.',
-      'Give the accurate, correct answer immediately in ONE plain-text code block only.',
-      'No reasoning, explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text. Do not restate the question.',
-      'Copy option/row text verbatim. Reorder: ASCII digits only.',
+      'Quiz questions, one at a time. Each is brand new — never repeat a previous answer.',
+      'Reply with ONLY the accurate, correct answer in ONE plain-text code block.',
+      'No reasoning, explanation, [1] citations, URLs, Source:, or follow-up text. Preserve quotes, symbols, and punctuation if they are part of the exact required answer text. Do not restate the question.',
+      'Copy option/row text verbatim in the original script. Reorder: ASCII digits only.',
       '',
       'Examples:',
       '',
@@ -1507,6 +1515,7 @@
       const pairs = new Array(rowTexts.length).fill(null);
       const usedRows = new Set();
       const usedOpts = new Set();
+      const allowReuse = optTexts.length < rowTexts.length;
 
       if (parsedRawPairs.length) {
         // TRUE two-pass row matching: pass 1 exact ONLY (case, norm, combining marks, symbol parity)
@@ -1548,11 +1557,15 @@
           }
         }
         for (const item of pendingOpts) {
-          if (matchesAnyUsedExact(item.right, optTexts, usedOpts)) {
+          if (!allowReuse && matchesAnyUsedExact(item.right, optTexts, usedOpts)) {
             throw new Error(`Duplicate option "${item.right}" for row "${rowTexts[item.rowIdx]}"`);
           }
           let matchedOptIdx = findBestOptionIndex(item.right, optTexts, usedOpts);
           if (matchedOptIdx < 0) matchedOptIdx = findFuzzyMatchIndex(item.right, optTexts, usedOpts);
+          if (matchedOptIdx < 0 && allowReuse) {
+            matchedOptIdx = findBestOptionIndex(item.right, optTexts, new Set());
+            if (matchedOptIdx < 0) matchedOptIdx = findFuzzyMatchIndex(item.right, optTexts, new Set());
+          }
           if (matchedOptIdx < 0) throw new Error(`Could not match option "${item.right}" for row "${rowTexts[item.rowIdx]}"`);
           usedOpts.add(matchedOptIdx);
           pairs[item.rowIdx] = {
@@ -1606,10 +1619,11 @@
             }
           }
           for (const r of pending) {
-            if (matchesAnyUsedExact(slice[r], optTexts, usedOpts)) {
+            if (!allowReuse && matchesAnyUsedExact(slice[r], optTexts, usedOpts)) {
               throw new Error(`Duplicate option "${slice[r]}" for row "${rowTexts[r]}"`);
             }
             let matchedOptIdx = findBestOptionIndex(slice[r], optTexts, usedOpts);
+            if (matchedOptIdx < 0 && allowReuse) matchedOptIdx = findBestOptionIndex(slice[r], optTexts, new Set());
             if (matchedOptIdx < 0) matchedOptIdx = findFuzzyMatchIndex(slice[r], optTexts, usedOpts);
             if (matchedOptIdx >= 0) {
               usedOpts.add(matchedOptIdx);

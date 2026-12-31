@@ -40,12 +40,12 @@
     .live-card[data-step="checking"] { --accent: #67e8f9; --accent-bg: rgba(34,211,238,.22); }
     .live-card[data-step="done"]     { --accent: #86efac; --accent-bg: rgba(74,222,128,.22); }
     .live-card[data-step="error"]    { --accent: #fecaca; --accent-bg: rgba(248,113,113,.22); border-color: rgba(248,113,113,.65); }
-    .live-top { display: flex; align-items: center; gap: 7px; }
+    .live-top { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 7px; }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: 0 0 auto; }
     .live-card[data-step="asking"] .dot { background: transparent; border: 2px solid rgba(199,210,254,.32); border-top-color: var(--accent); width: 10px; height: 10px; animation: spin .8s linear infinite; }
     .live-card[data-step="copying"] .dot, .live-card[data-step="retrying"] .dot, .live-card[data-step="filling"] .dot, .live-card[data-step="checking"] .dot { animation: pulse 1.2s ease-in-out infinite; }
-    .live-step { font-weight: 700; font-size: 13px; min-width: 0; }
-    .live-badges { margin-left: auto; display: flex; align-items: center; gap: 4px; flex-shrink: 0; white-space: nowrap; }
+    .live-step { font-weight: 700; font-size: 13px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .live-badges { margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; }
     .chip { padding: 1px 6px; border-radius: 5px; font-size: 10.5px; font-weight: 700; background: rgba(255,255,255,.12); color: #f1f5f9; }
     .chip.type { background: var(--accent-bg); color: var(--accent); }
     .chip.result.is-correct { background: rgba(22, 163, 74, .28); color: #86efac; }
@@ -284,7 +284,7 @@
       </select>
       <div id="secondaryCustomUrlRow" class="custom-url-row" hidden>
         <div class="url-input-wrap">
-          <input id="secondaryCustomAiUrl" type="url" placeholder="https://grok.com or http://localhost:3000" autocomplete="off" spellcheck="false">
+          <input id="secondaryCustomAiUrl" type="url" placeholder="https://grok.com or http://localhost:3000" autocomplete="off" spellcheck="false" aria-describedby="secondaryCustomUrlMsg">
           <button id="connectSecondaryBtn" class="connect-btn" type="button">Save</button>
         </div>
         <div id="secondaryCustomUrlMsg" class="url-msg" role="status" aria-live="polite"></div>

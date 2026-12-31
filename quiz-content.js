@@ -534,6 +534,7 @@
 
   const extractQuestion = (card, prefetchedQNum) => {
     if (!card) return null;
+    if (card.getAttribute('aria-busy') === 'true' || card.querySelector('[aria-busy="true"], [data-loading="true"], [data-skeleton], .skeleton')) return null;
     const buttons = [...card.querySelectorAll('button')].filter(isVisible);
     const rawBtnCache = new Map();
     const labelCache = new Map();
@@ -592,13 +593,13 @@
 
     const textBeforeControls = rawText.split(CONTROLS_SPLIT_RE)[0] || '';
     const lines = textBeforeControls.split('\n').map(cleanText).filter(Boolean);
-    const firstStemLine = () => lines.find((l) => !GENERIC_HEADING_RE.test(l) && !INSTRUCTION_RE.test(l)) || lines[0] || textBeforeControls;
+    const firstStemLine = () => lines.find((l) => !GENERIC_HEADING_RE.test(l) && !INSTRUCTION_RE.test(l)) || '';
 
     if (isReorder) {
       type = 'Reorder';
       items = getReorderItemsClean(liItems);
       itemIds = liItems.map((li) => li.dataset.itemId || '');
-      question = getVisibleStemHeading() || firstStemLine();
+      question = getVisibleStemHeading() || firstStemLine() || lines[0] || 'Match';
     } else if (isMatch) {
       type = 'Match';
       const rawRows = dropButtons.map((db) => getMatchRowLabel(db, dropButtons, card));
@@ -618,7 +619,7 @@
         ? draggables
         : buttons.filter((b) => !P.SUBMIT_RE.test(cachedLabel(b)) && !P.DROP_RE.test(cachedLabel(b)) && !isBlankBtn(cachedLabel(b), b) && !isUtilityBtn(b, cachedLabel(b)));
       options = poolButtons.map((b) => cleanText(cachedLabel(b))).filter(Boolean);
-      question = getVisibleStemHeading() || firstStemLine();
+      question = getVisibleStemHeading() || firstStemLine() || lines[0] || 'Match';
     } else if (isFill) {
       type = 'Fill in the blank';
       const poolButtons = draggables.length
@@ -652,8 +653,8 @@
     // Reject hydrating / loading / empty skeleton cards so they never poison lastQKey!
     if (type === 'Reorder' && (items.length < 2 || items.some(item => !item) ||
         itemIds.some(id => !id.trim()) || new Set(itemIds).size !== items.length)) return null;
-    if (type === 'Match' && (!rows.length || !rows.every(Boolean) || !options.length)) return null;
-    if (type !== 'Reorder' && type !== 'Match' && (!options.length || !cleanText(question))) return null;
+    if (type === 'Match' && (rows.length < 2 || !rows.every(Boolean) || options.length < 2 || (dropButtons.length > 0 && rows.length !== dropButtons.length))) return null;
+    if (type !== 'Reorder' && type !== 'Match' && (!cleanText(question) || (isChoice(type) ? options.length < 2 : !options.length))) return null;
 
     const qNum = prefetchedQNum !== undefined ? prefetchedQNum : getQuestionNumber();
     // A partial drag changes the DOM order. Keep numbers tied to the prompt
@@ -1186,7 +1187,8 @@
     const prevStep = hudRefs.root.dataset.step;
     if (prevStep !== s.step) hudRefs.root.dataset.step = s.step;
     setHudText(hudRefs.step, label);
-    const resultText = s.result === 'correct' ? '✓ Correct' : (s.result === 'incorrect' ? '✗ Incorrect' : '');
+    const showResult = s.step === 'checking' || (s.step === 'done' && lastSignature !== 'RESULT_PAGE' && !/Quiz complete/i.test(s.text || ''));
+    const resultText = showResult ? (s.result === 'correct' ? '✓ Correct' : (s.result === 'incorrect' ? '✗ Incorrect' : '')) : '';
     const sc = Number.isFinite(s.scoreCorrect) ? s.scoreCorrect : 0;
     const si = Number.isFinite(s.scoreIncorrect) ? s.scoreIncorrect : 0;
     const scoreText = (sc + si) > 0 ? `✓ ${sc} · ✗ ${si}` : '';
@@ -1196,8 +1198,8 @@
     setHudText(hudRefs.progress, s.progress || '');
     setHudText(hudRefs.qType, shortType);
     setHudText(hudRefs.resultBadge, resultText);
-    hudRefs.resultBadge.classList.toggle('is-correct', s.result === 'correct');
-    hudRefs.resultBadge.classList.toggle('is-incorrect', s.result === 'incorrect');
+    hudRefs.resultBadge.classList.toggle('is-correct', showResult && s.result === 'correct');
+    hudRefs.resultBadge.classList.toggle('is-incorrect', showResult && s.result === 'incorrect');
     setHudText(hudRefs.scoreChip, scoreText);
     setHudText(hudRefs.subtext, s.text || '');
     if (hudRefs.subtext.title !== (s.text || '')) hudRefs.subtext.title = s.text || '';
@@ -1231,16 +1233,19 @@
     if (hudRefs.toggle.getAttribute('aria-expanded') !== String(!collapsedNow)) hudRefs.toggle.setAttribute('aria-expanded', String(!collapsedNow));
 
     const isOn = !!settings.enabled;
-    hudRefs.startBtn.disabled = isOn;
-    hudRefs.stopBtn.disabled = !isOn;
-    hudRefs.restartBtn.disabled = false;
+    const isQuizComplete = s.step === 'done' && (lastSignature === 'RESULT_PAGE' || /Quiz complete/i.test(s.text || ''));
+    hudRefs.startBtn.disabled = isOn || isQuizComplete;
+    hudRefs.stopBtn.disabled = !isOn || isQuizComplete;
+    hudRefs.restartBtn.disabled = isQuizComplete;
     syncTimer();
-    if (hudPos) applyHudPos(hudPos);
+    if (hudPos && window.innerWidth > 1024) applyHudPos(hudPos);
   };
 
   const updateStatus = (patch) => {
     if (tornDown) return;
-    statusObj = { ...statusObj, ...patch };
+    const nextStep = patch.step ?? statusObj.step;
+    const clearResult = patch.result === undefined && /^(?:idle|copying|asking|retrying|filling|error)$/.test(nextStep);
+    statusObj = { ...statusObj, ...patch, ...(clearResult ? { result: '' } : {}) };
     lastTimerKey = '';
     renderHud();
   };
@@ -1402,7 +1407,8 @@
     scoreIncorrect = 0;
     scoredKeys.clear();
     maxSeenQNum = 0;
-    statusObj = { ...statusObj, scoreCorrect: 0, scoreIncorrect: 0, qDone: 0, avgMs: null, lastTotalMs: null };
+    lastBgStatusProgress = '';
+    statusObj = { ...statusObj, result: '', progress: '', scoreCorrect: 0, scoreIncorrect: 0, qDone: 0, avgMs: null, lastTotalMs: null };
     if (notify) {
       safeSend({ type: 'QUIZ_SCORE_UPDATE', scoreCorrect: 0, scoreIncorrect: 0, reset: true });
     }
@@ -1412,13 +1418,8 @@
     if (result !== 'correct' && result !== 'incorrect') return;
     const hdr = getQuestionNumber();
     if (hdr && hdr.current > maxSeenQNum) maxSeenQNum = hdr.current;
-    let key = String(explicitKey || '').trim() || lastQKey || statusObj.progress || lastSignature || '';
-    if (!key && hdr) key = `${hdr.current}/${hdr.total}`;
-    if (!key) {
-      const card = getVisibleCard();
-      if (card) key = cleanText(getText(card)).slice(0, 80);
-    }
-    key = key.replace(/^Q(?=\d+\/\d+$)/i, '');
+    const hdrKey = hdr ? `${hdr.current}/${hdr.total}` : '';
+    let key = String(explicitKey || lastQKey || hdrKey || statusObj.progress || lastSignature || '').trim().replace(/^Q(?=\d+\/\d+$)/i, '');
     if (!key || scoredKeys.has(key)) return;
     scoredKeys.add(key);
     if (result === 'correct') scoreCorrect++;
@@ -1508,6 +1509,18 @@
         isResultPage = (P.RESULT_RE.test(bodyText) || RESULT_SUMMARY_RE.test(bodyText)) && RESULT_BODY_RE.test(bodyText);
       }
       if (isResultPage) {
+        const bodyTxt = getText(document.body);
+        const mCor = bodyTxt.match(/\b(\d{1,3})\s*(?:Correct\b|સાચા(?![\p{L}\p{M}]))/iu);
+        const mInc = bodyTxt.match(/\b(\d{1,3})\s*(?:(?:Incorrect|Wrong)\b|ખોટા(?![\p{L}\p{M}]))/iu);
+        if (mCor && mInc) {
+          const rc = Number(mCor[1]);
+          const ri = Number(mInc[1]);
+          if (Number.isFinite(rc) && Number.isFinite(ri) && rc + ri > 0 && rc + ri >= scoreCorrect + scoreIncorrect && rc + ri <= 200) {
+            scoreCorrect = rc;
+            scoreIncorrect = ri;
+            safeSend({ type: 'QUIZ_SCORE_UPDATE', scoreCorrect, scoreIncorrect });
+          }
+        }
         const frozenMs = statusObj.startedAt ? Date.now() - statusObj.startedAt : statusObj.frozenMs;
         lastSignature = 'RESULT_PAGE';
         lastResultPath = location.pathname;
@@ -1516,7 +1529,7 @@
         lastCardEl = null;
         cachedHeaderEl = null;
         currentQuestion = null;
-        updateStatus({ step: 'done', text: 'Quiz complete!', error: '', startedAt: null, frozenMs });
+        updateStatus({ step: 'done', text: 'Quiz complete!', error: '', result: '', scoreCorrect, scoreIncorrect, startedAt: null, frozenMs });
         safeSend({ type: 'QUIZ_RESULT_PAGE', frozenMs });
       } else if (lastQKey || lastSignature) {
         // Left a quiz mid-way back to lobby/loading screen — reset so Q1 of next quiz runs!
@@ -1527,6 +1540,7 @@
         lastCardEl = null;
         cachedHeaderEl = null;
         currentQuestion = null;
+        safeSend({ type: 'QUIZ_CARD_GONE' });
         if (statusObj.step !== 'idle' && statusObj.step !== 'done') {
           updateStatus({ step: 'idle', text: settings.enabled ? 'Watching questions…' : 'Ready (Alt+Z to Start)', error: '', progress: '', qType: '', result: '', startedAt: null, frozenMs: null });
         }
@@ -1590,7 +1604,8 @@
 
     // Dispatch NEW_QUESTION immediately ahead of Shadow DOM HUD paint for ~1-15ms faster IPC!
     const bgSeqBefore = lastBgStatusSeq;
-    safeSend({ type: 'NEW_QUESTION', question: q, copied: false });
+    const detectedAt = Date.now();
+    safeSend({ type: 'NEW_QUESTION', question: { ...q, detectedAt }, copied: false });
 
     const isAutoActive = settings.enabled && settings.mode === 'auto-chatgpt' && settings.provider !== 'clipboard';
     if (isAutoActive) {
@@ -1659,8 +1674,9 @@
       settings = { ...settings, ...sanitizeSettingsPatch(msg.settings) };
       const providerChanged = settings.provider !== wasProvider || settings.customAiUrl !== wasCustomUrl;
       const isProtectedStep = ['copying', 'asking', 'retrying', 'filling', 'checking', 'done', 'error'].includes(statusObj.step);
-      if (lastSignature === 'RESULT_PAGE' && !document.querySelector('[data-quiz-question-card]')
-          && (!lastResultPath || location.pathname === lastResultPath || RESULT_PATH_RE.test(location.pathname))) {
+      if ((lastSignature === 'RESULT_PAGE' && !document.querySelector('[data-quiz-question-card]')
+          && (!lastResultPath || location.pathname === lastResultPath || RESULT_PATH_RE.test(location.pathname)))
+          || (statusObj.step === 'done' && /Quiz complete/i.test(statusObj.text || ''))) {
         updateStatus({ step: 'done', text: 'Quiz complete!', error: '', startedAt: null });
       } else if (settings.enabled !== wasEnabled || providerChanged || (!isProtectedStep && settings.enabled)) {
         lastBgStatusStep = 'idle';
@@ -1697,7 +1713,9 @@
             patch.result = '';
           }
         }
-        if (patch.result === 'correct' || patch.result === 'incorrect') {
+        if ((patch.result === 'correct' || patch.result === 'incorrect') &&
+            (patch.step === 'checking' || (patch.step === 'done' && !/Quiz complete/i.test(patch.text || ''))) &&
+            !(patch.scoreCorrect === 0 && patch.scoreIncorrect === 0 && patch.progress === '')) {
           recordQuizScore(patch.result, patch.progress || statusObj.progress || '');
         }
         if (patch.scoreCorrect === undefined) patch.scoreCorrect = scoreCorrect;

@@ -69,6 +69,9 @@ let connectPending = false;
 let secondaryConnectPending = false;
 let sideBySidePending = false;
 let connectSeq = 0;
+let secondaryConnectSeq = 0;
+let secondarySwitchSeq = 0;
+let choosingSecondary = false;
 let lastKnownPermission = null;
 let permissionCheckKey = '';
 let lastKnownSecondaryPermission = null;
@@ -246,6 +249,7 @@ function syncPresetChips() {
 
 function updateDraftControls() {
   const dirty = providerEl.value === 'custom' && customDraftDirty;
+  const secondaryDirty = secondaryProviderEl?.value === 'custom' && secondaryDraftDirty;
   openAiBtn.disabled = dirty;
   if (sideBySideBtn) {
     sideBySideBtn.disabled = dirty || sideBySidePending || providerEl.value === 'clipboard';
@@ -255,6 +259,10 @@ function updateDraftControls() {
   newAiTab.disabled = dirty;
   connectAiBtn.disabled = connectPending;
   connectAiBtn.setAttribute('aria-busy', String(connectPending));
+  if (connectSecondaryBtn) {
+    connectSecondaryBtn.disabled = secondaryConnectPending;
+    connectSecondaryBtn.setAttribute('aria-busy', String(secondaryConnectPending));
+  }
   document.querySelectorAll('.preset-chip[data-url]').forEach((chip) => {
     chip.disabled = connectPending;
   });
@@ -262,12 +270,12 @@ function updateDraftControls() {
   // provider and bypass its access and tab checks. Stop stays available while running.
   const en = !!currentSettings?.enabled;
   const isClipboard = providerEl.value === 'clipboard';
-  const providerSettled = lastState && currentSettings && !pendingWrites && !choosingProvider
+  const providerSettled = lastState && currentSettings && !pendingWrites && !choosingProvider && !choosingSecondary
     && getEffectiveProvider(currentSettings) === providerEl.value
     && (!lastState.aiProvider || lastState.aiProvider === providerEl.value);
-  startBtn.disabled = togglePending || en || isClipboard || dirty || !providerSettled;
+  startBtn.disabled = togglePending || en || isClipboard || dirty || secondaryDirty || !providerSettled;
   stopBtn.disabled = togglePending || !en;
-  restartBtn.disabled = togglePending || isClipboard || (!en && (dirty || !providerSettled));
+  restartBtn.disabled = togglePending || isClipboard || dirty || secondaryDirty || (!en && !providerSettled);
   startBtn.setAttribute('aria-busy', String(togglePending));
   stopBtn.setAttribute('aria-busy', String(togglePending));
   restartBtn.setAttribute('aria-busy', String(togglePending));
@@ -466,7 +474,7 @@ function renderSecondaryConnection(state, primaryProviderId) {
       openSecondaryAiBtn.classList.add('primary');
     }
   } else {
-    const sameProv = secId === primaryProviderId;
+    const sameProv = secId === primaryProviderId && (secId !== 'custom' || (state.settings.customAiUrl || '') === secUrl);
     setTextIfChanged(secondaryChatBadge, sameProv ? 'Need 2nd tab' : 'Not open');
     if (secondaryChatBadge.className !== 'badge warn') secondaryChatBadge.className = 'badge warn';
     if (openSecondaryAiBtn) {
@@ -581,7 +589,7 @@ function refresh(onState) {
   refreshPending = false;
   safeMsg({ type: 'GET_STATE' }, (state) => {
     pollInFlight = false;
-    const fresh = state && requestedAt === revision && !pendingWrites && !choosingProvider;
+    const fresh = state && requestedAt === revision && !pendingWrites && !choosingProvider && !choosingSecondary;
     const sameProvider = fresh && (!state.aiProvider || state.aiProvider === getEffectiveProvider(state.settings));
     if (sameProvider) {
       lastStep = state.status?.step || 'idle';
@@ -896,6 +904,10 @@ openAiBtn.addEventListener('click', () => {
 if (secondaryProviderEl) {
   secondaryProviderEl.addEventListener('change', () => {
     const nextSec = secondaryProviderEl.value;
+    revision++;
+    localNoticeUntil = 0;
+    const swToken = ++secondarySwitchSeq;
+    choosingSecondary = false;
     secondaryDraftDirty = false;
     setSecondaryCustomMsg('');
     secondaryPermissionCheckKey = '';
@@ -916,15 +928,27 @@ if (secondaryProviderEl) {
     }
     if (secondaryCustomUrlRow) secondaryCustomUrlRow.hidden = true;
     const meta = getProviderMeta(nextSec);
-    if (!meta.builtIn) {
-      // Request permission synchronously inside user gesture!
-      requestOriginPermission(nextSec, '', (granted) => {
-        lastKnownSecondaryPermission = granted;
-        secondaryPermissionCheckKey = `${nextSec}|`;
-        refresh();
-      });
+    if (meta.builtIn) {
+      update({ secondaryProvider: nextSec });
+      return;
     }
-    update({ secondaryProvider: nextSec });
+    choosingSecondary = true;
+    updateDraftControls();
+    let permDone = false;
+    let saveDone = false;
+    let saveOk = false;
+    let permGranted = false;
+    const finishSwitch = () => {
+      if (!permDone || !saveDone || swToken !== secondarySwitchSeq || secondaryProviderEl.value !== nextSec) return;
+      choosingSecondary = false;
+      updateDraftControls();
+      if (!saveOk) return;
+      lastKnownSecondaryPermission = permGranted;
+      secondaryPermissionCheckKey = `${nextSec}|`;
+      refresh();
+    };
+    requestOriginPermission(nextSec, '', (granted) => { permGranted = granted; permDone = true; finishSwitch(); });
+    update({ secondaryProvider: nextSec }, () => { saveOk = true; saveDone = true; finishSwitch(); }, () => { saveOk = false; saveDone = true; finishSwitch(); }, { skipRefresh: true });
   });
 }
 
@@ -932,6 +956,8 @@ if (secondaryCustomAiUrlEl) {
   secondaryCustomAiUrlEl.addEventListener('input', () => {
     secondaryDraftDirty = secondaryCustomAiUrlEl.value.trim() !== (currentSettings?.secondaryCustomAiUrl || '');
     setSecondaryCustomMsg(secondaryDraftDirty ? 'Unsaved URL. Click Save.' : '');
+    updateDraftControls();
+    if (lastState) renderSecondaryConnection(lastState, getEffectiveProvider(lastState.settings));
   });
   secondaryCustomAiUrlEl.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
@@ -951,25 +977,40 @@ if (connectSecondaryBtn && secondaryCustomAiUrlEl) {
       secondaryCustomAiUrlEl.focus();
       return;
     }
+    localNoticeUntil = 0;
     secondaryCustomAiUrlEl.value = norm.url;
+    const token = ++secondaryConnectSeq;
     secondaryConnectPending = true;
+    setTextIfChanged(connectSecondaryBtn, 'Saving…');
+    updateDraftControls();
     let permDone = false;
     let saveDone = false;
     let saveOk = false;
     let permGranted = false;
     const finish = () => {
-      if (!permDone || !saveDone) return;
+      if (!permDone || !saveDone || token !== secondaryConnectSeq) return;
       secondaryConnectPending = false;
+      setTextIfChanged(connectSecondaryBtn, 'Save');
+      if (secondaryProviderEl?.value !== 'custom' || secondaryCustomAiUrlEl.value.trim() !== norm.url) {
+        updateDraftControls();
+        return;
+      }
       if (!saveOk) {
         setSecondaryCustomMsg('Could not save URL.', 'err');
+        updateDraftControls();
         return;
       }
       secondaryDraftDirty = false;
       lastKnownSecondaryPermission = permGranted;
       secondaryPermissionCheckKey = `custom|${norm.url}`;
+      updateDraftControls();
       if (permGranted) {
-        setSecondaryCustomMsg('Saved & connecting…', 'ok');
-        sendChange({ type: 'OPEN_AI_TAB', provider: 'custom', customAiUrl: norm.url, role: 'secondary', excludeTabId: lastState?.aiTabId ?? null });
+        setSecondaryCustomMsg('Connecting…', 'ok');
+        sendChange({ type: 'OPEN_AI_TAB', provider: 'custom', customAiUrl: norm.url, role: 'secondary', excludeTabId: lastState?.aiTabId ?? null }, () => {
+          if (token === secondaryConnectSeq) setSecondaryCustomMsg('Saved & connected.', 'ok');
+        }, (err) => {
+          if (token === secondaryConnectSeq) setSecondaryCustomMsg(err?.error || 'Saved. Open the tab manually.', 'err');
+        });
       } else {
         setSecondaryCustomMsg('Saved. Click Grant Access.', 'err');
         refresh();
@@ -989,20 +1030,27 @@ if (openSecondaryAiBtn) {
       secondaryCustomAiUrlEl?.focus();
       return;
     }
+    localNoticeUntil = 0;
     const secUrl = currentSettings?.secondaryCustomAiUrl || '';
     const meta = getProviderMeta(secId);
     const excludeTabId = lastState?.aiTabId ?? null;
-    if (meta.builtIn || (lastState && lastState.secondaryAiPermissionGranted === true && lastState.secondaryProvider === secId)) {
+    const key = `${secId}|${secUrl}`;
+    const knownGranted = (secondaryPermissionCheckKey === key && lastKnownSecondaryPermission === true)
+      || (lastState && lastState.secondaryAiPermissionGranted === true && lastState.secondaryProvider === secId && (lastState.settings?.secondaryCustomAiUrl || '') === secUrl);
+    if (meta.builtIn || knownGranted) {
       sendChange({ type: 'OPEN_AI_TAB', provider: secId, customAiUrl: secUrl, role: 'secondary', excludeTabId });
       return;
     }
     requestOriginPermission(secId, secUrl, (granted) => {
+      if (secondaryProviderEl?.value !== secId || (secId === 'custom' && secondaryDraftDirty)) return;
       if (granted) {
         lastKnownSecondaryPermission = true;
-        secondaryPermissionCheckKey = `${secId}|${secUrl}`;
+        secondaryPermissionCheckKey = key;
+        if (secId === 'custom') setSecondaryCustomMsg('Access granted.', 'ok');
         sendChange({ type: 'OPEN_AI_TAB', provider: secId, customAiUrl: secUrl, role: 'secondary', excludeTabId });
       } else {
-        showLocalError(`Site access for ${meta.short} was denied.`);
+        if (secId === 'custom') setSecondaryCustomMsg('Site access was denied.', 'err');
+        else showLocalError(`Site access for ${meta.short} was denied.`);
         refresh();
       }
     });
@@ -1036,7 +1084,7 @@ function runControlAction(kind) {
   }
   localNoticeUntil = 0;
   const en = !!currentSettings.enabled;
-  const settledSameProvider = lastState && !pendingWrites && !choosingProvider
+  const settledSameProvider = lastState && !pendingWrites && !choosingProvider && !choosingSecondary
     && getEffectiveProvider(currentSettings) === providerEl.value
     && (!lastState.aiProvider || lastState.aiProvider === providerEl.value);
 
@@ -1100,7 +1148,7 @@ window.addEventListener('keydown', (e) => {
 }, true);
 
 function onStorageChanged(changes, area) {
-  if (!lastState || pendingWrites || choosingProvider || connectPending) return;
+  if (!lastState || pendingWrites || choosingProvider || choosingSecondary || connectPending || secondaryConnectPending) return;
   if (area === 'session' && changes.g3qBridgeStatus?.newValue && typeof changes.g3qBridgeStatus.newValue === 'object') {
     const nextStatus = changes.g3qBridgeStatus.newValue;
     const prevActive = ACTIVE_STEPS.has(lastStep);

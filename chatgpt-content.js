@@ -43,6 +43,7 @@
   const SEND_EXPLICIT_SEL = [
     'button[data-testid="send-button"]',
     'button[data-testid="composer-submit-button"]',
+    'button#composer-submit-button',
     'button[aria-label*="Send prompt" i]',
     'button[aria-label*="Send message" i]'
   ].join(', ');
@@ -132,6 +133,8 @@
     'data-streaming',
     'data-status',
     'data-code-block-source',
+    'data-testid',
+    'aria-label',
     'disabled',
     'aria-disabled',
     'hidden',
@@ -186,6 +189,11 @@
         return;
       }
       if (wakeThrottle) return;
+      if (document.hidden) {
+        wakeThrottle = true;
+        queueMicrotask(() => { wakeThrottle = null; flushWake(); });
+        return;
+      }
       wakeThrottle = setTimeout(flushWake, throttleMs);
     });
 
@@ -209,10 +217,10 @@
       },
       disconnect() {
         wakeFn = null;
-        if (wakeThrottle) {
+        if (wakeThrottle && wakeThrottle !== true) {
           clearTimeout(wakeThrottle);
-          wakeThrottle = null;
         }
+        wakeThrottle = null;
         mo.disconnect();
       }
     };
@@ -667,7 +675,7 @@
         if (skipIfHasCode && node.querySelector('code')) continue;
         const t = stripInvisible(collectCleanText(node, false)).trim();
         if (!t) continue;
-        if (skipIfHasCode && t.split('\n').every((l) => !l.trim() || CODE_CHROME_RE.test(l.trim()))) continue;
+        if (t.split('\n').every((l) => !l.trim() || CODE_CHROME_RE.test(l.trim()))) continue;
         blocks.unshift(t);
       }
       if (blocks.length === 1) return { text: blocks[0], fromCodeBlock: true };
@@ -1032,6 +1040,7 @@
     };
     let candidate = '';
     let stableSince = 0;
+    let emptyCompleteSince = 0;
     let lastRawSig = '';
     let lastSeenEl = null;
     let verifiedUserForEl = null;
@@ -1147,7 +1156,15 @@
               throw makeError(`ChatGPT generation ${turnState} before completing.`, { retryable: true });
             }
 
-            const isComplete = !isStreaming && (turnState === 'complete' || turnState === 'completed' || turnState === 'done' || turnState === 'finished');
+        const isComplete = !isStreaming && (turnState === 'complete' || turnState === 'completed' || turnState === 'done' || turnState === 'finished');
+        if (isComplete && !isStreaming && (!lastExtracted.text || isPlaceholderOnly(lastExtracted.text, lastExtracted.fromCodeBlock, true))) {
+          if (!emptyCompleteSince) emptyCompleteSince = Date.now();
+          else if (Date.now() - emptyCompleteSince >= 400) {
+            throw makeError('ChatGPT returned an empty response after finishing.', { retryable: true });
+          }
+        } else {
+          emptyCompleteSince = 0;
+        }
             if (lastExtracted.text && !isPlaceholderOnly(lastExtracted.text, lastExtracted.fromCodeBlock, isComplete)) {
               const closedFence = !lastExtracted.fromCodeBlock && hasClosedFencedCodeBlock(lastExtracted.text);
               if (!isStreaming) {
@@ -1274,32 +1291,46 @@
 
         const composerText = getComposerText(activeComposer);
         const composerScope = getComposerScope(activeComposer);
-        const sendBtn = await waitForSendButton(activeComposer, composerScope, 650, requestId);
+        const sendBtn = await waitForSendButton(activeComposer, composerScope, 1200, requestId);
         checkNotCancelled(requestId);
 
-        if (!activeComposer.isConnected || !composerText.trim() || getComposerText(activeComposer) !== composerText ||
+        const normDraft = (s) => stripInvisible(String(s || '')).replace(/\s+/g, ' ').trim();
+        if (!activeComposer.isConnected || !composerText.trim() || normDraft(getComposerText(activeComposer)) !== normDraft(composerText) ||
             location.pathname !== snap.beforeUrl) {
           throw makeError('The AI draft or conversation changed before sending. Check the chat and retry.', { retryable: false });
         }
+        let didSend = false;
         if (sendBtn) {
           sendBtn.click();
-        } else {
-          activeComposer.focus();
-          pendingRequestState = { requestId, snap, composerText };
-          sendResponse({
-            ok: false,
-            needRealEnter: true,
-            requestId,
-            beforeCount: snap.beforeCount,
-            beforeUserCount: snap.beforeUserCount
-          });
-          return;
+          didSend = await confirmSent(activeComposer, snap, 900, requestId);
+          checkNotCancelled(requestId);
+          if (!didSend && activeComposer.isConnected && !isComposerEmpty(activeComposer)) {
+            const retrySendBtn = getSendButton(activeComposer, composerScope);
+            if (retrySendBtn) {
+              try {
+                retrySendBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+                retrySendBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+              } catch {}
+              retrySendBtn.click();
+              didSend = await confirmSent(activeComposer, snap, 900, requestId);
+              checkNotCancelled(requestId);
+            }
+          }
         }
-
-        const didSend = await confirmSent(activeComposer, snap, 1200, requestId);
-        checkNotCancelled(requestId);
         if (!didSend) {
-          throw makeError('Could not confirm the AI prompt was sent. Check the AI chat before retrying.', { retryable: false });
+          if (activeComposer.isConnected && !isComposerEmpty(activeComposer)) {
+            activeComposer.focus();
+            pendingRequestState = { requestId, snap, composer: activeComposer, composerText };
+            sendResponse({
+              ok: false,
+              needRealEnter: true,
+              requestId,
+              beforeCount: snap.beforeCount,
+              beforeUserCount: snap.beforeUserCount
+            });
+            return;
+          }
+          throw makeError('Could not confirm the AI prompt was sent. Check the AI chat before retrying.', { retryable: true });
         }
 
         const answer = await waitForNewAnswer(snap, requestId, msg.timeoutMs || 45000);
@@ -1323,8 +1354,10 @@
       }
       const requestId = msg.requestId != null ? msg.requestId : activeRequestId;
       let snap;
+      let pendingComposer = null;
       if (pendingRequestState && pendingRequestState.requestId === requestId) {
         snap = pendingRequestState.snap;
+        pendingComposer = pendingRequestState.composer || null;
         pendingRequestState = null;
       } else {
         const beforeCount = Number(msg.beforeCount || 0);
@@ -1343,7 +1376,22 @@
           beforeUrl: location.pathname
         };
       }
-      waitForNewAnswer(snap, requestId, msg.timeoutMs || 45000)
+      (async () => {
+        const comp = (pendingComposer && pendingComposer.isConnected) ? pendingComposer : getComposer();
+        if (comp) {
+          const alreadySent = await confirmSent(comp, snap, 450, requestId);
+          checkNotCancelled(requestId);
+          if (!alreadySent && !isComposerEmpty(comp)) {
+            const btn = getSendButton(comp, getComposerScope(comp));
+            if (btn) {
+              btn.click();
+              await confirmSent(comp, snap, 800, requestId);
+              checkNotCancelled(requestId);
+            }
+          }
+        }
+        return waitForNewAnswer(snap, requestId, msg.timeoutMs || 45000);
+      })()
         .then((answer) => { checkNotCancelled(requestId); sendResponse({ ok: true, answer }); })
         .catch((err) => sendResponse({
           ok: false,

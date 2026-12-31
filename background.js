@@ -608,15 +608,18 @@ function emitStatus(patch, tabId = lastQuizTabId) {
   }
 }
 
+let totalDurationMs = 0;
+
 function recordQuestionDone(totalMs, fillMs) {
   const prevDone = Number(lastStatusObj.qDone) || 0;
-  const prevAvg = Number(lastStatusObj.avgMs);
   const safeTotal = Math.max(0, Math.round(Number(totalMs) || 0));
   const safeFill = fillMs == null ? null : Math.max(0, Math.round(Number(fillMs) || 0));
   const qDone = prevDone + 1;
-  const avgMs = prevDone > 0 && Number.isFinite(prevAvg)
-    ? Math.round(((prevAvg * prevDone) + safeTotal) / qDone)
-    : safeTotal;
+  if (prevDone === 0) totalDurationMs = safeTotal;
+  else if (totalDurationMs === 0 && Number.isFinite(Number(lastStatusObj.avgMs))) {
+    totalDurationMs = (Number(lastStatusObj.avgMs) * prevDone) + safeTotal;
+  } else totalDurationMs += safeTotal;
+  const avgMs = Math.round(totalDurationMs / qDone);
   return { fillMs: safeFill, lastTotalMs: safeTotal, qDone, avgMs };
 }
 
@@ -1628,10 +1631,13 @@ function getReorderDragCoords(itemId, targetIndex, opts = false) {
   const maxY = listRect ? Math.min(vh - 4, listRect.bottom + 10) : vh - 4;
   let y1;
   if (mode === 'overshoot') {
-    // Drag cleanly past the target card's outer edge (clamped near list bounds)
-    y1 = movingUp ? Math.max(minY, tr0.top - 10) : Math.min(maxY, tr0.bottom + 10);
+    // Stay inside the target card's leading edge so dragover/drop fires on target (not the empty gap between items).
+    const offset = Math.min(18, Math.max(6, tr0.height * 0.32));
+    y1 = movingUp ? tr0.top + offset : tr0.bottom - offset;
+  } else if (mode === 'center') {
+    y1 = tr0.top + tr0.height / 2;
   } else {
-    // Match proven g3q-v3.js edge targeting (~10px from target's leading edge, clamped for tiny items)
+    // Match proven edge targeting (~10px from target's leading edge, clamped for tiny items)
     const offset = Math.min(10, Math.max(4, tr0.height * 0.2));
     y1 = movingUp ? tr0.top + offset : tr0.bottom - offset;
   }
@@ -1721,16 +1727,26 @@ async function isMatchRowFilledWith(tabId, rowText, optionText) {
       const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←\u2713\u2714\u25B6\u25BC\u2B05-\u2B07\uFE0F]+$/g, '').trim();
       const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
       if (!card) return false;
-      const wantRow = norm(rowT);
-      const wantOpt = norm(stripIcon(optT));
+      const symSig = (s) => String(s ?? '').normalize('NFC').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\u00A0/g, ' ').replace(/[\u2212\u2013]/g, '-').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').trim().replace(/[.,;:।]+$/g, '').replace(/[\p{L}\p{M}\p{N}\s]+/gu, '');
+      const sameSymbols = (a, b) => symSig(a) === symSig(b);
+      const rawRow = clean(rowT);
+      const rawOpt = stripIcon(optT);
+      const wantRow = norm(rawRow);
+      const wantOpt = norm(rawOpt);
       if (!wantRow || !wantOpt) return false;
-      const btns = [...card.querySelectorAll('button')].filter((b) => b.offsetParent !== null && norm(stripIcon(b.innerText)) === wantOpt);
-      if (!btns.length) return false;
       const labels = [...card.querySelectorAll('div, span, p, label, td, th, li, dt, dd')].filter((el) => {
-        if (el.offsetParent === null || el.closest('button, h1, h2, h3, [aria-hidden="true"]')) return false;
+        if (el.offsetParent === null || el.closest('button, h1, h2, h3, [role="status"], .feedback, [data-feedback], [aria-hidden="true"]')) return false;
         if (el.querySelector('button')) return false;
-        return norm(clean(el.innerText || el.textContent)) === wantRow;
+        const txt = clean(el.innerText || el.textContent);
+        return norm(txt) === wantRow && sameSymbols(txt, rawRow);
       });
+      const btns = [...card.querySelectorAll('button')].filter((b) => {
+        if (b.offsetParent === null) return false;
+        if (b.getAttribute('draggable') === 'true' && !b.classList.contains('drop-slot') && b.getAttribute('data-placed') !== 'true') return false;
+        const txt = stripIcon(b.innerText);
+        return norm(txt) === wantOpt && sameSymbols(txt, rawOpt);
+      });
+      if (!btns.length) return false;
       const leaves = labels.filter((el) => !labels.some((o) => o !== el && el.contains(o)));
       for (const l of leaves) {
         const lr = l.getBoundingClientRect();
@@ -2096,16 +2112,19 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
 
     const directStrategies = [
       // Strategy 1: fast crisp edge drag
-      { mode: 'edge', steps: 3, holdMs: 18, stepMs: 6, holdEndMs: 14, waitMs: 110 },
-      // Strategy 2: overshoot past outer edge (steadier hold for picky React drags)
-      { mode: 'overshoot', steps: 5, holdMs: 32, stepMs: 10, holdEndMs: 24, waitMs: 160 },
-      // Strategy 3: grip handle drag (steadier hold when handle owns drag)
-      { mode: 'handle', steps: 5, holdMs: 32, stepMs: 10, holdEndMs: 24, waitMs: 160 }
+      { mode: 'edge', steps: 3, holdMs: 18, stepMs: 6, holdEndMs: 14, waitMs: 120 },
+      // Strategy 2: target inside leading edge with steadier hold for picky React drags
+      { mode: 'overshoot', steps: 6, holdMs: 36, stepMs: 10, holdEndMs: 26, waitMs: 190 },
+      // Strategy 3: center-of-target drag with generous hold/steps
+      { mode: 'center', steps: 8, holdMs: 40, stepMs: 12, holdEndMs: 28, waitMs: 220 },
+      // Strategy 4: grip handle drag (when handle owns drag)
+      { mode: 'handle', steps: 6, holdMs: 36, stepMs: 10, holdEndMs: 26, waitMs: 190 }
     ];
     const adjStrategies = [
-      { mode: 'edge', steps: 3, holdMs: 24, stepMs: 8, holdEndMs: 18, waitMs: 130 },
-      { mode: 'overshoot', steps: 5, holdMs: 32, stepMs: 10, holdEndMs: 24, waitMs: 160 },
-      { mode: 'handle', steps: 5, holdMs: 32, stepMs: 10, holdEndMs: 24, waitMs: 160 }
+      { mode: 'edge', steps: 3, holdMs: 24, stepMs: 8, holdEndMs: 18, waitMs: 135 },
+      { mode: 'overshoot', steps: 6, holdMs: 36, stepMs: 10, holdEndMs: 26, waitMs: 190 },
+      { mode: 'center', steps: 8, holdMs: 40, stepMs: 12, holdEndMs: 28, waitMs: 220 },
+      { mode: 'handle', steps: 6, holdMs: 36, stepMs: 10, holdEndMs: 26, waitMs: 190 }
     ];
 
     let isOrdered = sameOrder(cur, want);
@@ -2345,6 +2364,8 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   if (nextRes.state === 'result') {
     const totalMs = Date.now() - questionStartedAt;
     logTiming(totalMs);
+    settings.enabled = false;
+    saveSettings({ enabled: false }, { skipCheck: true }).catch(() => {});
     emitStatus({ step: 'done', text: 'Quiz complete!', error: '', startedAt: null, frozenMs: totalMs, aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
     return;
   }
@@ -2357,17 +2378,32 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   if (isAuto && nextRes.practiceAnswer !== undefined) rememberPracticeKey(tabId, question, nextRes.practiceAnswer, nextRes.gradedCorrect ? parsed : null);
   const gradedResult = nextRes.gradedCorrect ? 'correct' : (nextRes.gradedIncorrect ? 'incorrect' : '');
   const isResultBtn = /^(?:view\s*result|see\s*result|પરિણામ\s*જુઓ|પરિણામ|परिणाम\s*देखें|परिणाम)$/i.test(String(nextRes.label || '').trim());
-  await cdpClick(tabId, nextRes.x, nextRes.y);
   const totalMs = Date.now() - questionStartedAt;
+  const doneStats = recordQuestionDone(totalMs, fillMs);
+  // Emit graded result BEFORE clicking Next/View Result so Q9/Q10 grades are never lost during modal unmount or result navigation.
+  if (gradedResult || isResultBtn) {
+    emitStatus({
+      step: 'checking',
+      text: isResultBtn ? 'Opening result…' : 'Loading next…',
+      error: '',
+      startedAt: null,
+      aiMs,
+      ...(gradedResult ? { result: gradedResult } : {}),
+      ...doneStats
+    }, tabId);
+  }
+  await cdpClick(tabId, nextRes.x, nextRes.y);
   logTiming(totalMs);
-  emitStatus({
-    step: 'checking',
-    text: isResultBtn ? 'Opening result…' : 'Loading next…',
-    error: '',
-    aiMs,
-    ...(gradedResult ? { result: gradedResult } : {}),
-    ...recordQuestionDone(totalMs, fillMs)
-  }, tabId);
+  if (!gradedResult && !isResultBtn && lastStatusObj.step !== 'done') {
+    emitStatus({
+      step: 'checking',
+      text: 'Loading next…',
+      error: '',
+      startedAt: null,
+      aiMs,
+      ...doneStats
+    }, tabId);
+  }
   if (!isResultBtn && typeof prewarmAiTab === 'function') prewarmAiTab(getActiveProviderId(), settings.customAiUrl).catch(() => {});
   // Confirm Next / View Result click actually took effect (cancelled immediately if NEW_QUESTION arrives!)
   if (shouldStop() || lastQuestionByTab.get(tabId)?.signature !== question.signature) return;
@@ -2635,22 +2671,26 @@ function watchQuizCondition(mode, arg, timeoutMs, waitId) {
         return null;
       };
       const withFeedback = point => {
-        if (!point || !/^\/practice-quiz\/?$/.test(location.pathname)) return point;
-        // Read the visible feedback before the trusted Next click removes it.
+        if (!point) return point;
+        // Read the visible feedback before the trusted Next/View Result click removes it.
         let panel = nextEl.parentElement;
-        // A modal may have a separate footer and no dialog role.
-        while (panel && panel !== document.body && !/Correct Answer:/i.test(panel.textContent)) {
+        while (panel && panel !== document.body && !/(?:Correct Answer:|^(?:correct|incorrect|wrong|right)(?:\s+answer)?[!.]?$|સાચો\s*જવાબ|ખોટો\s*જવાબ|सही\s*उत्तर|गलत\s*उत्तर)/im.test(panel.textContent || '')) {
           if (panel.matches('[role="dialog"], dialog, [data-quiz-question-card]')) break;
           panel = panel.parentElement;
+        }
+        if (!panel || panel === document.body) {
+          panel = nextEl.closest('[role="dialog"], dialog, [data-quiz-question-card]') || nextEl.parentElement;
         }
         if (!panel || panel === document.body) return point;
         const lines = (panel?.innerText || '').split(/\r?\n/).map(clean);
         const answers = lines.filter(line => /^Correct Answer:\s*\S/i.test(line));
-        const hasIncorrect = lines.some(line => /^(?:incorrect|wrong)(?:\s+answer)?[!.]?$/i.test(line));
-        const hasCorrect = lines.some(line => /^(?:correct|right)(?:\s+answer)?[!.]?$/i.test(line));
+        const hasIncorrect = lines.some(line => /^(?:(?:incorrect|wrong)(?:\s+answer)?|your answer is (?:incorrect|wrong)|ખોટો\s*જવાબ|ખોટું|गलत\s*उत्तर|गलत)[!.:]?$/i.test(line));
+        const hasCorrect = lines.some(line => /^(?:(?:correct|right)(?:\s+answer)?|your answer is (?:correct|right)|સાચો\s*જવાબ|સાચું|सही\s*उत्तर|सही)[!.:]?$/i.test(line));
         point.gradedIncorrect = hasIncorrect;
         point.gradedCorrect = hasCorrect && !hasIncorrect;
-        point.practiceAnswer = answers.length === 1 ? answers[0].replace(/^Correct Answer:\s*/i, '') : '';
+        if (/^\/practice-quiz\/?$/.test(location.pathname)) {
+          point.practiceAnswer = answers.length === 1 ? answers[0].replace(/^Correct Answer:\s*/i, '') : '';
+        }
         return point;
       };
       const currentPoint = hitPoint();
@@ -2860,12 +2900,13 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
           retryable: false
         };
       }
+      if (target.x != null && target.y != null) {
+        await cdpClick(aiTabId, target.x, target.y).catch(() => {});
+      }
       throwIfCancelled();
       await cdpEnter(aiTabId);
     } finally {
-      if (!settings.enabled || !isAutoMode() || debuggerCanceled) {
-        await detachTab(aiTabId);
-      }
+      await detachTab(aiTabId);
     }
     throwIfCancelled();
     res = await sendWithInject({
@@ -2987,25 +3028,25 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
   let aiTab = opts?.forcedTab
     ? (await chrome.tabs.get(opts.forcedTab.id).catch(() => null)) || opts.forcedTab
     : await ensureRoleAiTab(role, info.id, customAiUrl, opts?.excludeTabIds || null, isCancelled, !!opts?.quietStatus);
-  if (aiTab.discarded) {
-    await chrome.tabs.reload(aiTab.id).catch(() => {});
-    const woke = await waitForTabComplete(aiTab.id, 10000, isCancelled);
-    if (!woke) {
-      const e = new Error(`Focus or reload your ${info.short || info.label} tab (tab was asleep).`);
-      e.fatal = true;
-      throw e;
-    }
-  } else if (aiTab.status === 'loading' || aiTab.pendingUrl) {
-    await waitForTabComplete(aiTab.id, 10000, isCancelled);
-  }
-  if (isCancelled?.()) throw Object.assign(new Error('Cancelled'), { cancelled: true });
-  const currentTab = await chrome.tabs.get(aiTab.id);
-  if (currentTab.pendingUrl || !P.scoreTabForProvider(currentTab.url, info.id, customAiUrl)) {
-    throw new Error('AI tab changed or requires sign-in. Check the tab and retry.');
-  }
-  activeAiTabIds.add(aiTab.id);
-  if (!isSecondary) activeAiTabId = aiTab.id;
+  if (aiTab?.id != null) activeAiTabIds.add(aiTab.id);
+  if (aiTab?.id != null && !isSecondary) activeAiTabId = aiTab.id;
   try {
+    if (aiTab.discarded) {
+      await chrome.tabs.reload(aiTab.id).catch(() => {});
+      const woke = await waitForTabComplete(aiTab.id, 10000, isCancelled);
+      if (!woke) {
+        const e = new Error(`Focus or reload your ${info.short || info.label} tab (tab was asleep).`);
+        e.fatal = true;
+        throw e;
+      }
+    } else if (aiTab.status === 'loading' || aiTab.pendingUrl) {
+      await waitForTabComplete(aiTab.id, 10000, isCancelled);
+    }
+    if (isCancelled?.()) throw Object.assign(new Error('Cancelled'), { cancelled: true });
+    const currentTab = await chrome.tabs.get(aiTab.id);
+    if (currentTab.pendingUrl || !P.scoreTabForProvider(currentTab.url, info.id, customAiUrl)) {
+      throw new Error('AI tab changed or requires sign-in. Check the tab and retry.');
+    }
     const primeKey = getMasterPromptKey(currentTab.url);
     const wasAlreadyPrimed = masterPromptSentByTab.get(aiTab.id) === primeKey;
     if (info.id !== 'chatgpt' && typeof self.G3QBridgeParser?.buildMasterPrompt === 'function' &&
@@ -3377,7 +3418,7 @@ async function handleAutoQuestion(tabId, question) {
   const runCustomUrl = settings.customAiUrl;
   const isCancelled = () => !settings.enabled || !isAutoMode() || myRunId !== autoRunId || debuggerCanceled;
   lastHandledByTab.set(tabId, question.signature);
-  const startedAt = Date.now();
+  const startedAt = Number.isFinite(question.detectedAt) ? question.detectedAt : Date.now();
   const progress = questionProgress(question);
   const qType = question.type;
   let failedSig = '';
@@ -3464,28 +3505,35 @@ async function handleAutoQuestion(tabId, question) {
             ? askAiTab(promptToSend, false, isCancelled, secInfo.id, secCustomUrl, sOpts)
               .then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason }))
             : Promise.resolve({ status: 'rejected', reason: new Error('Secondary tab unavailable') });
-          // Straggler guard: once one AI returns a valid answer, give the other max 6.5s so one hung tab never stalls for 45s.
+          // Straggler guard: once one AI returns a parseable answer, give the other max 6.5s.
+          // Hook stopWaiters so Stop/Restart immediately unblocks without waiting for the hung tab.
           const STRAGGLER_MS = 6500;
           const [r1, r2] = await new Promise((resolve) => {
             let res1 = null;
             let res2 = null;
             let stragglerTimer = null;
             let done = false;
+            const onStop = () => finish();
             const finish = () => {
               if (done) return;
               done = true;
               if (stragglerTimer) clearTimeout(stragglerTimer);
+              stopWaiters.delete(onStop);
               if (!res1 && tabA?.id != null) chrome.tabs.sendMessage(tabA.id, { type: 'STOP_CHATGPT' }).catch(() => {});
               if (!res2 && tabB?.id != null) chrome.tabs.sendMessage(tabB.id, { type: 'STOP_CHATGPT' }).catch(() => {});
+              const mkErr = (msg) => Object.assign(new Error(msg), { retryable: true, straggler: true });
               resolve([
-                res1 || { status: 'rejected', reason: new Error('Primary timed out waiting for straggler') },
-                res2 || { status: 'rejected', reason: new Error('Secondary timed out waiting for straggler') }
+                res1 || { status: 'rejected', reason: mkErr('Primary timed out waiting for straggler') },
+                res2 || { status: 'rejected', reason: mkErr('Secondary timed out waiting for straggler') }
               ]);
             };
             const maybeStartTimer = (r) => {
               if (stragglerTimer || done || r.status !== 'fulfilled') return;
+              try { self.G3QBridgeParser.parseAnswer(question, r.value); } catch { return; }
               stragglerTimer = setTimeout(finish, STRAGGLER_MS);
             };
+            stopWaiters.add(onStop);
+            if (isCancelled()) { finish(); return; }
             runPrimary.then((r) => { res1 = r; if (res2) finish(); else maybeStartTimer(r); });
             runSecondary.then((r) => { res2 = r; if (res1) finish(); else maybeStartTimer(r); });
           });
@@ -4010,17 +4058,36 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const sc = Number.isFinite(msg.scoreCorrect) && msg.scoreCorrect >= 0 ? Math.floor(msg.scoreCorrect) : 0;
     const si = Number.isFinite(msg.scoreIncorrect) && msg.scoreIncorrect >= 0 ? Math.floor(msg.scoreIncorrect) : 0;
     const resetStats = msg.reset === true || (sc === 0 && si === 0);
-    emitStatus({
+    if (resetStats) totalDurationMs = 0;
+    lastStatusObj = {
+      ...lastStatusObj,
       scoreCorrect: sc,
       scoreIncorrect: si,
-      ...(resetStats ? { qDone: 0, avgMs: null, lastTotalMs: null } : {})
-    }, senderTabId);
+      ...(resetStats ? { result: '', progress: '', qDone: 0, avgMs: null, lastTotalMs: null } : {})
+    };
+    persistSessionStatus(lastStatusObj);
+    sendResponse({ ok: true });
+    return;
+  }
+
+  if (msg.type === 'QUIZ_CARD_GONE') {
+    if (!isQuizSender) return;
+    if (senderTabId === activeRunTabId) {
+      cancelRuns();
+      stopActiveAiIfOpen();
+    }
+    if (senderTabId != null) {
+      lastHandledByTab.delete(senderTabId);
+      pendingByTab.delete(senderTabId);
+    }
     sendResponse({ ok: true });
     return;
   }
 
   if (msg.type === 'QUIZ_RESULT_PAGE') {
     if (!isQuizSender) return;
+    settings.enabled = false;
+    saveSettings({ enabled: false }, { skipCheck: true }).catch(() => {});
     const detachedIds = new Set();
     if (senderTabId === activeRunTabId) {
       cancelRuns();

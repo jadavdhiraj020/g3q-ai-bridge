@@ -962,6 +962,7 @@
     const turnSt = turn ? String(turn.getAttribute('data-talvt-turn-state') || '').toLowerCase() : '';
     if (turnSt && !FAILURE_TURN_STATES.has(turnSt) && TERMINAL_TURN_STATES.has(turnSt)) return true;
     if (el.getAttribute('data-is-streaming') === 'false' || el.closest?.('[data-is-streaming="false"]')) return true;
+    if (el.querySelector?.('[data-is-streaming="false"]') && !el.querySelector?.('[data-is-streaming="true"]')) return true;
     if (el.getAttribute('data-streaming') === 'false') return true;
     const st = String(el.getAttribute('data-status') || '').toLowerCase();
     return st === 'completed' || st === 'complete' || st === 'done';
@@ -1496,10 +1497,17 @@
           }
         }
       }
-      if (!throttle) throttle = setTimeout(flush, 8);
+      if (!throttle) {
+        if (document.hidden) {
+          throttle = true;
+          queueMicrotask(() => { throttle = null; flush(); });
+        } else {
+          throttle = setTimeout(flush, 8);
+        }
+      }
     });
     const root = document.body || document.documentElement;
-    if (root) obs.observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-is-streaming', 'data-streaming', 'data-talvt-turn-state', 'data-status', 'hidden', 'aria-hidden', 'aria-label', 'data-testid', 'disabled', 'aria-disabled'] });
+    if (root) obs.observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-is-streaming', 'data-streaming', 'data-talvt-turn-state', 'data-status', 'hidden', 'aria-hidden', 'aria-label', 'data-testid', 'disabled', 'aria-disabled', 'class', 'style'] });
     return {
       wait(ms = maxWaitMs) {
         return new Promise((resolve) => {
@@ -1507,7 +1515,8 @@
           timer = setTimeout(() => {
             if (wakeFn === resolve) wakeFn = null;
             timer = null;
-            if (throttle) { clearTimeout(throttle); throttle = null; }
+            if (throttle && throttle !== true) clearTimeout(throttle);
+            throttle = null;
             resolve();
           }, ms);
         });
@@ -1901,26 +1910,39 @@
             getConversationKey(location.href, getHostKind()) !== getConversationKey(snap.beforeUrl, getHostKind())) {
           throw new Error('The AI draft or conversation changed before sending. Check the chat and retry.');
         }
+        let didSend = false;
         if (sendBtn) {
           ownsActiveStream = true;
           sendBtn.click();
-        } else {
-          activeComposer.focus();
-          pendingRequestState = { requestId, snap, composer: activeComposer, composerText };
-          sendResponse({
-            ok: false,
-            needRealEnter: true,
-            requestId,
-            beforeCount: snap.beforeCount,
-            beforeUserCount: snap.beforeUserCount
-          });
-          return;
+          didSend = await confirmSent(activeComposer, snap, 900, requestId);
+          checkNotCancelled(requestId);
+          if (!didSend && activeComposer.isConnected && !isComposerEmpty(activeComposer)) {
+            const retrySendBtn = getSendButton(activeComposer);
+            if (retrySendBtn) {
+              try {
+                retrySendBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+                retrySendBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+              } catch {}
+              retrySendBtn.click();
+              didSend = await confirmSent(activeComposer, snap, 900, requestId);
+              checkNotCancelled(requestId);
+            }
+          }
         }
-
-        const didSend = await confirmSent(activeComposer, snap, 1100, requestId);
-        checkNotCancelled(requestId);
         if (!didSend) {
           ownsActiveStream = false;
+          if (activeComposer.isConnected && !isComposerEmpty(activeComposer)) {
+            activeComposer.focus();
+            pendingRequestState = { requestId, snap, composer: activeComposer, composerText };
+            sendResponse({
+              ok: false,
+              needRealEnter: true,
+              requestId,
+              beforeCount: snap.beforeCount,
+              beforeUserCount: snap.beforeUserCount
+            });
+            return;
+          }
           throw new Error('Could not confirm the AI prompt was sent. Check the AI chat before retrying.');
         }
 
@@ -1947,8 +1969,10 @@
       }
       const requestId = msg.requestId != null ? msg.requestId : activeRequestId;
       let snap;
+      let pendingComposer = null;
       if (pendingRequestState && pendingRequestState.requestId === requestId) {
         snap = pendingRequestState.snap;
+        pendingComposer = pendingRequestState.composer || null;
         pendingRequestState = null;
       } else {
         const beforeCount = Number(msg.beforeCount || 0);
@@ -1968,7 +1992,23 @@
           beforeUrl: location.href
         };
       }
-      waitForNewAnswer(snap, requestId, msg.timeoutMs || 45000)
+      (async () => {
+        const comp = (pendingComposer && pendingComposer.isConnected) ? pendingComposer : getComposer();
+        if (comp) {
+          const alreadySent = await confirmSent(comp, snap, 450, requestId);
+          checkNotCancelled(requestId);
+          if (!alreadySent && !isComposerEmpty(comp)) {
+            const btn = getSendButton(comp);
+            if (btn) {
+              ownsActiveStream = true;
+              btn.click();
+              await confirmSent(comp, snap, 800, requestId);
+              checkNotCancelled(requestId);
+            }
+          }
+        }
+        return waitForNewAnswer(snap, requestId, msg.timeoutMs || 45000);
+      })()
         .then((answer) => {
           checkNotCancelled(requestId);
           ownsActiveStream = false;
