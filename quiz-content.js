@@ -599,7 +599,7 @@
       type = 'Reorder';
       items = getReorderItemsClean(liItems);
       itemIds = liItems.map((li) => li.dataset.itemId || '');
-      question = getVisibleStemHeading() || firstStemLine() || lines[0] || 'Match';
+      question = getVisibleStemHeading() || firstStemLine() || lines[0] || 'Reorder';
     } else if (isMatch) {
       type = 'Match';
       const rawRows = dropButtons.map((db) => getMatchRowLabel(db, dropButtons, card));
