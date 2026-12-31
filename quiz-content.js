@@ -722,8 +722,50 @@
 
   const isContextInvalidated = (err) => /context invalidated/i.test(String((err && err.message) || err || ''));
 
+  let bridgePort = null;
+  let portPingTimer = null;
+  let portReconnectTimer = null;
+
+  const stopBridgePort = () => {
+    if (portPingTimer) { clearInterval(portPingTimer); portPingTimer = null; }
+    if (portReconnectTimer) { clearTimeout(portReconnectTimer); portReconnectTimer = null; }
+    if (bridgePort) {
+      const p = bridgePort;
+      bridgePort = null;
+      try { p.disconnect(); } catch {}
+    }
+  };
+
+  const connectBridgePort = () => {
+    if (tornDown || bridgePort) return;
+    if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.id || typeof chrome.runtime.connect !== 'function') return;
+    try {
+      const port = chrome.runtime.connect({ name: 'g3q-bridge-port' });
+      bridgePort = port;
+      port.onDisconnect.addListener(() => {
+        if (bridgePort === port) bridgePort = null;
+        if (portPingTimer) { clearInterval(portPingTimer); portPingTimer = null; }
+        if (tornDown || !chrome.runtime?.id) return;
+        if (!portReconnectTimer) {
+          portReconnectTimer = setTimeout(() => {
+            portReconnectTimer = null;
+            connectBridgePort();
+          }, 1500);
+        }
+      });
+      portPingTimer = setInterval(() => {
+        if (tornDown || !chrome.runtime?.id || bridgePort !== port) {
+          if (portPingTimer) { clearInterval(portPingTimer); portPingTimer = null; }
+          return;
+        }
+        try { port.postMessage({ type: 'ping' }); } catch {}
+      }, 20000);
+    } catch {}
+  };
+
   const teardownOnInvalidated = () => {
     if (tornDown) return;
+    stopBridgePort();
     if (checkTimer) { clearTimeout(checkTimer); checkTimer = null; }
     checkQueued = false; checkPending = false;
     if (pollIntervalId) { clearInterval(pollIntervalId); pollIntervalId = null; }
@@ -739,6 +781,7 @@
   window.__g3qBridgeTeardown = () => {
     if (tornDown) return;
     tornDown = true;
+    stopBridgePort();
     if (checkTimer) { clearTimeout(checkTimer); checkTimer = null; }
     checkQueued = false; checkPending = false;
     if (pollIntervalId) { clearInterval(pollIntervalId); pollIntervalId = null; }
@@ -750,6 +793,7 @@
     hudHost = null;
     hudRefs = null;
   };
+  connectBridgePort();
 
   const safeSend = (msg) => {
     if (tornDown) return;

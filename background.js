@@ -23,6 +23,8 @@ let lastQuizTabId = null;
 let lastChatGptTabId = null;
 const lastAiTabIdByProvider = new Map();
 const masterPromptSentByTab = new Map();
+const masterPromptPromises = new Map();
+const activeBridgePorts = new Map();
 const selectedTabs = new Map();
 let activeRunTabId = null;
 let activeRunSig = null;
@@ -2507,6 +2509,42 @@ function getMasterPromptKey(url) {
   }
 }
 
+function primeAiTabIfNeeded(aiTab, info, customAiUrl, isCancelled = null) {
+  if (!aiTab || aiTab.id == null) return Promise.resolve(false);
+  if (typeof self.G3QBridgeParser?.buildMasterPrompt !== 'function') return Promise.resolve(false);
+  const primeKey = getMasterPromptKey(aiTab.url || aiTab.pendingUrl || '');
+  if (!primeKey) return Promise.resolve(false);
+  if (masterPromptSentByTab.get(aiTab.id) === primeKey) return Promise.resolve(true);
+  const mapKey = `${aiTab.id}|${primeKey}`;
+  if (masterPromptPromises.has(mapKey)) return masterPromptPromises.get(mapKey);
+  const masterPrompt = self.G3QBridgeParser.buildMasterPrompt();
+  if (!masterPrompt || typeof masterPrompt !== 'string') return Promise.resolve(false);
+  const p = (async () => {
+    try {
+      if (isCancelled?.()) throw Object.assign(new Error('Cancelled'), { cancelled: true });
+      const primeRes = await sendToAiTabWithFallback(aiTab.id, masterPrompt, false, isCancelled, info.id, customAiUrl);
+      if (isCancelled?.() || primeRes?.cancelled) {
+        throw Object.assign(new Error('Cancelled'), { cancelled: true });
+      }
+      if (primeRes?.ok || primeRes?.retryable === false) {
+        masterPromptSentByTab.set(aiTab.id, primeKey);
+        return true;
+      }
+      return false;
+    } catch (primeErr) {
+      if (isCancelled?.() || primeErr?.cancelled) throw primeErr;
+      if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+        console.warn('[G3Q MasterPrompt] skipped:', primeErr?.message || primeErr);
+      }
+      return false;
+    } finally {
+      if (masterPromptPromises.get(mapKey) === p) masterPromptPromises.delete(mapKey);
+    }
+  })();
+  masterPromptPromises.set(mapKey, p);
+  return p;
+}
+
 async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerId = getActiveProviderId(), customAiUrl = settings.customAiUrl) {
   const info = getProviderInfo(providerId);
   const permOk = await hasHostPermissionForProvider(info.id, customAiUrl);
@@ -2551,28 +2589,11 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
   }
   activeAiTabId = aiTab.id;
   try {
-    const masterPromptKey = getMasterPromptKey(currentTab.url);
+    const primeKey = getMasterPromptKey(currentTab.url);
     if (typeof self.G3QBridgeParser?.buildMasterPrompt === 'function' &&
-        masterPromptSentByTab.get(aiTab.id) !== masterPromptKey) {
-      const masterPrompt = self.G3QBridgeParser.buildMasterPrompt();
-      if (masterPrompt && typeof masterPrompt === 'string') {
-        if (isCancelled?.()) throw Object.assign(new Error('Cancelled'), { cancelled: true });
-        emitStatus({ step: 'asking', text: `Priming ${info.short || info.label}…` });
-        try {
-          const primeRes = await sendToAiTabWithFallback(aiTab.id, masterPrompt, false, isCancelled, info.id, customAiUrl);
-          if (isCancelled?.() || primeRes?.cancelled) {
-            throw Object.assign(new Error('Cancelled'), { cancelled: true });
-          }
-          if (primeRes?.ok || primeRes?.retryable === false) {
-            masterPromptSentByTab.set(aiTab.id, masterPromptKey);
-          }
-        } catch (primeErr) {
-          if (isCancelled?.() || primeErr?.cancelled) throw primeErr;
-          if (typeof console !== 'undefined' && typeof console.warn === 'function') {
-            console.warn('[G3Q MasterPrompt] skipped:', primeErr?.message || primeErr);
-          }
-        }
-      }
+        masterPromptSentByTab.get(aiTab.id) !== primeKey) {
+      emitStatus({ step: 'asking', text: `Priming ${info.short || info.label}…` });
+      await primeAiTabIfNeeded(currentTab, info, customAiUrl, isCancelled);
     }
     const res = await sendToAiTabWithFallback(aiTab.id, prompt, stopFirst, isCancelled, info.id, customAiUrl);
     if (!res || !res.ok) {
@@ -2603,12 +2624,29 @@ async function prewarmAiTab(providerId = null, customAiUrl = null) {
       if (typeof chrome?.tabs?.create !== 'function') return { action: 'skipped', reason: 'no-tabs-api' };
       const permOk = await hasHostPermissionForProvider(info.id, effectiveCustomUrl);
       if (!permOk) return { action: 'skipped', reason: 'no-permission' };
+      const triggerBgPrime = (tab) => {
+        if (!tab || tab.id == null) return;
+        if (typeof chrome?.tabs?.get !== 'function' || typeof chrome?.tabs?.sendMessage !== 'function') return;
+        if (typeof self.G3QBridgeParser?.buildMasterPrompt !== 'function') return;
+        const stopBgPrime = () => !settings.enabled || !isAutoMode() || debuggerCanceled;
+        (async () => {
+          try {
+            const ready = await waitForTabComplete(tab.id, 10000, stopBgPrime);
+            if (!ready || stopBgPrime()) return;
+            const current = await chrome.tabs.get(tab.id);
+            if (!current || current.discarded || current.pendingUrl || !P.scoreTabForProvider(current.url, info.id, effectiveCustomUrl)) return;
+            await primeAiTabIfNeeded(current, info, effectiveCustomUrl, stopBgPrime);
+          } catch {}
+        })();
+      };
       const existing = await findAiTab(info.id, effectiveCustomUrl);
       if (existing) {
         if (existing.discarded && typeof chrome.tabs.reload === 'function') {
           await chrome.tabs.reload(existing.id).catch(() => {});
+          triggerBgPrime(existing);
           return { action: 'woke', tabId: existing.id };
         }
+        triggerBgPrime(existing);
         return { action: 'reused', tabId: existing.id };
       }
       if (selectedTabs.has(info.id)) return { action: 'skipped', reason: 'pinned-missing' };
@@ -2616,7 +2654,10 @@ async function prewarmAiTab(providerId = null, customAiUrl = null) {
       if (!url || !P.scoreTabForProvider(url, info.id, effectiveCustomUrl)) return { action: 'skipped', reason: 'invalid-url' };
       if (!settings.enabled || !isAutoMode() || debuggerCanceled) return { action: 'skipped', reason: 'disabled' };
       const created = await chrome.tabs.create({ url, active: false });
-      if (created && created.id != null) setLastAiTabId(info.id, created.id);
+      if (created && created.id != null) {
+        setLastAiTabId(info.id, created.id);
+        triggerBgPrime(created);
+      }
       return { action: 'created', tabId: created?.id ?? null };
     } catch {
       return { action: 'skipped', reason: 'error' };
@@ -3428,6 +3469,100 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
     return true;
   }
+
+  if (msg.type === 'OPEN_SIDE_BY_SIDE') {
+    if (!isPopup && !isQuizSender) return;
+    const targetId = isPopup ? msg.tabId : senderTabId;
+    openSideBySideWindows(targetId)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
+    return true;
+  }
+});
+
+async function openSideBySideWindows(candidateTabId) {
+  await stateReady;
+  if (!chrome?.windows || typeof chrome.windows.update !== 'function' || typeof chrome.windows.create !== 'function') {
+    return { ok: false, error: 'Window tiling is unavailable in this browser.' };
+  }
+  const provId = getActiveProviderId();
+  const info = getProviderInfo(provId);
+  if (!info || info.isClipboard) {
+    return { ok: false, error: 'Select an AI provider (not Clipboard) first.' };
+  }
+  const permOk = await hasHostPermissionForProvider(provId, settings.customAiUrl);
+  if (!permOk) {
+    return { ok: false, needPermission: true, error: `Grant access to ${info.short || info.label} in the popup first.` };
+  }
+  const quizTabId = await resolveQuizTabId(candidateTabId);
+  if (!quizTabId) {
+    return { ok: false, error: 'Open a G3Q quiz tab first.' };
+  }
+  const quizTab = await chrome.tabs.get(quizTabId);
+  if (!quizTab || quizTab.windowId == null) {
+    return { ok: false, error: 'Could not read the quiz tab window.' };
+  }
+  let aiTab = await findAiTab(provId, settings.customAiUrl);
+  if (!aiTab) {
+    const url = info.isCustom ? P.normalizeCustomUrl(settings.customAiUrl)?.url : info.launchUrl;
+    if (!url || !P.scoreTabForProvider(url, provId, settings.customAiUrl)) {
+      return { ok: false, error: 'Check the AI URL in the popup.' };
+    }
+    aiTab = await chrome.tabs.create({ url, active: false });
+    if (aiTab?.id != null) setLastAiTabId(provId, aiTab.id);
+  } else if (aiTab.discarded && typeof chrome.tabs.reload === 'function') {
+    await chrome.tabs.reload(aiTab.id).catch(() => {});
+  }
+  if (!aiTab || aiTab.id == null) {
+    return { ok: false, error: `Could not open ${info.short || info.label}.` };
+  }
+
+  let baseWin = null;
+  try {
+    baseWin = await chrome.windows.get(quizTab.windowId);
+  } catch {}
+  const availLeft = Number.isFinite(baseWin?.left) ? baseWin.left : 0;
+  const availTop = Number.isFinite(baseWin?.top) ? baseWin.top : 0;
+  const totalWidth = Math.max(960, Number.isFinite(baseWin?.width) ? baseWin.width : 1280);
+  const totalHeight = Math.max(600, Number.isFinite(baseWin?.height) ? baseWin.height : 800);
+  const leftWidth = Math.floor(totalWidth / 2);
+  const rightWidth = totalWidth - leftWidth;
+
+  const quizBounds = { left: availLeft, top: availTop, width: leftWidth, height: totalHeight, state: 'normal' };
+  const aiBounds = { left: availLeft + leftWidth, top: availTop, width: rightWidth, height: totalHeight, state: 'normal' };
+
+  await chrome.windows.update(quizTab.windowId, quizBounds).catch(() => {});
+  let aiWindowId = aiTab.windowId;
+  if (aiWindowId === quizTab.windowId) {
+    const createdWin = await chrome.windows.create({
+      tabId: aiTab.id,
+      focused: false,
+      left: aiBounds.left,
+      top: aiBounds.top,
+      width: aiBounds.width,
+      height: aiBounds.height
+    });
+    aiWindowId = createdWin?.id ?? aiWindowId;
+  } else if (aiWindowId != null) {
+    await chrome.windows.update(aiWindowId, { ...aiBounds, focused: false }).catch(() => {});
+  }
+  // Focus the quiz window last so Chrome keeps quiz tab timers unthrottled.
+  await chrome.windows.update(quizTab.windowId, { focused: true }).catch(() => {});
+  return { ok: true, quizWindowId: quizTab.windowId, aiWindowId };
+}
+
+chrome.runtime.onConnect?.addListener?.((port) => {
+  if (!port || port.name !== 'g3q-bridge-port') return;
+  const key = port.sender?.tab?.id ?? `ext-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  activeBridgePorts.set(key, port);
+  port.onMessage?.addListener?.((msg) => {
+    if (msg?.type === 'ping') {
+      try { port.postMessage({ type: 'pong', ts: Date.now() }); } catch {}
+    }
+  });
+  port.onDisconnect?.addListener?.(() => {
+    if (activeBridgePorts.get(key) === port) activeBridgePorts.delete(key);
+  });
 });
 
 chrome.commands.onCommand.addListener(async (command) => {

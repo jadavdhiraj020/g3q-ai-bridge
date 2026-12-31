@@ -1961,4 +1961,78 @@
       return true;
     }
   });
+
+  // --- Persistent keep-alive port (keeps MV3 service worker awake during long AI replies) ---
+  (() => {
+    let tornDown = false;
+    let keepAlivePort = null;
+    let pingTimer = null;
+    let reconnectTimer = null;
+
+    const clearKeepAliveTimers = () => {
+      if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    };
+
+    const isInvalidated = () => {
+      if (tornDown) return true;
+      if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.id) return true;
+      if (RUNTIME_ID && window.__g3qAiContentRuntimeId !== RUNTIME_ID) return true;
+      return false;
+    };
+
+    const teardownKeepAlive = () => {
+      tornDown = true;
+      clearKeepAliveTimers();
+      if (keepAlivePort) {
+        const p = keepAlivePort;
+        keepAlivePort = null;
+        try { p.disconnect(); } catch {}
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (isInvalidated() || reconnectTimer) return;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connectKeepAlive();
+      }, 1500);
+    };
+
+    const connectKeepAlive = () => {
+      if (isInvalidated() || keepAlivePort || typeof chrome?.runtime?.connect !== 'function') return;
+      try {
+        const port = chrome.runtime.connect({ name: 'g3q-bridge-port' });
+        keepAlivePort = port;
+        port.onDisconnect.addListener(() => {
+          if (keepAlivePort === port) keepAlivePort = null;
+          if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+          scheduleReconnect();
+        });
+        pingTimer = setInterval(() => {
+          if (isInvalidated() || keepAlivePort !== port) {
+            teardownKeepAlive();
+            return;
+          }
+          try {
+            port.postMessage({ type: 'ping' });
+          } catch {
+            if (keepAlivePort === port) keepAlivePort = null;
+            if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+            scheduleReconnect();
+          }
+        }, 20000);
+      } catch {
+        keepAlivePort = null;
+        scheduleReconnect();
+      }
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pagehide', teardownKeepAlive, { once: true });
+    }
+    if (typeof chrome?.runtime?.connect === 'function' && !tornDown) {
+      connectKeepAlive();
+    }
+  })();
 })();

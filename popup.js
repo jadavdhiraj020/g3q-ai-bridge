@@ -8,6 +8,7 @@ const customAiUrlEl = document.getElementById('customAiUrl');
 const connectAiBtn = document.getElementById('connectAiBtn');
 const customUrlMsg = document.getElementById('customUrlMsg');
 const aiLabel = document.getElementById('aiLabel');
+const sideBySideBtn = document.getElementById('sideBySideBtn');
 const openAiBtn = document.getElementById('openAiBtn');
 const newAiTab = document.getElementById('newAiTab');
 const aiTabSelect = document.getElementById('aiTabSelect');
@@ -58,6 +59,7 @@ let localNoticeUntil = 0;
 let customDraftDirty = false;
 let togglePending = false;
 let connectPending = false;
+let sideBySidePending = false;
 let connectSeq = 0;
 let lastKnownPermission = null;
 let permissionCheckKey = '';
@@ -224,6 +226,10 @@ function syncPresetChips() {
 function updateDraftControls() {
   const dirty = providerEl.value === 'custom' && customDraftDirty;
   openAiBtn.disabled = dirty;
+  if (sideBySideBtn) {
+    sideBySideBtn.disabled = dirty || sideBySidePending || providerEl.value === 'clipboard';
+    sideBySideBtn.setAttribute('aria-busy', String(sideBySidePending));
+  }
   aiTabSelect.disabled = dirty;
   newAiTab.disabled = dirty;
   connectAiBtn.disabled = connectPending;
@@ -269,6 +275,7 @@ function renderAiConnection(state, providerId) {
     if (chatBadge.className !== 'badge info') chatBadge.className = 'badge info';
     chatBadge.title = 'Copy prompt, paste into any AI sidebar, then click Fill Answer';
     openAiBtn.hidden = true;
+    if (sideBySideBtn) sideBySideBtn.hidden = true;
     if (manualHint) manualHint.hidden = false;
     if (fastTip) fastTip.hidden = true;
     return;
@@ -280,6 +287,7 @@ function renderAiConnection(state, providerId) {
     if (chatBadge.className !== 'badge warn') chatBadge.className = 'badge warn';
     chatBadge.title = 'Auto uses the saved URL until you save this change.';
     openAiBtn.hidden = true;
+    if (sideBySideBtn) sideBySideBtn.hidden = true;
     renderTabChoices({}, false);
     if (fastTip) fastTip.hidden = true;
     return;
@@ -291,6 +299,7 @@ function renderAiConnection(state, providerId) {
     if (chatBadge.className !== 'badge warn') chatBadge.className = 'badge warn';
     chatBadge.title = 'Enter a custom AI website URL and click Save & Connect';
     openAiBtn.hidden = true;
+    if (sideBySideBtn) sideBySideBtn.hidden = true;
     if (fastTip) fastTip.hidden = true;
     return;
   }
@@ -318,6 +327,7 @@ function renderAiConnection(state, providerId) {
   const tabDiscarded = typeof state.aiTabDiscarded === 'boolean' ? state.aiTabDiscarded : !!state.chatGptTabDiscarded;
 
   openAiBtn.hidden = false;
+  if (sideBySideBtn) sideBySideBtn.hidden = !hasPerm;
   if (!hasPerm) {
     setTextIfChanged(chatBadge, 'Needs access');
     if (chatBadge.className !== 'badge warn') chatBadge.className = 'badge warn';
@@ -718,6 +728,29 @@ connectAiBtn.addEventListener('click', () => {
     finishConnect();
   }, { skipRefresh: true });
 });
+
+if (sideBySideBtn) {
+  sideBySideBtn.addEventListener('click', () => {
+    if (sideBySidePending) return;
+    const providerId = providerEl.value || getEffectiveProvider(currentSettings);
+    if (providerId === 'clipboard') return;
+    if (providerId === 'custom' && customDraftDirty) {
+      setCustomMsg('Click Save & Connect first.', 'err');
+      customAiUrlEl.focus();
+      return;
+    }
+    sideBySidePending = true;
+    updateDraftControls();
+    safeMsg({ type: 'OPEN_SIDE_BY_SIDE' }, (res) => {
+      sideBySidePending = false;
+      updateDraftControls();
+      if ((!res || res.ok === false) && chrome.runtime?.id) {
+        showLocalError(res?.error || 'Could not open side-by-side windows.');
+      }
+      schedulePoll(150, true);
+    });
+  });
+}
 
 openAiBtn.addEventListener('click', () => {
   const providerId = providerEl.value || getEffectiveProvider(currentSettings);
