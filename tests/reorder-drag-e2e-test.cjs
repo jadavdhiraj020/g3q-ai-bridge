@@ -277,10 +277,79 @@ async function runCase(browser, testCase) {
 (async () => {
   const browser = await chromium.launch({ executablePath: findPlaywrightChromium() });
   try {
+    // 1. Exhaustive mathematical proof across all 24 four-item orders + 1-drag verification
+    {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      const cdp = await context.newCDPSession(page);
+      const worker = createBackgroundWorker(page, cdp);
+      const perms = (a) => a.length <= 1 ? [a] : a.flatMap((x, i) => perms([...a.slice(0, i), ...a.slice(i + 1)]).map((p) => [x, ...p]));
+      const all24 = perms(['i1', 'i2', 'i3', 'i4']);
+      let totalDrags = 0;
+      for (const want of all24) {
+        const cur = ['i1', 'i2', 'i3', 'i4'];
+        const rank = new Map(want.map((id, idx) => [id, idx]));
+        const anchored = worker.computeReorderAnchorIds(cur, want);
+        let drags = 0;
+        for (const id of want) {
+          if (anchored.has(id)) continue;
+          const from = cur.indexOf(id);
+          const to = worker.getReorderInsertIndex(cur, id, anchored, rank);
+          const [moved] = cur.splice(from, 1);
+          cur.splice(to, 0, moved);
+          anchored.add(id);
+          drags++;
+        }
+        assert.deepEqual(cur, want, `LIS planner mismatch for ${want.join('->')}`);
+        totalDrags += drags;
+        if (want.join(',') === 'i2,i3,i4,i1' || want.join(',') === 'i1,i3,i4,i2' || want.join(',') === 'i4,i1,i2,i3') {
+          assert.equal(drags, 1, `expected 1 optimal drag for ${want.join('->')}, got ${drags}`);
+        }
+      }
+      assert.equal(totalDrags, 38, `expected optimal 38 total drags across all 24 orders, got ${totalDrags}`);
+      console.log(`PASS reorder-planner-24: 24/24 orders, totalDrags=38, avg=${(totalDrags / 24).toFixed(2)}`);
+      await context.close();
+    }
+
+    // 2. Real CDP drag matrix across edge, overshoot, and handle layouts
     for (const testCase of CASES) {
       await runCase(browser, testCase);
     }
-    console.log(`Reorder drag matrix passed (${CASES.length}/${CASES.length} layouts)`);
+
+    // 3. Verify remembered winning drag mode avoids wasted retries on the next question
+    {
+      const context = await browser.newContext({ viewport: { width: 800, height: 600 } });
+      const page = await context.newPage();
+      try {
+        const cdp = await context.newCDPSession(page);
+        const items = [
+          { id: 'i1', label: 'Step 1' },
+          { id: 'i2', label: 'Step 2' },
+          { id: 'i3', label: 'Step 3' },
+          { id: 'i4', label: 'Step 4' }
+        ];
+        await page.setContent(buildReorderFixtureHtml('overshoot', items));
+        const worker = createBackgroundWorker(page, cdp);
+        const runId = vm.runInContext('autoRunId', worker);
+        const q1 = { pageId: null, signature: 'reorder-mem-1', type: 'Reorder', prompt: 'Q1', itemIds: items.map((i) => i.id) };
+        await worker.applyParsedAnswer(1, q1, { type: 'order', orderedIds: ['i2', 'i3', 'i4', 'i1'], orderNumbers: [2, 3, 4, 1] }, Date.now(), false, runId, 0);
+        const stats1 = await page.evaluate(() => ({ ...window.__dragStats }));
+        assert.equal(stats1.commits, 1, '2->3->4->1 must finish in 1 committed drag');
+        assert(stats1.insideEdgeDropsIgnored >= 1, 'Q1 learns overshoot mode');
+
+        await page.setContent(buildReorderFixtureHtml('overshoot', items));
+        const q2 = { pageId: null, signature: 'reorder-mem-2', type: 'Reorder', prompt: 'Q2', itemIds: items.map((i) => i.id) };
+        await worker.applyParsedAnswer(1, q2, { type: 'order', orderedIds: ['i1', 'i3', 'i4', 'i2'], orderNumbers: [1, 3, 4, 2] }, Date.now(), false, runId, 0);
+        const stats2 = await page.evaluate(() => ({ ...window.__dragStats }));
+        assert.equal(stats2.insideEdgeDropsIgnored, 0, 'Q2 must reuse remembered overshoot mode with zero failed drags');
+        assert.equal(stats2.commits, 1, '1->3->4->2 must finish in 1 committed drag');
+        console.log('PASS reorder-memory: Q2 reused overshoot with 0 wasted drags, 1 commit!');
+      } finally {
+        await context.close();
+      }
+    }
+
+    console.log(`Reorder drag matrix passed (${CASES.length}/${CASES.length} layouts + 24/24 planner + mode memory)`);
   } finally {
     await browser.close();
   }

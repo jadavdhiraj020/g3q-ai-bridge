@@ -32,6 +32,7 @@ let activeRunCanAdoptReload = false;
 let activeInputRun = null;
 let activeAiTabId = null;
 const lastQuestionByTab = new Map();
+const rememberedReorderModeByTab = new Map();
 // A submitted question stays protected across retries, including ambiguous CDP errors.
 const submittedQuestionByTab = new Map();
 const lastHandledByTab = new Map();
@@ -310,6 +311,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   lastHandledByTab.delete(tabId);
   lastQuizPathByTab.delete(tabId);
   lastQuestionByTab.delete(tabId);
+  rememberedReorderModeByTab.delete(tabId);
   if (tabId === activeRunTabId) {
     cancelRuns();
     stopActiveAiIfOpen();
@@ -403,6 +405,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
       const wasQuizTab = lastQuizPathByTab.has(tabId) || lastQuizTabId === tabId || tabId === activeRunTabId;
       lastQuizPathByTab.delete(tabId);
       lastQuestionByTab.delete(tabId);
+      rememberedReorderModeByTab.delete(tabId);
       if (lastHandledByTab.has(tabId)) lastHandledByTab.delete(tabId);
       if (tabId === activeRunTabId) {
         cancelRuns();
@@ -1607,6 +1610,41 @@ function getReorderDragCoords(itemId, targetIndex, opts = false) {
   };
 }
 
+function computeReorderAnchorIds(cur, want) {
+  const rank = new Map(want.map((id, idx) => [id, idx]));
+  const arr = cur.map((id) => rank.get(id));
+  const n = arr.length;
+  if (n <= 1) return new Set(cur);
+  const dp = new Array(n).fill(1);
+  const prev = new Array(n).fill(-1);
+  let best = 0;
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < i; j++) {
+      if (arr[j] < arr[i] && dp[j] + 1 > dp[i]) {
+        dp[i] = dp[j] + 1;
+        prev[i] = j;
+      }
+    }
+    if (dp[i] > dp[best]) best = i;
+  }
+  const anchored = new Set();
+  for (let i = best; i >= 0; i = prev[i]) anchored.add(cur[i]);
+  return anchored;
+}
+
+function getReorderInsertIndex(cur, itemId, anchored, rank) {
+  const myRank = rank.get(itemId);
+  let targetIdx = 0;
+  let seen = 0;
+  for (let j = 0; j < cur.length; j++) {
+    const id = cur[j];
+    if (id === itemId) continue;
+    if (anchored.has(id) && rank.get(id) < myRank) targetIdx = seen + 1;
+    seen++;
+  }
+  return targetIdx;
+}
+
 async function waitReorderChange(tabId, prevIds, timeoutMs, shouldStop) {
   // Animated lists can change DOM order while the cards are still crossing.
   // Poll from the worker so a background quiz's throttled timers don't stall a drag.
@@ -1902,12 +1940,20 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     }
 
     const idToNum = new Map(want.map((id, idx) => [id, parsed.orderNumbers[idx]]));
-    let preferredDragMode = (!Array.isArray(initialReorder) && initialReorder?.hasExplicitHandle) ? 'handle' : null;
+    const wantRank = new Map(want.map((id, idx) => [id, idx]));
+    const rememberedMode = rememberedReorderModeByTab.get(tabId) || null;
+    let preferredDragMode = (!Array.isArray(initialReorder) && initialReorder?.hasExplicitHandle)
+      ? 'handle'
+      : rememberedMode;
     const orderByPreferred = (strategies) => {
       if (!preferredDragMode) return strategies;
       const idx = strategies.findIndex((s) => s.mode === preferredDragMode);
       if (idx <= 0) return strategies;
       return [strategies[idx], ...strategies.slice(0, idx), ...strategies.slice(idx + 1)];
+    };
+    const recordWinningMode = (mode) => {
+      preferredDragMode = mode;
+      rememberedReorderModeByTab.set(tabId, mode);
     };
     const tryDragStrategies = async (itemId, targetIdx, strategies) => {
       let lastPrevOrder = null;
@@ -1942,7 +1988,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
         if (shouldStop()) return { stopped: true };
         if (nextOrder) {
           cur = nextOrder;
-          preferredDragMode = st.mode;
+          recordWinningMode(st.mode);
           return { moved: true, ids: nextOrder };
         }
         if (si === ordered.length - 1) {
@@ -1950,7 +1996,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           if (!after) throw new Error('Question card disappeared during reorder.');
           cur = after;
           if (!sameOrder(cur, prevOrder)) {
-            preferredDragMode = st.mode;
+            recordWinningMode(st.mode);
             return { moved: true, ids: cur };
           }
         }
@@ -1975,21 +2021,28 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     let isOrdered = sameOrder(cur, want);
     for (let pass = 0; pass < 4 && !isOrdered; pass++) {
       let passMoved = false;
+      let anchored = computeReorderAnchorIds(cur, want);
       for (let i = 0; i < want.length; i++) {
         if (shouldStop()) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
-        const from = cur.indexOf(want[i]);
+        const itemId = want[i];
+        if (anchored.has(itemId)) continue;
+        const from = cur.indexOf(itemId);
         if (from < 0) throw new Error('Question card disappeared during reorder.');
-        if (from === i) continue;
+        let targetIdx = getReorderInsertIndex(cur, itemId, anchored, wantRank);
+        if (from === targetIdx) {
+          anchored.add(itemId);
+          continue;
+        }
 
         const firstTry = orderByPreferred(directStrategies);
-        const direct = await tryDragStrategies(want[i], i, pass === 0 ? firstTry.slice(0, 1) : firstTry);
+        const direct = await tryDragStrategies(itemId, targetIdx, pass === 0 ? firstTry.slice(0, 1) : firstTry);
         if (direct.stopped) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
         let movedThisItem = false;
         if (direct.moved) {
           movedThisItem = true;
           passMoved = true;
         } else if (!direct.tooTall && pass === 0) {
-          const retryDirect = await tryDragStrategies(want[i], i, firstTry.slice(1));
+          const retryDirect = await tryDragStrategies(itemId, targetIdx, firstTry.slice(1));
           if (retryDirect.stopped) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
           if (retryDirect.moved) {
             movedThisItem = true;
@@ -1997,33 +2050,52 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           }
         }
 
-        // If item moved partway (e.g. overshoot jumped 1 slot), immediately finish to target index i
-        if (movedThisItem && cur.indexOf(want[i]) !== i) {
-          const finishDirect = await tryDragStrategies(want[i], i, orderByPreferred(directStrategies));
-          if (finishDirect.stopped) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+        // Recompute anchors against the live DOM after any move so partial/unexpected drops never drift.
+        if (sameOrder(cur, want)) {
+          isOrdered = true;
+          break;
+        }
+        if (movedThisItem) {
+          anchored = computeReorderAnchorIds(cur, want);
+          if (!anchored.has(itemId)) {
+            targetIdx = getReorderInsertIndex(cur, itemId, anchored, wantRank);
+            if (cur.indexOf(itemId) !== targetIdx) {
+              const finishDirect = await tryDragStrategies(itemId, targetIdx, orderByPreferred(directStrategies));
+              if (finishDirect.stopped) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+              if (sameOrder(cur, want)) {
+                isOrdered = true;
+                break;
+              }
+              anchored = computeReorderAnchorIds(cur, want);
+            } else {
+              anchored.add(itemId);
+            }
+          }
+          continue;
         }
 
         // Fallback: adjacent-swap step-by-step with winning mode -> remaining strategies
-        if (!movedThisItem) {
-          let guard = 0;
-          while (guard++ < want.length + 2) {
-            if (shouldStop()) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
-            const curIdx = cur.indexOf(want[i]);
-            if (curIdx < 0) throw new Error('Question card disappeared during reorder.');
-            if (curIdx === i) break;
-            const stepIdx = curIdx > i ? curIdx - 1 : curIdx + 1;
-            const adj = await tryDragStrategies(want[i], stepIdx, adjStrategies);
-            if (adj.stopped) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
-            if (!adj.moved) break;
-            passMoved = true;
-            if (sameOrder(cur, want)) break;
-          }
+        let guard = 0;
+        while (guard++ < want.length + 2) {
+          if (shouldStop()) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+          anchored = computeReorderAnchorIds(cur, want);
+          const curIdx = cur.indexOf(itemId);
+          if (curIdx < 0) throw new Error('Question card disappeared during reorder.');
+          const goalIdx = getReorderInsertIndex(cur, itemId, anchored, wantRank);
+          if (curIdx === goalIdx) break;
+          const stepIdx = curIdx > goalIdx ? curIdx - 1 : curIdx + 1;
+          const adj = await tryDragStrategies(itemId, stepIdx, adjStrategies);
+          if (adj.stopped) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
+          if (!adj.moved) break;
+          passMoved = true;
+          if (sameOrder(cur, want)) break;
         }
 
         if (sameOrder(cur, want)) {
           isOrdered = true;
           break;
         }
+        anchored = computeReorderAnchorIds(cur, want);
       }
       if (!isOrdered && !passMoved) break;
     }
