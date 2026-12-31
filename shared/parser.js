@@ -277,7 +277,7 @@
 
   function formatPrompt(q) {
     const lines = [
-      'Reply immediately with the final answer in ONE plain-text code block only. Do not restate the question. Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text.',
+      'Think twice silently and recheck once for maximum accuracy (this question only, never repeat a previous answer), then reply INSTANTLY with the final answer in ONE plain-text code block only. Do not restate the question. Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text.',
       `Format: ${buildFormatSpec(q)}`,
       `Type: ${q.type}`,
       `Q: ${q.question}`
@@ -292,8 +292,8 @@
     const isNoAnswer = /empty\s+answer|no\s+answer|timed?\s*out|timeout|aborted|no\s+response/i.test(raw);
     const cleanReason = truncateReason(raw || (isNoAnswer ? 'no answer received' : 'invalid format'));
     const header = isNoAnswer
-      ? `Previous attempt returned no usable answer (${cleanReason}). Answer in ONE code block only. Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text.`
-      : `Previous reply was invalid (${cleanReason}). Answer in ONE code block only. Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text.`;
+      ? `Previous attempt returned no usable answer (${cleanReason}). Think twice silently and recheck once for THIS question only, then reply INSTANTLY in ONE code block only. Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text.`
+      : `Previous reply was invalid (${cleanReason}). Think twice silently and recheck once for THIS question only, then reply INSTANTLY in ONE code block only. Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text.`;
     const lines = [
       header,
       `Format: ${buildFormatSpec(q)}`,
@@ -307,10 +307,10 @@
 
   function buildMasterPrompt() {
     return [
-      'I will send quiz questions one at a time.',
-      'For every question: think carefully for maximum accuracy, then reply as fast as possible in ONE plain-text code block only.',
-      'Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text. Do not restate the question.',
-      'Copy option/row text verbatim in the original script. For Reorder, output ASCII digits only.',
+      'I will send quiz questions one at a time. Each message is a brand-new question — never repeat a previous answer.',
+      'For every question: think twice silently, recheck facts, dates, numbers, negations (not/no/false), units, and option wording once, then reply INSTANTLY in ONE plain-text code block only.',
+      'Do not print reasoning, explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text. Do not restate the question.',
+      'Copy option/row text verbatim in the original script. For Fill/Match, check every blank/row is matched once. For Reorder, verify logical order and output ASCII digits only.',
       '',
       'Examples:',
       '',

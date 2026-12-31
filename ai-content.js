@@ -246,8 +246,8 @@
       ].join(', '),
       proseNoiseLineRe: /^(?:show\s+more|show\s+less|view\s+all|see\s+more|read\s+more|copy(?:\s+code|\s+response|\s+link)?|good\s+response|bad\s+response|positive\s+feedback|negative\s+feedback|thank\s+you\s+for\s+your\s+feedback|google\s+may\s+use\s+account\s+and\s+system\s+data.*|share\s+some\s+details.*|try\s+without\s+personalization|export(?:\s+to\s+docs)?|share|sources?(?:\s*:.*)?|all\s+sources|\d+\s+sites?|learn\s+more|use\s+code\s+with\s+caution\.?|ai\s+(?:responses?|mode|overview)\s+(?:may\s+include|can\s+make)\s+mistakes.*|ai\s+overview|check\s+important\s+info.*|generative\s+ai\s+is\s+experimental.*|this\s+is\s+for\s+informational\s+purposes.*|ask\s+a\s+follow[- ]?up|dive\s+deeper|would\s+you\s+like\s+to\s+know\s+more\??)$/i,
       headingPrefixRe: /^(?:AI\s*(?:Mode|Overview)\s*(?::\s*|\n+)|(?:Thinking|Searching)\.{2,}\s*)/i,
-      preferStableMs: 95,
-      fallbackStableMs: 300,
+      preferStableMs: 60,
+      fallbackStableMs: 180,
       filterAssistantNodes(nodes) {
         const main = document.querySelector('[role="main"], #main, #rcnt, #center_col') || document.body;
         const navNoiseRe = /^(?:AI\s*Mode|All|Images|Videos|News|Forums|Shopping|Short\s+videos|More|Tools|Filters|Web|Maps|Books|Finance|Flights|Skip\s+to\s+main\s+content|Accessibility\s+help|Sign\s+in|Settings)$/i;
@@ -342,8 +342,8 @@
         '.ds-markdown-cite'
       ].join(', '),
       headingPrefixRe: /^DeepSeek\s*(?::\s*|\n+)/i,
-      preferStableMs: 80,
-      fallbackStableMs: 220,
+      preferStableMs: 55,
+      fallbackStableMs: 150,
       filterAssistantNodes(nodes) {
         const composer = getComposer();
         return nodes.filter((el) => {
@@ -417,8 +417,8 @@
         '[class*="sources" i]'
       ].join(', '),
       headingPrefixRe: /^Claude\s*(?::\s*|\n+)/i,
-      preferStableMs: 80,
-      fallbackStableMs: 220,
+      preferStableMs: 55,
+      fallbackStableMs: 150,
       filterAssistantNodes(nodes) {
         const composer = getComposer();
         return nodes.filter((el) => {
@@ -494,8 +494,8 @@
         '.disclaimer-container'
       ].join(', '),
       headingPrefixRe: /^(?:Gemini\s*(?::\s*|\n+)|Show\s+thinking(?:\s*:\s*|\s+))/i,
-      preferStableMs: 80,
-      fallbackStableMs: 220,
+      preferStableMs: 55,
+      fallbackStableMs: 150,
       filterAssistantNodes(nodes) {
         const composer = getComposer();
         return nodes.filter((el) => {
@@ -556,8 +556,8 @@
       ].join(', '),
       proseNoiseLineRe: /^(?:sources?(?:\s*:.*)?|related|follow[- ]?ups?|ask\s+follow[- ]?up|show\s+more|show\s+less|view\s+all|see\s+more|read\s+more|copy(?:\s+code|\s+response)?|\d+\s+sites?|use\s+code\s+with\s+caution\.?|would\s+you\s+like\s+to\s+know\s+more\??)$/i,
       headingPrefixRe: /^(?:Answer|Perplexity)\s*(?::\s*|\n+)/i,
-      preferStableMs: 85,
-      fallbackStableMs: 230,
+      preferStableMs: 60,
+      fallbackStableMs: 160,
       filterAssistantNodes(nodes) {
         const composer = getComposer();
         return nodes.filter((el) => {
@@ -645,8 +645,8 @@
         '[class*="source-pill" i]'
       ].join(', '),
       headingPrefixRe: /^(?:(?:Assistant|Answer)\s*(?::\s*|\n+)|ChatGPT\s*said\s*:\s*)/i,
-      preferStableMs: 160,
-      fallbackStableMs: 380,
+      preferStableMs: 110,
+      fallbackStableMs: 260,
       filterAssistantNodes(nodes) {
         const composer = getComposer();
         return nodes.filter((el) => {
@@ -1867,10 +1867,10 @@
           throw e;
         }
 
-        // Wait up to 400ms on Google AI Mode or 700ms on chat UIs before real-Enter handoff.
+        // Wait up to 180ms on Google AI Mode or 450ms on chat UIs before real-Enter handoff.
         let sendBtn = null;
         const waitSendStart = Date.now();
-        const waitSendLimit = getHostKind() === 'google-ai' ? 400 : 700;
+        const waitSendLimit = getHostKind() === 'google-ai' ? 180 : 450;
         const sendWake = createDomWake(25);
         try {
           while (Date.now() - waitSendStart < waitSendLimit) {

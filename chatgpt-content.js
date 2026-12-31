@@ -1160,7 +1160,7 @@
                   ? ((hasCodeControls || closedFence) ? 20 : 40)
                   : closedFence
                     ? 20
-                    : (hasCodeControls && !hasStopBtn ? 45 : 100);
+                    : (hasCodeControls && !hasStopBtn ? 30 : 75);
                 if (lastExtracted.text === candidate) {
                   const elapsed = Date.now() - stableSince;
                   if (elapsed >= requiredStableMs) {
@@ -1274,7 +1274,7 @@
 
         const composerText = getComposerText(activeComposer);
         const composerScope = getComposerScope(activeComposer);
-        const sendBtn = await waitForSendButton(activeComposer, composerScope, 1200, requestId);
+        const sendBtn = await waitForSendButton(activeComposer, composerScope, 650, requestId);
         checkNotCancelled(requestId);
 
         if (!activeComposer.isConnected || !composerText.trim() || getComposerText(activeComposer) !== composerText ||

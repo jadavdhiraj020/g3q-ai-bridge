@@ -3028,7 +3028,7 @@ async function handleAutoQuestion(tabId, question) {
           promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, errText);
         }
         stopFirst = /stream|timeout|timed\s*out|generating|busy|stopped|network|error/i.test(errText) && !transportErr;
-        await sleepUntilCancelled(transportErr ? (askRetriesLeft ? 300 : 1200) : 150);
+        await sleepUntilCancelled(transportErr ? (askRetriesLeft ? 300 : 1200) : 80);
         continue;
       }
 
@@ -3046,7 +3046,7 @@ async function handleAutoQuestion(tabId, question) {
         if (isCancelled()) return;
         if (parseRetriesLeft <= 0) throw parseErr;
         parseRetriesLeft--;
-        if (parseRetriesLeft === 0) await sleepUntilCancelled(500);
+        if (parseRetriesLeft === 0) await sleepUntilCancelled(250);
         retryReason = parseErr.conflicting ? 'Conflicting answers' : 'Answer format unclear';
         promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, parseErr.message);
         stopFirst = false;
