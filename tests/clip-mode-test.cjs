@@ -1,21 +1,11 @@
 ﻿const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { chromium } = require('./_playwright.cjs');
+const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
 
 const EXT_PATH = require('path').resolve(__dirname, '..');
 const OUT_DIR = __dirname;
 const USER_DATA_DIR = path.join(os.tmpdir(), 'g3q-bridge-clip-' + Date.now());
-
-function findPlaywrightChromium() {
-  const base = path.join(os.homedir(), 'AppData', 'Local', 'ms-playwright');
-  const dirs = fs.readdirSync(base).filter((d) => /^chromium-\d+$/.test(d)).sort().reverse();
-  for (const d of dirs) {
-    const exe = path.join(base, d, 'chrome-win64', 'chrome.exe');
-    if (fs.existsSync(exe)) return exe;
-  }
-  return undefined;
-}
 
 const QUIZ_HTML = `<!doctype html>
 <html><head><meta charset="utf-8"><title>G3Q Clipboard Test</title><style>li[data-item-id]{padding:12px;margin:8px 0;background:#f1f5f9;border:1px solid #cbd5e1;user-select:none;cursor:grab;}</style></head>
@@ -68,10 +58,12 @@ const QUIZ_HTML = `<!doctype html>
 </script>
 </body></html>`;
 
-(async () => {
+module.exports = { QUIZ_HTML };
+if (require.main === module) (async () => {
   const executablePath = findPlaywrightChromium();
   const context = await chromium.launchPersistentContext(USER_DATA_DIR, {
-    headless: false,
+    headless: process.env.HEADLESS === '1',
+    ignoreDefaultArgs: ['--disable-extensions'],
     executablePath,
     permissions: ['clipboard-read', 'clipboard-write'],
     args: [

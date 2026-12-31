@@ -519,6 +519,8 @@
     return matches ? matches.length : 0;
   };
 
+  const isChoice = (type) => type === 'Multiple choice' || type === 'True/False';
+
   const extractQuestion = (card, prefetchedQNum) => {
     if (!card) return null;
     const buttons = [...card.querySelectorAll('button')].filter(isVisible);
@@ -660,13 +662,21 @@
         itemIds = currentQuestion.itemIds;
       }
     }
-    const listDigest = (type === 'Reorder' ? items : (type === 'Match' ? rows : options))
-      .map((x) => P.norm(x).slice(0, 16)).join('|').slice(0, 80);
-    const signature = qNum
-      ? `${qNum.current}/${qNum.total}::${P.norm(question).slice(0, 48)}`
-      : `${type}::${P.norm(question).slice(0, 96)}::${listDigest}`;
+    // Choice labels and order are immutable while answering. Include them in
+    // full so a reused counter or a long common prefix cannot match an old run.
+    let signature;
+    if (isChoice(type)) {
+      signature = JSON.stringify([qNum?.current, qNum?.total, type, question, options]);
+    } else if (qNum) {
+      signature = `${qNum.current}/${qNum.total}::${P.norm(question).slice(0, 48)}`;
+    } else {
+      const listDigest = (type === 'Reorder' ? items : (type === 'Match' ? rows : options))
+        .map((x) => P.norm(x).slice(0, 16)).join('|').slice(0, 80);
+      signature = `${type}::${P.norm(question).slice(0, 96)}::${listDigest}`;
+    }
 
     const payload = {
+      pageId: performance.timeOrigin,
       type,
       question,
       rows,
@@ -1224,7 +1234,7 @@
     // Cheap header short-circuit before expensive extractQuestion(card) innerText reads.
     // Trust the header counter across mid-question Fill/Match/Reorder card DOM replacements!
     let hdrNum;
-    if (!forceNotify && lastQKey && card === lastCardEl) {
+    if (!forceNotify && lastQKey && card === lastCardEl && !isChoice(currentQuestion?.type)) {
       hdrNum = getQuestionNumber();
       if (hdrNum && `${hdrNum.current}/${hdrNum.total}` === lastQKey) return;
     }
@@ -1237,7 +1247,14 @@
       if (q.signature === lastSignature) return;
       // Some pages replace the entire card after each partial fill. The
       // question counter remains authoritative through those replacements.
-      if (curQKey && curQKey === lastQKey) return;
+      if (curQKey && curQKey === lastQKey) {
+        if (!isChoice(currentQuestion?.type)) return;
+        // Some quizzes append feedback to the stem before showing Next.
+        if (isChoice(q.type) && q.question.startsWith(currentQuestion.question) &&
+            JSON.stringify(q.options) === JSON.stringify(currentQuestion.options) &&
+            /^(?:correct\b|incorrect\b|your answer is|સાચો જવાબ|ખોટો જવાબ|સાચું|ખોટું|सही उत्तर|गलत उत्तर)/i
+              .test(q.question.slice(currentQuestion.question.length).trim())) return;
+      }
       // Mid-fill stability guard when no header counter is present (only when stem matches!)
       if (!curQKey && curFillKey && curFillKey === lastFillKey) return;
       const sameStem = currentQuestion && getStemKey(q) === getStemKey(currentQuestion);
@@ -1372,7 +1389,28 @@
       return;
     }
     if (msg.type === 'GET_CURRENT_QUESTION') {
-      const q = extractQuestion(getVisibleCard());
+      const card = getVisibleCard();
+      let q = extractQuestion(card);
+      // A final drop can consume every option. Check the stable counter
+      // on the same page instead of requiring an intact unanswered card.
+      if (msg.afterFill && card && currentQuestion && !isChoice(currentQuestion.type)) {
+        const num = getQuestionNumber();
+        if (num && lastQKey === `${num.current}/${num.total}`) {
+          const original = currentQuestion;
+          const knownOptions = !q || q.options.every(option => original.options.includes(option));
+          if (original.type === 'Fill in the blank' && knownOptions &&
+              (!q || isChoice(q.type) || q.type === original.type)) {
+            q = original;
+          } else if (original.type === 'Match') {
+            // With no unused chips or empty drops, filled slots look like
+            // choice buttons. Require the original rows to still be visible.
+            const text = cleanText(getText(card));
+            if (original.rows.every(row => text.includes(cleanText(row))) &&
+                (!q || (q.question === original.question && (q.type === 'Match' ||
+                  (isChoice(q.type) && knownOptions))))) q = original;
+          }
+        }
+      }
       sendResponse({ question: q });
       return;
     }

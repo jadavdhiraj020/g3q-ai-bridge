@@ -2,7 +2,7 @@
 const vm = require('vm');
 const path = require('path');
 const os = require('os');
-const { chromium } = require('./_playwright.cjs');
+const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
 
 const EXT = require('path').resolve(__dirname, '..');
 let passed = 0;
@@ -69,9 +69,7 @@ check('parser Fill allows chip reuse when options.length < expectedBlankCount',
 
 // 2. Real browser DOM checks on ai-content.js
 (async () => {
-  const base = path.join(os.homedir(), 'AppData', 'Local', 'ms-playwright');
-  const dirs = fs.readdirSync(base).filter((d) => /^chromium-\d+$/.test(d)).sort().reverse();
-  const executablePath = dirs.map((d) => path.join(base, d, 'chrome-win64', 'chrome.exe')).find((p) => fs.existsSync(p));
+  const executablePath = findPlaywrightChromium();
   const browser = await chromium.launch({ headless: true, executablePath });
   const pCode = fs.readFileSync(path.join(EXT, 'shared/providers.js'), 'utf8');
   const aCode = fs.readFileSync(path.join(EXT, 'ai-content.js'), 'utf8');

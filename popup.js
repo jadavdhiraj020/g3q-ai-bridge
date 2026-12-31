@@ -1,5 +1,6 @@
 const P = window.G3QProviders;
 
+const automationSummary = document.getElementById('automationSummary');
 const toggleAuto = document.getElementById('toggleAuto');
 const providerEl = document.getElementById('provider');
 const customUrlRow = document.getElementById('customUrlRow');
@@ -370,7 +371,11 @@ function render(state) {
   const an = !!state.settings.autoNext;
   if (autoCopyEl.checked !== ac) autoCopyEl.checked = ac;
   if (autoSubmitEl.checked !== as) autoSubmitEl.checked = as;
-  if (autoNextEl.checked !== an) autoNextEl.checked = an;
+  autoNextEl.disabled = delaySecEl.disabled = !as;
+  if (autoNextEl.checked !== (as && an)) autoNextEl.checked = as && an;
+  const action = !as ? 'Fill only. Review and submit manually.'
+    : an ? 'Fill, submit and advance automatically.' : 'Fill and submit. Click Next manually.';
+  setTextIfChanged(automationSummary, effectiveProvider === 'clipboard' ? 'After Fill Answer: ' + action : action);
   if (document.activeElement !== delaySecEl) {
     const dv = String(state.settings.delaySec ?? 0);
     if (delaySecEl.value !== dv) delaySecEl.value = dv;
@@ -380,7 +385,8 @@ function render(state) {
   const sCheck = state.status || { step: 'idle', text: state.lastStatus || 'Ready' };
   const quizDone = en && sCheck.step === 'done' && /Quiz complete/i.test(sCheck.text || '');
   setTextIfChanged(toggleAuto, en ? (quizDone ? 'Stop Auto' : 'Pause Auto') : 'Start Auto');
-  toggleAuto.title = quizDone ? 'Auto is still on for the next quiz — click to pause' : '';
+  toggleAuto.title = en ? 'Pause cancels the current run and stops future AI requests.' : '';
+  toggleAuto.hidden = effectiveProvider === 'clipboard' && !en;
   toggleAuto.classList.toggle('on', en);
 
   renderAiConnection(state, effectiveProvider);
@@ -800,8 +806,8 @@ toggleAuto.addEventListener('click', () => {
         showLocalError(`Click Grant Access for ${meta.short} first.`);
         return;
       }
-      if (!lastState.aiTabOpen && !lastState.chatGptTabOpen && !lastState.aiTabDiscarded) {
-        showLocalError(lastState.selectedAiTabId != null ? 'Selected AI tab is missing — choose another or click Open.' : `Click Open to launch ${meta.short} first.`);
+      if (lastState.selectedAiTabId != null && !lastState.aiTabOpen && !lastState.aiTabDiscarded) {
+        showLocalError('Selected AI tab is missing — choose another or click Open.');
         return;
       }
     }
@@ -816,7 +822,8 @@ toggleAuto.addEventListener('click', () => {
     togglePending = false;
     if (res?.ok && res.settings) {
       currentSettings = res.settings;
-      if (lastState) lastState = { ...lastState, settings: res.settings };
+      // Keep the visible action consistent with the next click even during a slow poll.
+      if (lastState && !pendingWrites && !choosingProvider) render({ ...lastState, settings: res.settings });
     }
     updateDraftControls();
     if ((!res || res.ok === false) && chrome.runtime?.id) {
@@ -946,6 +953,7 @@ function onStorageChanged(changes, area) {
     return;
   }
   if (area === 'local' && changes.g3qBridgeSettings?.newValue && typeof changes.g3qBridgeSettings.newValue === 'object') {
+    revision++;
     const nextSettings = changes.g3qBridgeSettings.newValue;
     const prevProv = getEffectiveProvider(lastState.settings);
     const nextProv = getEffectiveProvider(nextSettings);

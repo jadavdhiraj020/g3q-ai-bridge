@@ -1529,7 +1529,19 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     }
   };
 
+  // A reload can reuse the URL, counter and text while an AI reply is in flight.
+  const verifyPage = async (afterFill = false) => {
+    if (question.pageId == null) return;
+    const { question: live } = await chrome.tabs.sendMessage(tabId, { type: 'GET_CURRENT_QUESTION', afterFill }, { frameId: 0 });
+    if (live?.pageId !== question.pageId || live.signature !== question.signature ||
+        (!afterFill && (live.prompt !== question.prompt ||
+          JSON.stringify(live.itemIds) !== JSON.stringify(question.itemIds)))) {
+      throw new Error('Quiz changed. Check the current question and retry.');
+    }
+  };
   let preSubmitWatchHandle = null;
+  if (shouldStop()) return;
+  await verifyPage(state.completedFills.size > 0 || state.completedPairs.size > 0);
   if (shouldStop()) return;
   if (parsed.type === 'pick') {
     if (!state.pickClicked) {
@@ -1893,6 +1905,8 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       preNextWatchHandle.promise.catch(() => {});
     }
     try {
+      await verifyPage(true);
+      if (shouldStop()) { preNextWatchHandle?.cancel(); return; }
       submittedQuestionByTab.set(tabId, question.signature);
       if (hasSessionStorage()) await chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) });
       if (shouldStop()) { preNextWatchHandle?.cancel(); return; }
@@ -2220,7 +2234,7 @@ async function waitForTabComplete(tabId, timeoutMs = 10000, isCancelled = null) 
   try {
     const initial = await chrome.tabs.get(tabId);
     if (!initial || initial.discarded) return false;
-    if (initial.status === 'complete') return true;
+    if (initial.status === 'complete' && !initial.pendingUrl) return true;
   } catch {
     return false;
   }
@@ -2314,7 +2328,7 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
         return {
           ok: false,
           error: target?.error || 'The AI input changed before sending. Check the draft and retry.',
-          retryable: target?.retryable
+          retryable: false
         };
       }
       throwIfCancelled();
@@ -2344,7 +2358,7 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
     e.fatal = true;
     throw e;
   }
-  const aiTab = await findAiTab(info.id, customAiUrl);
+  let aiTab = await findAiTab(info.id, customAiUrl);
   if (isCancelled && isCancelled()) {
     const e = new Error('Cancelled');
     e.cancelled = true;
@@ -2354,12 +2368,13 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
     if (selectedTabs.has(info.id)) {
       throw Object.assign(new Error('Selected AI tab is unavailable. Choose another tab in the popup.'), { fatal: true });
     }
-    const hint = info.isCustom
-      ? (customAiUrl || 'your Custom AI URL')
-      : (info.launchUrl || info.label);
-    const e = new Error(`Open ${hint} in a tab (or click Open in the popup) for Full Auto mode.`);
-    e.fatal = true;
-    throw e;
+    const url = info.isCustom ? P.normalizeCustomUrl(customAiUrl)?.url : info.launchUrl;
+    if (!url || !P.scoreTabForProvider(url, info.id, customAiUrl)) {
+      throw new Error('Check the AI URL in the popup.');
+    }
+    emitStatus({ step: 'asking', text: `Opening ${info.short || info.label}…` });
+    aiTab = await chrome.tabs.create({ url, active: false });
+    setLastAiTabId(info.id, aiTab.id);
   }
   if (aiTab.discarded) {
     await chrome.tabs.reload(aiTab.id).catch(() => {});
@@ -2369,8 +2384,13 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
       e.fatal = true;
       throw e;
     }
-  } else if (aiTab.status === 'loading') {
+  } else if (aiTab.status === 'loading' || aiTab.pendingUrl) {
     await waitForTabComplete(aiTab.id, 10000, isCancelled);
+  }
+  if (isCancelled?.()) throw Object.assign(new Error('Cancelled'), { cancelled: true });
+  const currentTab = await chrome.tabs.get(aiTab.id);
+  if (currentTab.pendingUrl || !P.scoreTabForProvider(currentTab.url, info.id, customAiUrl)) {
+    throw new Error('AI tab changed or requires sign-in. Check the tab and retry.');
   }
   activeAiTabId = aiTab.id;
   try {
@@ -2491,7 +2511,7 @@ function drainPendingQuestion(failedSig = '', failedTabId = null) {
     pendingByTab.delete(tabId);
     const latestSig = lastQuestionByTab.get(tabId)?.signature;
     if ((tabId !== failedTabId || question.signature !== failedSig) &&
-        (!latestSig || latestSig === question.signature) &&
+        latestSig === question.signature &&
         lastHandledByTab.get(tabId) !== question.signature) {
       handleAutoQuestion(tabId, question);
       return;
@@ -2501,7 +2521,7 @@ function drainPendingQuestion(failedSig = '', failedTabId = null) {
 
 async function handleAutoQuestion(tabId, question) {
   await stateReady;
-  if (tabId == null || !question) return;
+  if (tabId == null || !question || lastQuestionByTab.get(tabId) !== question) return;
   if (!settings.enabled || !isAutoMode() || debuggerCanceled) return;
   if (submittedQuestionByTab.get(tabId) === question.signature) {
     await emitStatus({ step: 'error', text: 'Check submission', error: 'This question may already have been submitted. Check the quiz and advance manually before retrying.', startedAt: null, frozenMs: null }, tabId);
@@ -2563,10 +2583,7 @@ async function handleAutoQuestion(tabId, question) {
         lastAiMs = Date.now() - askStartedAt;
         if (isCancelled()) return;
         if (askErr.cancelled) {
-          if (askRetriesLeft <= 0) throw askErr;
-          askRetriesLeft--;
-          stopFirst = false;
-          continue;
+          throw new Error('AI request interrupted. Check the chat before retrying.');
         }
         if (askErr.fatal || askRetriesLeft <= 0 || !askErr.retryable) throw askErr;
         askRetriesLeft--;
@@ -2577,7 +2594,7 @@ async function handleAutoQuestion(tabId, question) {
           promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, errText);
         }
         stopFirst = /stream|timeout|timed\s*out|generating|busy|stopped|network|error/i.test(errText) && !transportErr;
-        await sleep(transportErr ? 140 : 40);
+        await sleepUntilCancelled(transportErr ? 140 : 40);
         continue;
       }
 
@@ -2613,10 +2630,11 @@ async function handleAutoQuestion(tabId, question) {
         await applyParsedAnswer(tabId, question, parsed, startedAt, true, myRunId, lastAiMs, progressState);
       } catch (applyErr) {
         if (isCancelled()) return;
-        // One quiet retry on transient DOM/animation misses during fill (resuming from progressState so completed steps are skipped)
+        // One retry on transient DOM/animation misses during fill (resuming from progressState so completed steps are skipped)
         const em = String(applyErr && applyErr.message || applyErr);
         if (/disappeared|stayed empty|did not accept|not ready|submit button not found/i.test(em) && !/already placed/i.test(em)) {
-          await sleep(180);
+          emitStatus({ step: 'retrying', text: 'Retrying unfinished quiz steps…' }, tabId);
+          await sleepUntilCancelled(180);
           if (isCancelled()) return;
           await applyParsedAnswer(tabId, question, parsed, startedAt, true, myRunId, lastAiMs, progressState);
         } else {
@@ -2676,12 +2694,14 @@ async function resolveQuizTabId(candidateTabId) {
 }
 
 async function getCurrentQuestionWithInject(tabId) {
+  // A completed card may no longer contain its original blanks or drop targets.
+  const request = { type: 'GET_CURRENT_QUESTION', afterFill: submittedQuestionByTab.has(tabId) };
   try {
-    return await chrome.tabs.sendMessage(tabId, { type: 'GET_CURRENT_QUESTION' });
+    return await chrome.tabs.sendMessage(tabId, request);
   } catch (err) {
     if (/receiving end does not exist/i.test(String(err && err.message || err))) {
       await chrome.scripting.executeScript({ target: { tabId }, files: ['shared/parser.js', 'quiz-content.js'] });
-      return await chrome.tabs.sendMessage(tabId, { type: 'GET_CURRENT_QUESTION' });
+      return await chrome.tabs.sendMessage(tabId, request);
     }
     throw err;
   }
@@ -2816,18 +2836,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'NEW_QUESTION') {
     if (!isQuizSender) return;
-    if (senderTabId != null) {
-      setLastQuizTabId(senderTabId);
-      if (sender.tab?.url) lastQuizPathByTab.set(senderTabId, getUrlPathname(sender.tab.url));
-      if (msg.question) lastQuestionByTab.set(senderTabId, msg.question);
-      if (msg.question?.signature && submittedQuestionByTab.has(senderTabId) && submittedQuestionByTab.get(senderTabId) !== msg.question.signature) {
-        submittedQuestionByTab.delete(senderTabId);
-        if (hasSessionStorage()) chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) }).catch(() => {});
-      }
-      if (msg.question?.signature && senderTabId === activeRunTabId && msg.question.signature !== activeRunSig) {
-        nextGoneCancel?.();
+    if (senderTabId == null || !msg.question?.signature) return;
+    const previous = lastQuestionByTab.get(senderTabId);
+    if (previous && previous.pageId > msg.question.pageId) return;
+    if (previous && previous.pageId < msg.question.pageId) {
+      lastHandledByTab.delete(senderTabId);
+      pendingByTab.delete(senderTabId);
+      if (activeRunTabId === senderTabId) {
+        cancelRuns();
+        stopActiveAiIfOpen();
       }
     }
+    setLastQuizTabId(senderTabId);
+    lastQuizPathByTab.set(senderTabId, getUrlPathname(sender.tab.url));
+    lastQuestionByTab.set(senderTabId, msg.question);
+    if (submittedQuestionByTab.has(senderTabId) && submittedQuestionByTab.get(senderTabId) !== msg.question.signature) {
+      submittedQuestionByTab.delete(senderTabId);
+      if (hasSessionStorage()) chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) }).catch(() => {});
+    }
+    if (senderTabId === activeRunTabId && msg.question.signature !== activeRunSig) nextGoneCancel?.();
     Promise.all([stateReady, saveQueue]).then(() => {
       if (senderTabId != null && settings.enabled && isAutoMode()) {
         handleAutoQuestion(senderTabId, msg.question);
@@ -2841,7 +2868,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!isQuizSender) return;
     if (senderTabId != null) {
       setLastQuizTabId(senderTabId);
-      if (msg.question) lastQuestionByTab.set(senderTabId, msg.question);
     }
     if (msg.copied) {
       emitStatus({ step: 'done', text: `Copied ${msg.question?.type || 'prompt'}`, error: '', progress: questionProgress(msg.question), qType: msg.question?.type || '', startedAt: null, frozenMs: null }, senderTabId);

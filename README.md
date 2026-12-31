@@ -11,9 +11,12 @@ Fast, production-grade Chrome / Edge **Manifest V3** extension that bridges `qui
 1. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
 2. Click **Load unpacked** and select this repository folder.
 3. Click the **G3Q AI Bridge** toolbar icon:
-   - **Pick AI:** `Google AI Mode (Fast)` (default, `google.com` & `google.co.in`), `ChatGPT` (`chatgpt.com`), `DeepSeek`, `Claude`, `Gemini`, `Perplexity`, `Custom AI URL…` (e.g. `https://grok.com`, `https://chat.qwen.ai`, `http://localhost:3000`), or `Clipboard / AI Sidebar`.
-   - **Click Open** (or **Save & Connect** for Custom URL — one-time site permission prompt for optional/custom hosts).
-   - **Click Start Auto** and open a G3Q practice quiz. Keep Chrome's small *"started debugging this browser"* banner open while Auto runs so real trusted clicks/drags work.
+   - **Pick AI:** `Google AI Mode (Fast)` (`google.com` & `google.co.in`), `ChatGPT` (default, `chatgpt.com`), `DeepSeek`, `Claude`, `Gemini`, `Perplexity`, `Custom AI URL…` (e.g. `https://grok.com`, `https://chat.qwen.ai`, `http://localhost:3000`), or `Clipboard / AI Sidebar`.
+   - Grant access if prompted. For a custom site, enter its URL and click **Save & Connect**. Use **Open** to sign in first if needed.
+   - Check the summary above **Start Auto**. By default the extension fills, submits and advances. Turn off **Auto-submit** under **More options** to review each answer, or turn off **Auto-next** to advance manually.
+   - For **Clipboard / AI Sidebar**, click **Copy Prompt**, paste into your AI, copy its answer, then click **Fill Answer** on the quiz.
+   - For AI tabs, click **Start Auto** and open a G3Q practice quiz. Auto finds a compatible tab or opens one in the background when a question arrives. If you pinned a tab and it disappears, choose another in the popup. Keep Chrome's debugging banner open so clicks and drags work.
+   - **Pause Auto** cancels pending work. Use **Retry** after fixing an error. Check the quiz and AI chat first if delivery or submission is uncertain. Pause before leaving the quiz if you want Auto off for the next one.
 4. **Updating:** Click **Reload** (`↻`) on `chrome://extensions`, then press **F5** on open quiz and AI tabs.
 
 ### Controls & Shortcuts
@@ -58,7 +61,7 @@ background.js (trusted CDP mouse/drag events + post-action verification + Next)
 | `chatgpt-content.js` | Dedicated ChatGPT adapter (`chatgpt.com`), 2026 sibling `<h4>` DOM support, canvas/artifact/reasoning exclusions, `data-talvt-turn-state="complete"` instant wake, fast stability checks |
 | `shared/parser.js` | Loaded in quiz content script and via `importScripts` in `background.js` (also works in Node `vm` with `{ self: {} }` or `{ window: {} }`). Builds concise prompts, strips fences/citations/URLs/sources/superscripts, preserves negations (`non`, `without`, Gujarati/Hindi) & symbols (`:`, `°`, `-5`, commas), two-pass exact-then-fuzzy matching |
 | `shared/providers.js` | Provider registry (`G3QProviders`), safe URL normalization (rejects `javascript:`, `ftp:`, `data:`, embedded creds, MV3-unsupported IPv6 `[::1]`, `0.0.0.0`), match patterns, and tab scoring (`udm=50` AI Mode = 80–100, Images/Shopping/Login/Share/`/sorry/` = 0) |
-| `popup.html` / `popup.js` | Compact 3-step popup (`Pick AI → Open → Start`), synchronous `chrome.permissions.request()` inside user gestures, Custom AI URL presets & validation, live status card mirroring the HUD, collapsible `More options` |
+| `popup.html` / `popup.js` | Compact popup (`Pick AI → Start Auto`), synchronous `chrome.permissions.request()` inside user gestures, Custom AI URL presets & validation, live status card mirroring the HUD, collapsible `More options` |
 | `tests/` | Node and Playwright verification suites plus the `tests/_playwright.cjs` loader |
 
 ---
@@ -103,8 +106,10 @@ node -e "JSON.parse(require('fs').readFileSync('manifest.json','utf8')); console
 ```bash
 node tests/stress-test-parser.cjs      # 104 parser & prompt stress tests
 node tests/r3-repro-verify.cjs         # 15 edge-case regressions (Indic, bold, arrows, versions)
-node tests/live-parser-bugs-test.cjs   # 12 live AI noise/citation/URL/reorder cases
+node tests/live-parser-bugs-test.cjs   # 26 live AI noise/citation/URL/reorder cases
 node tests/provider-selection-test.cjs  # provider tab scoring
+node tests/worker-reload-test.cjs      # queued messages and Enter fallback
+node tests/provider-send-race-test.cjs # edited prompts, changed chats and cancellation
 node tests/provider-conversation-test.cjs # conversation changes while waiting
 node tests/submit-safety-test.cjs      # changed questions and slow submission responses
 node tests/cancellation-safety-test.cjs # input cancellation and uncertain submissions
@@ -120,21 +125,33 @@ Install Playwright once if not already available:
 npm install --no-save playwright-core
 npx playwright-core install chromium
 ```
-`PLAYWRIGHT_CORE` can point to an existing Playwright installation. Some suites use `CHROME_PATH` through the shared loader. Several older browser suites instead search a Windows-style `AppData/Local/ms-playwright` directory directly, so `CHROME_PATH` alone does not configure those suites on Linux. They also launch a headed browser and need a display or a suitable headless test launcher. Browser installation and operating-system dependencies may need additional setup.
+`PLAYWRIGHT_CORE` can point to an existing installation. Set `CHROME_PATH` to select a Chromium executable and `HEADLESS=1` for machines without a display. On Linux with system Chromium, use `export CHROME_PATH=/usr/bin/chromium HEADLESS=1`.
+
+These controlled browser checks work without installing an unpacked extension. They use routed pages and simulated extension APIs. The bridge check uses real Chromium input through the DevTools protocol.
 
 ```bash
+node tests/browser-bridge-test.cjs     # ChatGPT auto-open and 10 questions across all five types
+node tests/browser-bridge-test.cjs --clipboard  # HUD Copy and Fill, writes the test clipboard
+node tests/browser-providers-test.cjs  # six other AI adapters
+node tests/quiz-identity-test.cjs      # reused counter with changed choices
+node tests/popup-automation-test.cjs   # submission settings and pause
+node tests/popup-provider-pending-test.cjs
+node tests/r2-hardening-checks.cjs
 node tests/r3-multi-ai-checks.cjs      # 20 provider URL + real-DOM AI adapter checks
+```
+
+The following suites require a Chromium build and profile that allow unpacked Manifest V3 extensions. A service worker startup timeout may indicate that the extension could not load.
+
+```bash
 node tests/q15-live-stress-test.cjs    # 15-Q continuous Google AI Mode (900ms Q2 remount, noise, retries)
 node tests/multi-ai-e2e-test.cjs       # 16 checks: Google AI Mode, DeepSeek, Claude, Gemini, Perplexity, Custom
 node tests/sim-e2e-test.cjs            # 10-Q full quiz simulation (MCQ, TF, Fill, Match, Reorder)
 node tests/regression-e2e-test.cjs     # 6-Q regression (2-col Match, 3-blank Indian numbers, 10-item Reorder, GU, Pause, HUD Retry)
 node tests/reorder-edge-test.cjs       # 4 variable-height drag edge tests
 node tests/clip-mode-test.cjs          # Clipboard / AI Sidebar mode E2E
-node tests/r2-hardening-checks.cjs    # parser, HUD, and quiz detection checks
-node tests/popup-provider-pending-test.cjs # provider selection and Start control
 ```
 
-### Latest Verified Baseline
+### Historical baseline
 | Suite | Score | Speed | Errors |
 | --- | --- | --- | --- |
 | `q15-live-stress-test.cjs` | **15/15** | ~12.5–26s wall | 0 |
@@ -145,7 +162,7 @@ node tests/popup-provider-pending-test.cjs # provider selection and Start contro
 | `clip-mode-test.cjs` | **PASS** | — | 0 |
 | `stress-test-parser.cjs` | **104/104** | <1s | 0 |
 | `r3-repro-verify.cjs` | **15/15** | <1s | 0 |
-| `live-parser-bugs-test.cjs` | **12/12** | <1s | 0 |
+| `live-parser-bugs-test.cjs` | **26/26** | <1s | 0 |
 | `r3-multi-ai-checks.cjs` | **20/20** | ~2s | 0 |
 
 *(Browser E2E suites simulate `quiz.g3q.ai` and AI sites locally with `context.route(...)`, so no live accounts or external traffic are needed to run CI or regression checks.)*
@@ -158,7 +175,6 @@ If you (or another AI agent) want to push this even further, these are the highe
 
 - **Google Search ccTLDs:** Extend `manifest.json` / `shared/providers.js` cleanly for additional regional Google domains (e.g. `google.co.uk`, `google.com.au`, `google.ca`, `google.de`) or offer an optional-host prompt.
 - **In-page `MutationObserver` waits inside `background.js`:** Replace remaining worker-side `waitForResult` polling with single in-page observer waits for even lower IPC latency.
-- **Per-tab pending queue (`pendingByTab` Map) & `busyResolvers`:** Isolate concurrent quiz tabs cleanly and wake `handleRetryCurrentQuestion` instantaneously when a prior cancelled run exits.
 - **Live selector snapshots:** When Google AI Mode, ChatGPT, DeepSeek, Claude, Gemini, or Perplexity updates its DOM, capture a real sanitized HTML snippet, add a regression check in `tests/r3-multi-ai-checks.cjs` or `tests/multi-ai-e2e-test.cjs`, then update the adapter selector in `ai-content.js` / `chatgpt-content.js`.
 - **CI workflow:** Add a GitHub Actions workflow running syntax checks + all 4 unit suites + headless Playwright E2E checks on every PR.
 

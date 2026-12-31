@@ -168,6 +168,7 @@
     button:not(:disabled):active { transform: translateY(1px); }
     button:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
     button[aria-busy="true"] { cursor: progress; }
+    #automationSummary { margin: 6px 0 8px; font-size: 12px; font-weight: 600; }
     #toggleAuto:disabled { background: #475569; opacity: 0.85; }
 
     .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -228,7 +229,7 @@
 <body>
   <div class="header">
     <h1>G3Q AI Bridge</h1>
-    <span class="ver">Pick AI → Open → Start</span>
+    <span class="ver">Pick AI → Start Auto</span>
   </div>
 
   <div id="liveCard" class="live-card" data-step="idle" role="region" aria-label="Live quiz status">
@@ -288,11 +289,12 @@
     </div>
     <select id="aiTabSelect" class="ai-select" aria-label="AI tab for prompts" aria-describedby="accountHint" hidden></select>
     <div id="accountHint" class="manual-hint" hidden>Pick a tab to pin it. Changing tabs pauses Auto.</div>
-    <div id="manualHint" class="manual-hint" hidden>Sidebar / Manual: copy the prompt, paste into any AI sidebar, then click Fill Answer.</div>
-    <div id="fastTip" class="fast-tip" hidden>Ready — fastest (~1s) answers!</div>
+    <div id="manualHint" class="manual-hint" hidden>Copy Prompt → paste into your AI → copy its answer → return to the quiz and click Fill Answer.</div>
+    <div id="fastTip" class="fast-tip" hidden>Keep the AI tab signed in while Auto runs.</div>
   </div>
 
-  <button id="toggleAuto" class="action" type="button" disabled>Start Auto</button>
+  <div id="automationSummary" class="manual-hint" role="status"></div>
+  <button aria-describedby="automationSummary" id="toggleAuto" class="action" type="button" disabled>Start Auto</button>
   <div class="btns">
     <button id="copyBtn" class="action" type="button">Copy Prompt</button>
     <button id="fillBtn" class="action" type="button">Fill Answer</button>
@@ -309,7 +311,7 @@
         </select>
       </div>
       <div class="row">
-        <label for="autoCopy">Auto-copy prompt</label>
+        <label for="autoCopy">Auto-copy when AI Auto is off</label>
         <input id="autoCopy" type="checkbox">
       </div>
       <div class="row">
@@ -317,11 +319,11 @@
         <input id="autoSubmit" type="checkbox">
       </div>
       <div class="row">
-        <label for="autoNext">Auto-next question</label>
+        <label for="autoNext">Auto-next after submit</label>
         <input id="autoNext" type="checkbox">
       </div>
       <div class="row">
-        <label for="delaySec">Min delay (sec)</label>
+        <label for="delaySec">Min time before submit (sec)</label>
         <input id="delaySec" type="number" min="0" max="60" step="0.5">
       </div>
       <p class="hint">

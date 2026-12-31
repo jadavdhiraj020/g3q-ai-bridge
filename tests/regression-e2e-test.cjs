@@ -1,7 +1,7 @@
 ﻿const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { chromium } = require('./_playwright.cjs');
+const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
 
 const EXT_PATH = require('path').resolve(__dirname, '..');
 const OUT_DIR = __dirname;
@@ -9,16 +9,6 @@ const ARTIFACT_DIR = require('path').join(__dirname, 'artifacts');
 const USER_DATA_DIR = path.join(os.tmpdir(), 'g3q-bridge-reg-' + Date.now());
 
 fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
-
-function findPlaywrightChromium() {
-  const base = path.join(os.homedir(), 'AppData', 'Local', 'ms-playwright');
-  const dirs = fs.readdirSync(base).filter((d) => /^chromium-\d+$/.test(d)).sort().reverse();
-  for (const d of dirs) {
-    const exe = path.join(base, d, 'chrome-win64', 'chrome.exe');
-    if (fs.existsSync(exe)) return exe;
-  }
-  return undefined;
-}
 
 const QUESTIONS = [
   {
@@ -554,7 +544,8 @@ async function readHud(page) {
   const startedAll = Date.now();
   const executablePath = findPlaywrightChromium();
   const context = await chromium.launchPersistentContext(USER_DATA_DIR, {
-    headless: false,
+    headless: process.env.HEADLESS === '1',
+    ignoreDefaultArgs: ['--disable-extensions'],
     executablePath,
     permissions: ['clipboard-read', 'clipboard-write'],
     args: [

@@ -1196,7 +1196,7 @@
     else el.value = value;
   };
 
-  const insertPromptText = async (composer, text) => {
+  const insertPromptText = async (composer, text, requestId) => {
     if (!composer || !composer.isConnected) return false;
     composer.focus();
     const wanted = normCompact(text);
@@ -1225,6 +1225,7 @@
       await sleep(25);
       if (matchesText()) return true;
 
+      checkNotCancelled(requestId);
       // Method 2: execCommand('insertText') fallback for custom editors wrapping textarea.
       try {
         composer.focus();
@@ -1273,6 +1274,7 @@
         }
       } catch {}
 
+      checkNotCancelled(requestId);
       // Method 2: execCommand('delete' + 'insertText')
       composer.focus();
       selectAll();
@@ -1716,7 +1718,8 @@
         }
         composer = fallback;
       }
-      if (getComposerText(composer) !== pending.composerText || !pending.composerText.trim()) {
+      if (getComposerText(composer) !== pending.composerText || !pending.composerText.trim() ||
+          (pending.snap && getConversationKey(location.href, getHostKind()) !== getConversationKey(pending.snap.beforeUrl, getHostKind()))) {
         sendResponse({ ok: false, error: 'The AI input changed before sending. Check the draft and retry.' });
         return;
       }
@@ -1754,16 +1757,18 @@
           throw e;
         }
 
+        checkNotCancelled(requestId);
         const snap = captureSnapshot();
 
         let activeComposer = composer;
-        let inserted = await insertPromptText(activeComposer, msg.prompt);
+        let inserted = await insertPromptText(activeComposer, msg.prompt, requestId);
         checkNotCancelled(requestId);
         if (!inserted) {
           await sleep(120);
+          checkNotCancelled(requestId);
           const freshComposer = getComposer();
           if (freshComposer) activeComposer = freshComposer;
-          inserted = await insertPromptText(activeComposer, msg.prompt);
+          inserted = await insertPromptText(activeComposer, msg.prompt, requestId);
           checkNotCancelled(requestId);
         }
         if (!inserted || !activeComposer.isConnected) {
@@ -1789,6 +1794,7 @@
           sendWake.disconnect();
         }
 
+        checkNotCancelled(requestId);
         if (!activeComposer.isConnected) {
           const e = new Error(`${getAdapter().name} input box refreshed before sending.`);
           e.retryable = true;
@@ -1798,7 +1804,13 @@
           throw new Error(`${getAdapter().name} is already replying. Wait for it to finish, then click Retry.`);
         }
 
+        // Send controls may mount late. A user edit or navigation during
+        // that wait must never be sent as the quiz prompt.
         const composerText = getComposerText(activeComposer);
+        if (!composerText.trim() || normCompact(composerText) !== normCompact(msg.prompt) ||
+            getConversationKey(location.href, getHostKind()) !== getConversationKey(snap.beforeUrl, getHostKind())) {
+          throw new Error('The AI draft or conversation changed before sending. Check the chat and retry.');
+        }
         if (sendBtn) {
           ownsActiveStream = true;
           sendBtn.click();

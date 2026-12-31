@@ -765,7 +765,7 @@
     return out.join('');
   };
 
-  const insertPromptText = async (composer, text) => {
+  const insertPromptText = async (composer, text, requestId) => {
     if (!composer || !composer.isConnected) return false;
     composer.focus();
     const normCheck = (s) => stripInvisible(s).replace(/[\u00AD\u2060]/g, '').replace(/\s+/g, ' ').trim();
@@ -847,6 +847,7 @@
         }
       } catch {}
 
+      checkNotCancelled(requestId);
       // Method 2: execCommand('insertText') only if selection is confirmed inside composer
       composer.focus();
       selectAll();
@@ -1011,7 +1012,7 @@
         checkNotCancelled(requestId);
 
         if (isConversationNavigated(snap)) {
-          throw makeError('ChatGPT conversation changed while waiting.', { retryable: true });
+          throw makeError('ChatGPT conversation changed while waiting. Check the chat and retry.', { retryable: false });
         }
 
         const hasStopBtn = !!getStopButton();
@@ -1027,7 +1028,7 @@
         if (snap.beforeCount > 0 && msgs.length === 0) {
           if (!emptyMsgsSince) emptyMsgsSince = Date.now();
           else if (Date.now() - emptyMsgsSince > 1500) {
-            throw makeError('ChatGPT conversation cleared while waiting.', { retryable: true });
+            throw makeError('ChatGPT conversation cleared while waiting. Check the chat and retry.', { retryable: false });
           }
         } else {
           emptyMsgsSince = 0;
@@ -1178,7 +1179,8 @@
         return sendResponse({ ok: false, error: 'The AI input changed before sending. Check the draft and retry.' });
       }
       const composer = getComposer();
-      if (!composer || !composer.isConnected || !pending.composerText.trim() || getComposerText(composer) !== pending.composerText) {
+      if (!composer || !composer.isConnected || !pending.composerText.trim() || getComposerText(composer) !== pending.composerText ||
+          (pending.snap && location.pathname !== pending.snap.beforeUrl)) {
         return sendResponse({ ok: false, error: 'The AI input changed before sending. Check the draft and retry.' });
       }
       composer.focus();
@@ -1205,27 +1207,33 @@
           throw makeError('ChatGPT input box not found. Log in and open a chat first.', { retryable: true });
         }
 
+        checkNotCancelled(requestId);
         const snap = captureSnapshot();
 
         let activeComposer = composer;
-        let inserted = await insertPromptText(activeComposer, msg.prompt);
+        let inserted = await insertPromptText(activeComposer, msg.prompt, requestId);
         checkNotCancelled(requestId);
         if (!inserted) {
           await sleep(120);
+          checkNotCancelled(requestId);
           const freshComposer = getComposer();
           if (freshComposer) activeComposer = freshComposer;
-          inserted = await insertPromptText(activeComposer, msg.prompt);
+          inserted = await insertPromptText(activeComposer, msg.prompt, requestId);
           checkNotCancelled(requestId);
         }
         if (!inserted || !activeComposer.isConnected) {
           throw makeError('Could not paste prompt into ChatGPT input box.', { retryable: true });
         }
 
+        const composerText = getComposerText(activeComposer);
         const composerScope = getComposerScope(activeComposer);
         const sendBtn = await waitForSendButton(activeComposer, composerScope, 1200, requestId);
         checkNotCancelled(requestId);
 
-        const composerText = getComposerText(activeComposer);
+        if (!activeComposer.isConnected || !composerText.trim() || getComposerText(activeComposer) !== composerText ||
+            location.pathname !== snap.beforeUrl) {
+          throw makeError('The AI draft or conversation changed before sending. Check the chat and retry.', { retryable: false });
+        }
         if (sendBtn) {
           sendBtn.click();
         } else {

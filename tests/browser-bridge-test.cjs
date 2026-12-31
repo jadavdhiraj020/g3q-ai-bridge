@@ -1,0 +1,112 @@
+// Exercise both real content scripts and the worker on routed pages when
+// managed Chromium cannot load unpacked extensions. Only MV3 APIs are mocked.
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const path = require('node:path');
+const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
+const { buildQuizHtml, buildMockChatGptHtml, QUESTIONS } = require('./sim-e2e-test.cjs');
+const root = path.join(__dirname, '..');
+const clipboard = process.argv.includes('--clipboard');
+const settings = { enabled: true, provider: 'chatgpt', mode: 'auto-chatgpt', autoCopy: false, autoSubmit: true, autoNext: true };
+
+if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', mode: 'clipboard-only' });
+
+(async () => {
+  const errors = [];
+  let progress;
+  const browser = await chromium.launch({ executablePath: findPlaywrightChromium() });
+  try {
+    const context = await browser.newContext();
+    const pages = new Map();
+    const sessions = new Map();
+    const event = { addListener() {}, removeListener() {} };
+    const tab = id => ({ id, url: pages.get(id).url(), status: 'complete' });
+    let receive;
+    const chrome = {
+      runtime: { id: 'test', onMessage: { addListener(fn) { receive = fn; } } },
+      storage: { local: { get: (_, cb) => queueMicrotask(() => cb({ g3qBridgeSettings: settings })) } },
+      commands: { onCommand: event },
+      tabs: {
+        onUpdated: event, onActivated: event, onRemoved: event,
+        get: async id => tab(id), query: async () => [...pages.keys()].map(tab),
+        create: async ({ url, active }) => {
+          assert.equal(url, 'https://chatgpt.com/');
+          assert.equal(active, false);
+          assert(!pages.has(2), 'duplicate AI tab');
+          await mount(2, url, buildMockChatGptHtml(), ['chatgpt-content.js']);
+          return tab(2);
+        },
+        sendMessage: async (id, msg) => {
+          if (msg.status?.progress && msg.status.progress !== progress) {
+            progress = msg.status.progress;
+            console.log(progress, msg.status.qType);
+          }
+          if (msg.status?.error) errors.push(msg.status.error);
+          return pages.get(id).evaluate(message => new Promise(resolve => {
+            if (window.receive(message, { id: 'test' }, resolve) !== true) resolve();
+          }), msg);
+        }
+      },
+      debugger: {
+        onDetach: event, attach: async () => {}, detach: async () => {},
+        sendCommand: ({ tabId }, method, args) => sessions.get(tabId).send(method, args)
+      },
+      scripting: {
+        executeScript: async ({ target, func, args }) => {
+          // Playwright takes one argument, while the worker passes a list.
+          const page = pages.get(target.tabId);
+          const handle = await page.evaluateHandle(`(${func})`);
+          try {
+            return [{ result: await handle.evaluate((fn, params) => fn(...params), args) }];
+          } finally { await handle.dispose(); }
+        }
+      }
+    };
+    const worker = vm.createContext({ chrome, console, URL, URLSearchParams, setTimeout, clearTimeout, setInterval, clearInterval });
+    worker.self = worker;
+    worker.importScripts = (...files) => files.forEach(file => vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), worker, { filename: file }));
+    worker.importScripts('background.js');
+    async function mount(id, url, html, scripts) {
+      const page = await context.newPage();
+      pages.set(id, page);
+      page.on('pageerror', err => errors.push(err.message));
+      sessions.set(id, await context.newCDPSession(page));
+      await page.route('**/*', route => route.request().url() === url ? route.fulfill({ contentType: 'text/html', body: html }) : route.abort());
+      await page.goto(url);
+      await page.exposeFunction('dispatch', message => { receive(message, { id: 'test', tab: tab(id) }, () => {}); });
+      await page.evaluate(config => {
+        window.chrome.runtime = { id: 'test', onMessage: { addListener(fn) { window.receive = fn; } }, sendMessage: msg => window.dispatch(msg) };
+        window.chrome.storage = { local: { get: (_, cb) => cb({ g3qBridgeSettings: config }) } };
+      }, settings);
+      for (const file of scripts) await page.addScriptTag({ path: path.join(root, file) });
+      return page;
+    }
+    if (clipboard) {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      const { QUIZ_HTML } = require('./clip-mode-test.cjs');
+      const page = await mount(1, 'https://quiz.g3q.ai/practice-quiz', QUIZ_HTML, ['shared/parser.js', 'quiz-content.js']);
+      await page.locator('#hudCopyBtn').click();
+      await page.waitForFunction(async () => (await navigator.clipboard.readText()).includes('Step A'));
+      await page.evaluate(() => navigator.clipboard.writeText('4 → 2 → 3 → 1'));
+      await page.locator('#hudFillBtn').click();
+      await page.waitForFunction(() => /Total Time/i.test(document.body.innerText));
+      await vm.runInContext("waitForBusyClear(5000)", worker);
+      assert.equal(vm.runInContext("busy", worker), false);
+      assert((await page.evaluate(() => window.__clipTestResult.ok)));
+      assert.equal(pages.size, 1);
+      assert.deepEqual(errors, []);
+      console.log('Clipboard Copy and Fill passed');
+      return;
+    }
+    const quiz = await mount(1, 'https://quiz.g3q.ai/practice-quiz', buildQuizHtml(), ['shared/parser.js', 'quiz-content.js']);
+    await quiz.waitForFunction(() => window.__simResults ||
+      document.querySelector('#g3q-ai-bridge-widget')?.shadowRoot?.getElementById('hudErrorText')?.textContent, null, { timeout: 120000 });
+    assert.deepEqual(errors, []);
+    const results = await quiz.evaluate(() => window.__simResults);
+    assert.equal(results.correctCount, QUESTIONS.length, JSON.stringify(results));
+    assert.equal(results.wrongCount, 0);
+    assert.deepEqual(errors, []);
+    console.log('Browser bridge passed', results.correctCount);
+  } finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });

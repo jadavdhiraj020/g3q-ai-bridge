@@ -1,10 +1,10 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require('./_playwright.cjs');
+const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
 
 (async () => {
-  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || '/usr/bin/chromium' });
+  const browser = await chromium.launch({ headless: true, executablePath: findPlaywrightChromium() });
   try {
     const page = await browser.newPage();
     const root = path.resolve(__dirname, '..');

@@ -22,9 +22,11 @@ function loadChromium() {
 }
 
 function findPlaywrightChromium() {
+  const bundled = chromium.executablePath();
   if (process.env.CHROME_PATH && fs.existsSync(process.env.CHROME_PATH)) {
     return process.env.CHROME_PATH;
   }
+  if (fs.existsSync(bundled)) return bundled;
   const bases = process.platform === 'win32'
     ? [path.join(os.homedir(), 'AppData', 'Local', 'ms-playwright')]
     : process.platform === 'darwin'
@@ -50,4 +52,5 @@ function findPlaywrightChromium() {
   return undefined;
 }
 
-module.exports = { chromium: loadChromium(), findPlaywrightChromium };
+const chromium = loadChromium();
+module.exports = { chromium, findPlaywrightChromium };
