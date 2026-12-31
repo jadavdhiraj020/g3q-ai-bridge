@@ -43,8 +43,10 @@
   const ICON_STOP_EXCLUDE_RE = /(?:search|think|reason|model|tools|canvas)/i;
   const SEND_EXCLUDE_RE = /(?:stop|voice|dictat|mic\b|microphone|audio|feedback|share|copy|resend|regenerate|upload|attach|file|add\s+files|plus|search\s+the\s+web|deep\s*think|think\b|reason|canvas|model|tools|image|clear|delete|close|cancel|menu|more|settings|focus|research|sources?|live\b|speak|lens)/i;
 
-  const ERROR_BANNER_RE = /(?:you(?:['’]ve| have) (?:reached|hit|exceeded) (?:your |the )?(?:\w+ ){0,4}(?:limit|cap)\b|something went wrong|error in body stream|network error|there was an error generating|usage limit reached|too many requests|rate limit|connection lost|failed to generate|unable to generate|request timed out|temporarily unavailable|quota exceeded|server is busy|service is currently unavailable|try again later|verify you are human|session (?:has )?expired|log\s*in to continue|sign\s*in to continue)/i;
-  const ALERT_BANNER_SEL = '[role="alert"], [role="alertdialog"], [data-testid*="error" i], [data-testid*="toast" i], [class*="error-banner" i], [class*="rate-limit" i], .ds-toast, .ant-message-error';
+  const ERROR_BANNER_RE = /(?:you(?:['’]ve| have) (?:reached|hit|exceeded) (?:your |the )?(?:\w+ ){0,4}(?:limit|cap)\b|messages?\s+too\s+frequent\b|something went wrong|error in body stream|network error|there was an error generating|usage limit reached|too many requests|rate limit|connection lost|failed to generate|unable to generate|request timed out|temporarily unavailable|quota exceeded|server is busy|service is currently unavailable|try again later|verify you are human|session (?:has )?expired|log\s*in to continue|sign\s*in to continue)/i;
+  const RATE_LIMIT_ERR_RE = /(?:messages?\s+too\s+frequent\b|too\s+many\s+requests|rate\s+limit|usage\s+limit\s+reached|quota\s+exceeded|you(?:['’]ve| have) (?:reached|hit|exceeded) (?:your |the )?(?:\w+ ){0,4}(?:limit|cap)\b)/i;
+  const DEEPSEEK_INLINE_RATE_LIMIT_RE = /^\s*(?:messages?\s+too\s+frequent(?:\s*[.,!]?\s*(?:please\s+)?try\s+again\s+later\.?)?|you(?:\s+are|[’']re)\s+sending\s+messages?\s+too\s+fast(?:\s*[.,!]?\s*(?:please\s+)?try\s+again\s+later\.?)?|server\s+is\s+busy\.?\s*(?:please\s+)?try\s+again\s+later\.?)\s*$/i;
+  const ALERT_BANNER_SEL = '[role="alert"], [role="alertdialog"], [data-testid*="error" i], [data-testid*="toast" i], [class*="error-banner" i], [class*="rate-limit" i], [class*="ds-toast" i], [class*="ds-notification" i], [class*="message-error" i], .ds-toast, .ds-notification, .ant-message-error';
   const CITATION_SUP_SEL = [
     'sup:has(a, button, [role="button"], [data-citation], [data-attrid*="source" i], [class*="citation" i], [class*="source" i])',
     'sup.citation',
@@ -760,9 +762,12 @@
       for (let j = 0; j < animEls.length; j++) {
         const ae = animEls[j];
         const cls = typeof ae.className === 'string' ? ae.className : String(ae.className?.baseVal || '');
-        if (/spin|loading|rotate/i.test(cls)) return true;
+        if (/\b(?:ds-loading|loading-spinner|spinner)\b/i.test(cls)) return true;
         try {
-          if (getComputedStyle(ae).animationName !== 'none') return true;
+          const cs = getComputedStyle(ae);
+          if (cs.animationName !== 'none' && cs.animationIterationCount === 'infinite' && cs.animationPlayState === 'running') {
+            return true;
+          }
         } catch {}
       }
       return false;
@@ -774,8 +779,9 @@
     if (getHostKind() !== 'deepseek' || !msgEl || !msgEl.isConnected) return false;
     const composer = getComposer();
     const composerScope = getComposerScope(composer);
+    const thinkExcl = '.ds-think-content, .ds-think, .ds-think-drawer, .ds-reasoning, .ds-reasoning-content, [class*="ds-think" i], [class*="think-content" i], [class*="thinking-content" i], [class*="thinking-process" i], [class*="reasoning-block" i], [class*="reasoning-drawer" i], details';
     let cur = msgEl;
-    for (let depth = 0; depth < 5 && cur && cur !== document.body; depth++) {
+    for (let depth = 0; depth < 8 && cur && cur !== document.body; depth++) {
       const parent = cur.parentElement;
       if (!parent || parent === document.body) break;
       if (composer && parent.contains(composer)) break;
@@ -785,7 +791,7 @@
       if (mdCount > 1) {
         const mds = parent.querySelectorAll('.ds-markdown');
         for (let i = 0; i < mds.length; i++) {
-          if (!mds[i].closest('.ds-think-content, .ds-think, .ds-think-drawer, .ds-reasoning, .ds-reasoning-content, [class*="ds-think" i], [class*="think-content" i]')) {
+          if (!mds[i].closest(thinkExcl)) {
             nonThinkMd++;
           }
         }
@@ -800,10 +806,10 @@
         if (!isVisible(b) || !b.querySelector('svg')) continue;
         if ((b.textContent || '').trim()) continue;
         if (composerScope && composerScope.contains(b)) continue;
-        if (b.closest('.md-code-block-banner, .md-code-block-action, [class*="code-block-banner" i], .ds-think-content, .ds-think, .ds-think-drawer, .ds-reasoning, .ds-reasoning-content, [class*="ds-think" i], [class*="think-content" i], textarea, form')) continue;
+        if (b.closest(`.md-code-block-banner, .md-code-block-action, [class*="code-block-banner" i], ${thinkExcl}, textarea, form`)) continue;
         if (msgEl.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) {
           actionCount++;
-          if (actionCount >= 3) return true;
+          if (actionCount >= 2) return true;
         }
       }
       cur = parent;
@@ -998,11 +1004,19 @@
       : [...document.querySelectorAll(adapter.userMsgSel)];
     // DeepSeek rotates hashed class names like .fbb737a4 on deploys; fall back to .ds-message turns without assistant markers.
     if (!raw.length && hostKind === 'deepseek') {
-      raw = [...document.querySelectorAll('.ds-message')].filter((el) => (
-        !el.querySelector('.ds-markdown, .ds-think-content, .ds-think, .ds-think-drawer, .ds-reasoning, .ds-loading, [class*="ds-think" i]') &&
-        !el.closest('form, textarea, [contenteditable="true"]') &&
-        !!(el.textContent || '').trim()
-      ));
+      raw = [...document.querySelectorAll('.ds-message')].filter((el) => {
+        if (el.querySelector('.ds-markdown, .ds-think-content, .ds-think, .ds-think-drawer, .ds-reasoning, .ds-loading, [class*="ds-think" i]')) return false;
+        if (el.closest('form, textarea, [contenteditable="true"]')) return false;
+        let txt = '';
+        if (el.querySelector('button, [role="button"]')) {
+          const clone = el.cloneNode(true);
+          clone.querySelectorAll('button, [role="button"]').forEach((b) => b.remove());
+          txt = normCompact(clone.textContent || '');
+        } else {
+          txt = normCompact(el.textContent || '');
+        }
+        return !!txt && !DEEPSEEK_INLINE_RATE_LIMIT_RE.test(txt);
+      });
     }
     const nodes = raw.filter((el) => (
       el &&
@@ -1094,7 +1108,7 @@
   };
 
   const FAILURE_TURN_STATES = new Set(['error', 'failed', 'stopped', 'cancelled', 'canceled', 'aborted']);
-  const NON_RETRYABLE_ERR_RE = /(?:reached|hit|exceeded)\s+(?:your\s+|the\s+)?(?:\w+\s+){0,4}(?:limit|cap)\b|usage\s+limit\s+reached|quota\s+exceeded|verify\s+you\s+are\s+human|session\s+(?:has\s+)?expired|log\s*in\s+to\s+continue|sign\s+in\s+to\s+continue/i;
+  const NON_RETRYABLE_ERR_RE = /(?:reached|hit|exceeded)\s+(?:your\s+|the\s+)?(?:\w+\s+){0,4}(?:limit|cap)\b|messages?\s+too\s+frequent\b|too\s+many\s+requests|rate\s+limit|usage\s+limit\s+reached|quota\s+exceeded|verify\s+you\s+are\s+human|session\s+(?:has\s+)?expired|log\s*in\s+to\s+continue|sign\s+in\s+to\s+continue/i;
   const hasExplicitCompleteState = (el) => {
     if (!el) return false;
     const turn = el.closest?.('[data-talvt-turn-state]');
@@ -1335,21 +1349,61 @@
   };
 
   const getVisibleAlertTexts = () => {
-    const texts = new Set();
+    const counts = new Map();
     const els = document.querySelectorAll(ALERT_BANNER_SEL);
     for (const el of els) {
       if (!isVisible(el)) continue;
       if (el.closest('pre, code, [data-code-block-source="true"], [data-code-block="true"]')) continue;
       const raw = normCompact(el.innerText || el.textContent || '');
-      if (raw && raw.length < 300) texts.add(raw);
+      if (raw && raw.length < 300) counts.set(raw, (counts.get(raw) || 0) + 1);
     }
-    return texts;
+    return counts;
+  };
+
+  const getDeepSeekInlineRateLimitCounts = () => {
+    const counts = new Map();
+    if (getHostKind() !== 'deepseek') return counts;
+    const composer = getComposer();
+    const composerScope = getComposerScope(composer);
+    const excl = '.ds-markdown, pre, code, textarea, form, [contenteditable="true"], .ds-think-content, .ds-think, .ds-think-drawer, .ds-reasoning, [class*="ds-think" i], .fbb737a4, [data-role="user"], [data-message-author-role="user"], .ds-message--user, nav, aside, header, [role="navigation"]';
+    const els = document.querySelectorAll('div, p, span');
+    for (let i = 0; i < els.length; i++) {
+      const el = els[i];
+      if (!el.isConnected) continue;
+      if (composerScope && composerScope.contains(el)) continue;
+      if (el.closest(excl)) continue;
+      // Read direct text nodes only so sibling icons or a Retry button never break matching.
+      let directText = '';
+      for (let c = el.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType === Node.TEXT_NODE && c.nodeValue) directText += c.nodeValue;
+      }
+      const txt = normCompact(directText);
+      if (!txt || txt.length > 160) continue;
+      if (!DEEPSEEK_INLINE_RATE_LIMIT_RE.test(txt)) continue;
+      if (!isVisible(el)) continue;
+      counts.set(txt, (counts.get(txt) || 0) + 1);
+    }
+    return counts;
+  };
+
+  const detectDeepSeekInlineRateLimit = (snap) => {
+    if (getHostKind() !== 'deepseek') return null;
+    const beforeCounts = snap?.beforeDeepSeekErrorCounts;
+    const counts = getDeepSeekInlineRateLimitCounts();
+    for (const [txt, count] of counts.entries()) {
+      const prevCount = beforeCounts instanceof Map ? (beforeCounts.get(txt) || 0) : 0;
+      if (count > prevCount) return txt;
+    }
+    return null;
   };
 
   const detectErrorBanner = (el, fromCodeBlock, beforeAlertTexts, extractedText = null) => {
     const alerts = getVisibleAlertTexts();
-    for (const txt of alerts) {
-      if ((!beforeAlertTexts || !beforeAlertTexts.has(txt)) && ERROR_BANNER_RE.test(txt)) {
+    for (const [txt, count] of alerts.entries()) {
+      const prevCount = beforeAlertTexts instanceof Map
+        ? (beforeAlertTexts.get(txt) || 0)
+        : (beforeAlertTexts && beforeAlertTexts.has?.(txt) ? 1 : 0);
+      if (count > prevCount && ERROR_BANNER_RE.test(txt)) {
         return txt;
       }
     }
@@ -1549,6 +1603,7 @@
       beforeLastUserId: getMessageIdentity(beforeLastUserEl),
       beforeLastUserText: beforeLastUserEl ? normCompact(beforeLastUserEl.textContent || '') : '',
       beforeAlertTexts: getVisibleAlertTexts(),
+      beforeDeepSeekErrorCounts: getDeepSeekInlineRateLimitCounts(),
       beforeUrl: location.href
     };
   };
@@ -1557,10 +1612,29 @@
     const started = Date.now();
     let emptySince = 0;
     let extraEmptyCheckDone = false;
+    let lastErrCheckAt = 0;
     const wake = createDomWake(20);
     try {
       do {
         if (requestId != null) checkNotCancelled(requestId);
+        const now = Date.now();
+        if (now - lastErrCheckAt >= 80) {
+          lastErrCheckAt = now;
+          const dsErr = detectDeepSeekInlineRateLimit(snap);
+          if (dsErr) {
+            const e = new Error(`${getAdapter().name} error: ${dsErr}`);
+            e.retryable = false;
+            e.rateLimited = true;
+            throw e;
+          }
+          const alertErr = detectErrorBanner(null, false, snap.beforeAlertTexts);
+          if (alertErr && RATE_LIMIT_ERR_RE.test(alertErr)) {
+            const e = new Error(`${getAdapter().name} error: ${alertErr}`);
+            e.retryable = false;
+            e.rateLimited = true;
+            throw e;
+          }
+        }
         if (getStopButton()) return true;
         const userMsgs = getUserMessages();
         const lastUser = userMsgs[userMsgs.length - 1] || null;
@@ -1727,13 +1801,26 @@
           throw e;
         }
 
+        // Fast-fail on newly-appeared DeepSeek inline rate-limit errors (throttled to 250ms, matching alert check)
+        if (hostKind === 'deepseek' && !hasStopNow && nowCheck - lastPageErrCheckAt >= 250) {
+          const dsInlineErr = detectDeepSeekInlineRateLimit(snap);
+          if (dsInlineErr) {
+            lastPageErrCheckAt = nowCheck;
+            const e = new Error(`${adapter.name} error: ${dsInlineErr}`);
+            e.retryable = false;
+            e.rateLimited = true;
+            throw e;
+          }
+        }
+
         // Fast-fail on newly-appeared page-level error / rate-limit banners (throttled to 250ms)
         if (!hasStopNow && nowCheck - lastPageErrCheckAt >= 250) {
           lastPageErrCheckAt = nowCheck;
           const pageErr = detectErrorBanner(null, false, snap.beforeAlertTexts);
           if (pageErr) {
             const e = new Error(`${adapter.name} error: ${pageErr}`);
-            e.retryable = !NON_RETRYABLE_ERR_RE.test(pageErr);
+            e.rateLimited = RATE_LIMIT_ERR_RE.test(pageErr);
+            e.retryable = !e.rateLimited && !NON_RETRYABLE_ERR_RE.test(pageErr);
             throw e;
           }
         }
@@ -1766,7 +1853,15 @@
             if (needGoogleUserCheck) {
               userAdvanced = userCountGrew || (!!snap.beforeLastUserEl && isDifferentTurn(lastUser, lastUserId, snap.beforeLastUserEl, snap.beforeLastUserId));
             } else if (!userCountGrew && !isDifferentId(lastUserId, snap.beforeLastUserId) && snap.beforeLastUserText) {
-              userSameOnRemount = normCompact(lastUser?.textContent || '') === snap.beforeLastUserText;
+              const samePrompt = normCompact(lastUser?.textContent || '') === snap.beforeLastUserText;
+              if (samePrompt) {
+                if (hostKind === 'deepseek' && last !== snap.beforeLastEl) {
+                  const curExt = cachedCurExtract || extractAnswerFromMessage(last);
+                  userSameOnRemount = !curExt.text || normCompact(curExt.text) === normCompact(snap.beforeLastText);
+                } else {
+                  userSameOnRemount = true;
+                }
+              }
             }
           }
         }
@@ -1812,7 +1907,8 @@
 
           if (lastErrText && !isStreaming) {
             const e = new Error(`${adapter.name} error: ${lastErrText}`);
-            e.retryable = !NON_RETRYABLE_ERR_RE.test(lastErrText);
+            e.rateLimited = RATE_LIMIT_ERR_RE.test(lastErrText);
+            e.retryable = !e.rateLimited && !NON_RETRYABLE_ERR_RE.test(lastErrText);
             throw e;
           }
 
@@ -2100,6 +2196,7 @@
           ok: false,
           error: String((err && err.message) || err),
           retryable: !!err?.retryable,
+          rateLimited: !!err?.rateLimited,
           cancelled: !!err?.cancelled
         });
       });
@@ -2133,6 +2230,7 @@
           beforeLastUserId: { key: '', explicitId: '' },
           beforeLastUserText: '',
           beforeAlertTexts: getVisibleAlertTexts(),
+          beforeDeepSeekErrorCounts: getDeepSeekInlineRateLimitCounts(),
           beforeUrl: location.href
         };
       }
@@ -2164,6 +2262,7 @@
             ok: false,
             error: String((err && err.message) || err),
             retryable: !!err?.retryable,
+            rateLimited: !!err?.rateLimited,
             cancelled: !!err?.cancelled
           });
         });

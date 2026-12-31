@@ -1060,11 +1060,19 @@
     let suppressNextClick = false;
     const toggleCollapse = () => {
       const hasError = statusObj.step === 'error';
+      const isQuizComplete = statusObj.step === 'done' && (lastSignature === 'RESULT_PAGE' || /Quiz complete/i.test(statusObj.text || ''));
       if (hasError) {
         // Temporary error dismiss/re-expand never overwrites the persisted collapse preference
         errorDismissed = !errorDismissed;
         hudRefs.root.dataset.collapsed = String(errorDismissed);
         hudRefs.toggle.setAttribute('aria-expanded', String(!errorDismissed));
+        if (hudPos) requestAnimationFrame(() => applyHudPos(hudPos));
+        return;
+      }
+      if (isQuizComplete) {
+        resultExpanded = !resultExpanded;
+        hudRefs.root.dataset.collapsed = String(!resultExpanded);
+        hudRefs.toggle.setAttribute('aria-expanded', String(resultExpanded));
         if (hudPos) requestAnimationFrame(() => applyHudPos(hudPos));
         return;
       }
@@ -1228,12 +1236,12 @@
     }
     if (hudRefs.errorBox.hidden !== !hasError) hudRefs.errorBox.hidden = !hasError;
     setHudText(hudRefs.errorText, errDisplay);
-    const collapsedNow = hasError ? errorDismissed : hudCollapsed;
-    if (hudRefs.root.dataset.collapsed !== String(collapsedNow)) hudRefs.root.dataset.collapsed = String(collapsedNow);
-    if (hudRefs.toggle.getAttribute('aria-expanded') !== String(!collapsedNow)) hudRefs.toggle.setAttribute('aria-expanded', String(!collapsedNow));
-
     const isOn = !!settings.enabled;
     const isQuizComplete = s.step === 'done' && (lastSignature === 'RESULT_PAGE' || /Quiz complete/i.test(s.text || ''));
+    if (!isQuizComplete) resultExpanded = false;
+    const collapsedNow = hasError ? errorDismissed : (isQuizComplete ? !resultExpanded : hudCollapsed);
+    if (hudRefs.root.dataset.collapsed !== String(collapsedNow)) hudRefs.root.dataset.collapsed = String(collapsedNow);
+    if (hudRefs.toggle.getAttribute('aria-expanded') !== String(!collapsedNow)) hudRefs.toggle.setAttribute('aria-expanded', String(!collapsedNow));
     hudRefs.startBtn.disabled = isOn || isQuizComplete;
     hudRefs.stopBtn.disabled = !isOn || isQuizComplete;
     hudRefs.restartBtn.disabled = isQuizComplete;
@@ -1363,9 +1371,10 @@
   let resultModalSeenAt = 0;
 
   const detectQuestionFeedback = () => {
-    if (!document.body) return { result: '', hasResultBtn: false };
+    if (!document.body) return { result: '', hasResultBtn: false, hasNextBtn: false };
     const btns = document.querySelectorAll('button');
     let hasNextOrResult = false;
+    let hasNextBtn = false;
     let hasResultBtn = false;
     let hasModalResultBtn = false;
     let hasCardResultBtn = false;
@@ -1379,11 +1388,13 @@
         if (RESULT_BTN_UI_RE.test(label) && enabled) {
           if (b.closest('[data-quiz-question-card]')) hasCardResultBtn = true;
           else hasModalResultBtn = true;
+        } else if (enabled) {
+          hasNextBtn = true;
         }
       }
     }
     if (!hasNextOrResult && !ANSWER_FEEDBACK_HINT_RE.test(getText(document.body).slice(0, 4000))) {
-      return { result: '', hasResultBtn: false };
+      return { result: '', hasResultBtn: false, hasNextBtn: false };
     }
     const candidates = document.querySelectorAll('p, div, span, h1, h2, h3, h4, strong, b');
     let result = '';
@@ -1399,12 +1410,15 @@
       if (CORRECT_BADGE_RE.test(txt)) { result = 'correct'; }
     }
     hasResultBtn = hasModalResultBtn || (hasCardResultBtn && !!result);
-    return { result, hasResultBtn };
+    return { result, hasResultBtn, hasNextBtn };
   };
 
+  let resultScoreReconciled = false;
+  let resultExpanded = false;
   const resetQuizScore = (notify = false) => {
     scoreCorrect = 0;
     scoreIncorrect = 0;
+    resultScoreReconciled = false;
     scoredKeys.clear();
     maxSeenQNum = 0;
     lastBgStatusProgress = '';
@@ -1412,6 +1426,29 @@
     if (notify) {
       safeSend({ type: 'QUIZ_SCORE_UPDATE', scoreCorrect: 0, scoreIncorrect: 0, reset: true });
     }
+  };
+
+  const reconcileResultScore = (rawText = null) => {
+    const bodyTxt = rawText != null ? rawText : getText(document.body);
+    const mCorBefore = bodyTxt.match(/\b(\d{1,3})\s*(?:Correct\b|સાચા(?![\p{L}\p{M}])|सही(?![\p{L}\p{M}]))/iu);
+    const mCorAfter = bodyTxt.match(/(?:\bCorrect|(?<![\p{L}\p{M}])(?:સાચા|सही))\s*[:\-]?\s*(\d{1,3})\b/iu);
+    const mIncBefore = bodyTxt.match(/\b(\d{1,3})\s*(?:(?:Incorrect|Wrong)\b|ખોટા(?![\p{L}\p{M}])|गलत(?![\p{L}\p{M}]))/iu);
+    const mIncAfter = bodyTxt.match(/(?:\b(?:Incorrect|Wrong)|(?<![\p{L}\p{M}])(?:ખોટા|गलत))\s*[:\-]?\s*(\d{1,3})\b/iu);
+    const mCor = mCorBefore || mCorAfter;
+    const mInc = mIncBefore || mIncAfter;
+    if (!mCor || !mInc) return false;
+    const rc = Number(mCor[1]);
+    const ri = Number(mInc[1]);
+    if (!Number.isFinite(rc) || !Number.isFinite(ri) || rc + ri <= 0 || rc + ri > 200) return false;
+    resultScoreReconciled = true;
+    if (rc !== scoreCorrect || ri !== scoreIncorrect) {
+      scoreCorrect = rc;
+      scoreIncorrect = ri;
+      statusObj = { ...statusObj, scoreCorrect, scoreIncorrect };
+      safeSend({ type: 'QUIZ_SCORE_UPDATE', scoreCorrect, scoreIncorrect });
+      renderHud();
+    }
+    return true;
   };
 
   const recordQuizScore = (result, explicitKey = '') => {
@@ -1439,14 +1476,17 @@
       maxSeenQNum = liveHdr.current;
     }
     // Detect visible Correct/Incorrect feedback modal and recover if View Result gets stuck on Checking.
-    // Never scrape stale feedback badges while actively asking/filling/retrying or showing an error.
-    const canScrapeFeedback = !['asking', 'copying', 'retrying', 'filling', 'error'].includes(statusObj.step);
+    // Never scrape stale feedback badges while actively asking/filling/retrying; on error only score if Next/View Result confirms manual submit.
+    const canScrapeFeedback = !['asking', 'copying', 'retrying', 'filling'].includes(statusObj.step);
     if (lastSignature !== 'RESULT_PAGE' && canScrapeFeedback) {
       const fb = detectQuestionFeedback();
-      if (fb.result) {
+      const allowErrorScore = statusObj.step !== 'error' || fb.hasResultBtn || fb.hasNextBtn;
+      if (fb.result && allowErrorScore) {
         recordQuizScore(fb.result);
-        if (statusObj.result !== fb.result || statusObj.scoreCorrect !== scoreCorrect || statusObj.scoreIncorrect !== scoreIncorrect) {
+        if (statusObj.step !== 'error' && (statusObj.result !== fb.result || statusObj.scoreCorrect !== scoreCorrect || statusObj.scoreIncorrect !== scoreIncorrect)) {
           updateStatus({ result: fb.result, scoreCorrect, scoreIncorrect });
+        } else if (statusObj.step === 'error' && (statusObj.scoreCorrect !== scoreCorrect || statusObj.scoreIncorrect !== scoreIncorrect)) {
+          updateStatus({ scoreCorrect, scoreIncorrect });
         }
       }
       if (fb.hasResultBtn && fb.result && statusObj.step === 'checking' && /Loading next|Opening result/i.test(statusObj.text || '')) {
@@ -1495,32 +1535,25 @@
           cachedHeaderEl = null;
           resetQuizScore(true);
           updateStatus({ step: 'idle', text: settings.enabled ? 'Watching questions…' : 'Ready (Alt+Z to Start)', error: '', progress: '', qType: '', result: '', scoreCorrect: 0, scoreIncorrect: 0, startedAt: null, frozenMs: null });
+        } else if (!resultScoreReconciled) {
+          reconcileResultScore();
         }
         return;
       }
+      resultScoreReconciled = false;
     }
     const card = getVisibleCard();
     if (!card) {
       if (lastSignature === 'RESULT_PAGE') return;
       // Result-page early exit: read document.body text ONCE (avoids double layout flush!)
       let isResultPage = RESULT_PATH_RE.test(location.pathname);
+      const bodyTxt = (!isResultPage && (lastQKey || lastSignature)) || isResultPage ? getText(document.body) : '';
       if (!isResultPage && (lastQKey || lastSignature)) {
-        const bodyText = getText(document.body);
-        isResultPage = (P.RESULT_RE.test(bodyText) || RESULT_SUMMARY_RE.test(bodyText)) && RESULT_BODY_RE.test(bodyText);
+        isResultPage = (P.RESULT_RE.test(bodyTxt) || RESULT_SUMMARY_RE.test(bodyTxt)) && RESULT_BODY_RE.test(bodyTxt);
       }
       if (isResultPage) {
-        const bodyTxt = getText(document.body);
-        const mCor = bodyTxt.match(/\b(\d{1,3})\s*(?:Correct\b|સાચા(?![\p{L}\p{M}]))/iu);
-        const mInc = bodyTxt.match(/\b(\d{1,3})\s*(?:(?:Incorrect|Wrong)\b|ખોટા(?![\p{L}\p{M}]))/iu);
-        if (mCor && mInc) {
-          const rc = Number(mCor[1]);
-          const ri = Number(mInc[1]);
-          if (Number.isFinite(rc) && Number.isFinite(ri) && rc + ri > 0 && rc + ri >= scoreCorrect + scoreIncorrect && rc + ri <= 200) {
-            scoreCorrect = rc;
-            scoreIncorrect = ri;
-            safeSend({ type: 'QUIZ_SCORE_UPDATE', scoreCorrect, scoreIncorrect });
-          }
-        }
+        resultScoreReconciled = false;
+        reconcileResultScore(bodyTxt);
         const frozenMs = statusObj.startedAt ? Date.now() - statusObj.startedAt : statusObj.frozenMs;
         lastSignature = 'RESULT_PAGE';
         lastResultPath = location.pathname;
@@ -1678,6 +1711,9 @@
           && (!lastResultPath || location.pathname === lastResultPath || RESULT_PATH_RE.test(location.pathname)))
           || (statusObj.step === 'done' && /Quiz complete/i.test(statusObj.text || ''))) {
         updateStatus({ step: 'done', text: 'Quiz complete!', error: '', startedAt: null });
+      } else if (statusObj.step === 'error' && !settings.enabled && wasEnabled && !providerChanged) {
+        // Auto just stopped on error: keep the error message visible while flipping Start/Stop button states.
+        renderHud();
       } else if (settings.enabled !== wasEnabled || providerChanged || (!isProtectedStep && settings.enabled)) {
         lastBgStatusStep = 'idle';
         updateStatus({
@@ -1754,20 +1790,37 @@
         }
       }
       let unsafeSubmit = false;
+      let unsafeChoice = false;
+      let submitMoved = false;
       if (msg.submitPos && card) {
         const { x, y } = msg.submitPos;
-        const button = document.elementFromPoint(x, y)?.closest('button');
-        unsafeSubmit = !button || !card.contains(button) || button.disabled ||
-          button.getAttribute('aria-disabled') === 'true' ||
-          !P.SUBMIT_RE.test(P.stripTrailingIconText(getText(button)));
+        const hitEl = document.elementFromPoint(x, y);
+        const button = hitEl?.closest('button');
+        const hitHud = !!(hudHost && hitEl && (hitEl === hudHost || hudHost.contains(hitEl)));
+        const hitValidSubmit = !!(button && card.contains(button) && !button.disabled &&
+          button.getAttribute('aria-disabled') !== 'true' &&
+          P.SUBMIT_RE.test(P.stripTrailingIconText(getText(button))));
+        if (!hitValidSubmit) {
+          // If the window resized or HUD overlapped stale coords, signal submitMoved when the card's live Submit is still enabled.
+          const liveSubmit = [...card.querySelectorAll('button')].find((b) =>
+            isVisible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true' &&
+            P.SUBMIT_RE.test(P.stripTrailingIconText(getText(b)))
+          );
+          if (liveSubmit && (hitHud || !button || !card.contains(button))) {
+            submitMoved = true;
+          } else {
+            unsafeSubmit = true;
+          }
+        }
         if (msg.expectedChoice != null) {
           const selected = [...card.querySelectorAll('button.selected,button[aria-pressed="true"],button[data-selected="true"]')]
             .filter(isVisible);
-          if (selected.length) unsafeSubmit ||= selected.length !== 1 ||
+          if (selected.length) unsafeChoice = selected.length !== 1 ||
             cleanText(P.stripTrailingIconText(getText(selected[0]))) !== cleanText(msg.expectedChoice);
         }
+        if (unsafeSubmit || unsafeChoice) submitMoved = false;
       }
-      sendResponse({ question: q, unsafeSubmit });
+      sendResponse({ question: q, unsafeSubmit, unsafeChoice, submitMoved });
       return;
     }
     if (msg.type === 'COPY_CURRENT_QUESTION') {
