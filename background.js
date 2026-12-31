@@ -3410,6 +3410,17 @@ function primeAiTabIfNeeded(aiTab, info, customAiUrl, isCancelled = null) {
   return p;
 }
 
+async function createBackgroundAiTab(url, cancelled) {
+  const quizId = activeRunTabId ?? lastQuizTabId;
+  const quiz = quizId == null ? null : await chrome.tabs.get(quizId).catch(() => null);
+  if (cancelled?.()) throw Object.assign(new Error('Cancelled'), { cancelled: true });
+  const options = { url, active: false };
+  if (isQuizUrl(quiz?.url) && Number.isInteger(quiz.index) && Number.isInteger(quiz.windowId)) {
+    Object.assign(options, { windowId: quiz.windowId, index: quiz.index + 1, openerTabId: quiz.id });
+  }
+  return chrome.tabs.create(options);
+}
+
 async function ensureRoleAiTab(role, providerId, customAiUrl, excludeTabIds = null, isCancelled = null, quietStatus = false) {
   const isSecondary = role === 'secondary';
   const info = getProviderInfo(providerId);
@@ -3430,7 +3441,7 @@ async function ensureRoleAiTab(role, providerId, customAiUrl, excludeTabIds = nu
       throw new Error('Check the AI URL in the popup.');
     }
     if (!quietStatus) emitStatus({ step: 'asking', text: `Opening ${info.short || info.label}…` });
-    aiTab = await chrome.tabs.create({ url, active: false });
+    aiTab = await createBackgroundAiTab(url, isCancelled);
     if (isSecondary) lastSecondaryTabIdByProvider.set(info.id, aiTab.id);
     else setLastAiTabId(info.id, aiTab.id);
   }
@@ -3548,7 +3559,7 @@ async function prewarmAiTab(providerId = null, customAiUrl = null, opts = {}) {
       const url = info.isCustom ? P.normalizeCustomUrl(effectiveCustomUrl)?.url : info.launchUrl;
       if (!url || !P.scoreTabForProvider(url, info.id, effectiveCustomUrl)) return { action: 'skipped', reason: 'invalid-url' };
       if (!canRun()) return { action: 'skipped', reason: 'disabled' };
-      const created = await chrome.tabs.create({ url, active: false });
+      const created = await createBackgroundAiTab(url, () => !canRun());
       if (created && created.id != null) {
         setLastAiTabId(info.id, created.id);
         triggerBgPrime(created, info, effectiveCustomUrl);

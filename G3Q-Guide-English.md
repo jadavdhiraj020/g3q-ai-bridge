@@ -88,7 +88,7 @@ The quiz panel calls these buttons **Copy** and **Fill**. To prevent new questio
 | No panel on the quiz | Check that the extension is enabled, open an actual practice question and refresh the page. |
 | “Tab missing” or “Needs access” | Select the correct chat again, or click **Open**. Use **Grant Access** if prompted. |
 | AI isn’t answering | Click **Focus** and check for sign-in, CAPTCHA or usage limits. Wait if the AI is still writing. |
-| You’re unsure whether a prompt or answer went through | Pause. Check the latest chat message and the quiz result. If the answer was submitted, advance manually. Use **Retry** only after confirming the action is still needed and fixing the problem. |
+| You’re unsure whether a prompt or answer went through | Pause. Check the latest chat message and the quiz result. If the answer was submitted, advance manually. Use **Restart** only if you confirm the question still needs an answer. |
 | Matching or reordering is stuck | Close Developer Tools on the quiz tab. If you closed the debugging banner, check the quiz state before restarting Auto. |
 
 ## 9. Update, disable or remove

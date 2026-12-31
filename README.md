@@ -19,14 +19,14 @@ Extract **g3q-ai-bridge.zip** and keep the folder containing `manifest.json`. Ea
    - Grant access if prompted. For a custom site, enter its URL and click **Save & Connect**. Use **Open** to sign in first if needed.
    - Check the summary above **Start Auto**. By default the extension fills, submits and advances. Turn off **Auto-submit** under **More options** to review each answer, or turn off **Auto-next** to advance manually.
    - For **Clipboard / AI Sidebar**, click **Copy Prompt**, paste into your AI, copy its answer, then click **Fill Answer** on the quiz.
-   - For AI tabs, click **Start Auto** and open a G3Q practice quiz. Auto finds a compatible tab or opens one in the background when a question arrives. If you pinned a tab and it disappears, choose another in the popup. Keep Chrome's debugging banner open so clicks and drags work.
-   - **Pause Auto** cancels pending work. Use **Retry** after fixing an error. Check the quiz and AI chat first if delivery or submission is uncertain. Pause before leaving the quiz if you want Auto off for the next one.
+   - For AI tabs, click **Start Auto** and open a G3Q practice quiz. Auto reuses a compatible tab or opens a background tab beside the quiz when its location is known. If you pinned a tab and it disappears, choose another in the popup. Keep Chrome's debugging banner open so clicks and drags work.
+   - **Pause Auto** cancels pending work. Auto retries temporary failures and asks for clarification on conflicting English option labels. If the AI page reloads, Auto looks for the matching request ID and waits for a stable reply. Check the quiz and AI chat first if delivery or submission is uncertain. Pause before leaving the quiz if you want Auto off for the next one.
 4. **Updating:** Click **Reload** (`↻`) on `chrome://extensions`, then press **F5** on open quiz and AI tabs.
 
 ### Controls & Shortcuts
 | Control | Purpose |
 | --- | --- |
-| **On-screen HUD** *(Shadow DOM)* | Live step, `Q#/#`, question badge, timer, **Start/Pause/Stop**, **Copy**, **Fill**, and **Retry / Copy Again** on errors |
+| **On-screen HUD** *(Shadow DOM)* | Live step, `Q#/#`, question badge, timer, **Start/Pause/Stop**, **Copy**, **Fill**, and **Restart** |
 | **More options** *(collapsed by default)* | Toggle **Auto-copy**, **Auto-submit**, **Auto-next**, **Mode**, and **Min delay (sec)** |
 | **`Alt+Shift+C`** | Copy the active question prompt |
 | **`Alt+Shift+F`** | Fill the active question from the clipboard |
