@@ -4,12 +4,13 @@ const path = require('node:path');
 const fs = require('node:fs');
 
 let receive;
+let onUpdatedListener;
 const event = { addListener() {} };
 const chrome = {
   runtime: { id: 'test', onMessage: { addListener(fn) { receive = fn; } } },
   debugger: { onDetach: event }, commands: { onCommand: event },
   storage: { local: { get: (_, cb) => queueMicrotask(() => cb({ g3qBridgeSettings: { enabled: true, secondaryProvider: 'none' } })) } },
-  tabs: { onUpdated: event, onActivated: event, onRemoved: event }
+  tabs: { onUpdated: { addListener(fn) { onUpdatedListener = fn; } }, onActivated: event, onRemoved: event }
 };
 const worker = vm.createContext({ chrome, URL, URLSearchParams, console, setTimeout, clearTimeout });
 worker.self = worker;
@@ -131,4 +132,103 @@ const notify = (pageId, signature) => receive({ type: 'NEW_QUESTION', question: 
   await changedRun;
   assert.equal(changedApplied, 0, 'changed prompt on reload must cancel the stale AI request');
   console.log('Same-question reload reuse and changed-prompt reload cancellation passed');
+
+  // R3: Both content scripts use bitmask compareDocumentPosition (compound mask 20 works) and no global alerts in readRecoveredAnswer
+  for (const file of ['ai-content.js', 'chatgpt-content.js']) {
+    const src = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+    const rStart = src.indexOf('const readRecoveredAnswer =');
+    const rEnd = src.indexOf('chrome.runtime.onMessage.addListener', rStart);
+    assert(rStart >= 0 && rEnd > rStart, `${file} missing readRecoveredAnswer`);
+    const body = src.slice(rStart, rEnd);
+    assert.match(body, /&\s*Node\.DOCUMENT_POSITION_FOLLOWING/, `${file} must use bitmask & for compareDocumentPosition`);
+    assert(!/detectErrorBanner\(/.test(body), `${file} readRecoveredAnswer must not call global detectErrorBanner`);
+    assert(!/detectDeepSeekInlineRateLimit\(/.test(body), `${file} readRecoveredAnswer must not call detectDeepSeekInlineRateLimit`);
+  }
+
+  // R4: restartAutoOnTab never erases submittedQuestionByTab when signature matches the live question
+  const r4Q = { pageId: 50, signature: 'r4-sig', type: 'Multiple choice', question: 'Q?', options: ['A', 'B'] };
+  let r4Handled = 0;
+  const r4Statuses = [];
+  let r4NextMode = 'null';
+  worker.handleAutoQuestion = async () => { r4Handled++; };
+  worker.emitStatus = async (s) => { r4Statuses.push(s); };
+  worker.execInTab = async () => {
+    if (r4NextMode === 'throw') throw new Error('exec fail');
+    if (r4NextMode === 'null') return null;
+    return { state: r4NextMode };
+  };
+  worker.getCurrentQuestionWithInject = async () => ({ question: r4Q });
+  chrome.tabs.get = async (id) => ({ id, url: 'https://quiz.g3q.ai/live-quiz', status: 'complete', discarded: false });
+  chrome.tabs.sendMessage = async (_id, msg) => {
+    if (msg.type === 'GET_CURRENT_QUESTION') return { question: r4Q };
+    return { ok: true };
+  };
+  vm.runInContext("busy = false; settings.enabled = true; settings.mode = 'auto-chatgpt'; submittedQuestionByTab.set(7, 'r4-sig');", worker);
+  for (const mode of ['null', 'throw', 'advanced']) {
+    r4NextMode = mode;
+    r4Statuses.length = 0;
+    const res = await worker.restartAutoOnTab(7);
+    assert.equal(res.ok, false, `mode=${mode} must refuse restart`);
+    assert.equal(vm.runInContext('submittedQuestionByTab.get(7)', worker), 'r4-sig', `mode=${mode} must keep submission lock`);
+    assert.equal(r4Statuses.at(-1)?.text, 'Check submission');
+  }
+  r4NextMode = 'next';
+  const skipRes = await worker.restartAutoOnTab(7);
+  assert.equal(skipRes.skippedAlreadyAnswered, true);
+  assert.equal(r4Handled, 0);
+  // Different signature clears stale submission lock and runs
+  vm.runInContext("submittedQuestionByTab.set(7, 'old-sig');", worker);
+  await worker.restartAutoOnTab(7);
+  assert.equal(vm.runInContext('submittedQuestionByTab.has(7)', worker), false);
+  assert.equal(r4Handled, 1);
+
+  // R5: tabs.onUpdated discarded cleans detachPromises, activeAiTabIds, and lastSecondaryTabIdByProvider (keeps submittedQuestionByTab)
+  vm.runInContext(`
+    detachPromises.set(88, Promise.resolve());
+    activeAiTabIds.add(88);
+    lastSecondaryTabIdByProvider.set('deepseek', 88);
+    submittedQuestionByTab.set(88, 'keep-me');
+  `, worker);
+  onUpdatedListener(88, { discarded: true });
+  assert.equal(vm.runInContext('detachPromises.has(88)', worker), false);
+  assert.equal(vm.runInContext('activeAiTabIds.has(88)', worker), false);
+  assert.equal(vm.runInContext("lastSecondaryTabIdByProvider.has('deepseek')", worker), false);
+  assert.equal(vm.runInContext('submittedQuestionByTab.get(88)', worker), 'keep-me');
+
+  // R6 & R7: recover() honors quietStatus and requires 2 consecutive matching failed reads
+  const r6Statuses = [];
+  worker.emitStatus = async (s) => { r6Statuses.push(s); };
+  worker.sleepUntilCancelled = async () => {};
+  vm.runInContext('activeRunTabId = 9; P.scoreTabForProvider = () => 100;', worker);
+  chrome.tabs.get = async (id) => ({ id, url: 'https://chat.deepseek.com/', status: 'complete', discarded: false });
+  let reads = [];
+  chrome.tabs.sendMessage = async (_id, msg) => {
+    if (msg.type === 'ASK_AI') throw new Error('message port closed');
+    if (msg.type === 'READ_RECOVERED_ANSWER') return reads.shift();
+    return { ok: true };
+  };
+  // Single transient failure followed by stable answer succeeds; quietStatus suppresses emitStatus
+  reads = [
+    { matched: true, failed: true, error: 'Transient error', rateLimited: false },
+    { matched: true, answer: 'Recovered' },
+    { matched: true, answer: 'Recovered' }
+  ];
+  const recOk = await worker.sendToAiTabWithFallback(42, 'q', false, () => false, 'deepseek', '', true, null, true);
+  assert.equal(recOk.ok, true);
+  assert.equal(recOk.answer, 'Recovered');
+  assert.equal(r6Statuses.length, 0, 'quietStatus=true must suppress Reconnecting emitStatus');
+
+  // Two consecutive matching failed reads throw immediately with rateLimited preserved; quietStatus=false emits status
+  reads = [
+    { matched: true, failed: true, error: 'Messages too frequent.', rateLimited: true },
+    { matched: true, failed: true, error: 'Messages too frequent.', rateLimited: true }
+  ];
+  await assert.rejects(
+    worker.sendToAiTabWithFallback(42, 'q', false, () => false, 'deepseek', '', true, null, false),
+    (err) => err && err.awaitingReply === true && err.retryable === false && err.rateLimited === true && /Messages too frequent/.test(err.message)
+  );
+  assert.equal(r6Statuses.length, 1);
+  assert.match(r6Statuses[0].text, /Reconnecting/);
+
+  console.log('R3, R4, R5, R6, R7 reliability checks passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

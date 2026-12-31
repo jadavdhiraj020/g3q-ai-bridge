@@ -378,6 +378,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.discarded === true) {
     attachedTabs.delete(tabId);
     attachPromises.delete(tabId);
+    detachPromises.delete(tabId);
     lastQuizPathByTab.delete(tabId);
     lastHandledByTab.delete(tabId);
     lastQuestionByTab.delete(tabId);
@@ -394,10 +395,14 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
       cancelRuns();
       stopActiveAiIfOpen();
     }
+    activeAiTabIds.delete(tabId);
     if (lastQuizTabId === tabId) setLastQuizTabId(null);
     if (lastChatGptTabId === tabId) setLastChatGptTabId(null);
     for (const [provId, mappedId] of lastAiTabIdByProvider.entries()) {
       if (mappedId === tabId) setLastAiTabId(provId, null);
+    }
+    for (const [provId, mappedId] of lastSecondaryTabIdByProvider.entries()) {
+      if (mappedId === tabId) lastSecondaryTabIdByProvider.delete(provId);
     }
   }
   if (changeInfo.status === 'loading') {
@@ -3347,7 +3352,7 @@ async function waitForTabComplete(tabId, timeoutMs = 10000, isCancelled = null) 
   });
 }
 
-async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, providerId, customAiUrl = settings.customAiUrl, trackReply = false, pairToken = null) {
+async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, providerId, customAiUrl = settings.customAiUrl, trackReply = false, pairToken = null, quietStatus = false) {
   const throwIfCancelled = () => {
     if (isCancelled && isCancelled()) {
       const e = new Error('Cancelled');
@@ -3370,17 +3375,20 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
 
   const recover = async () => {
     throwIfCancelled();
-    emitStatus({ step: 'retrying', text: 'Reconnecting to the AI answer…' }, activeRunTabId);
+    if (!quietStatus && activeRunTabId != null) {
+      emitStatus({ step: 'retrying', text: 'Reconnecting to the AI answer…' }, activeRunTabId);
+    }
     const start = Date.now();
     let matched = false;
     let candidate = '';
+    let failedCandidate = '';
     let injected = false;
     while (Date.now() - start < (matched ? 75000 : 15000)) {
-      await sleepUntilCancelled(candidate ? 600 : 350);
+      await sleepUntilCancelled((candidate || failedCandidate) ? 600 : 350);
       throwIfCancelled();
       const tab = await chrome.tabs.get(aiTabId).catch(() => null);
       if (!tab || tab.discarded) break;
-      if (tab.pendingUrl || tab.status === 'loading') { candidate = ''; continue; }
+      if (tab.pendingUrl || tab.status === 'loading') { candidate = ''; failedCandidate = ''; continue; }
       if (!P.scoreTabForProvider(tab.url, providerId, customAiUrl)) break;
       throwIfCancelled();
       let read;
@@ -3388,6 +3396,7 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
         read = await chrome.tabs.sendMessage(aiTabId, { type: 'READ_RECOVERED_ANSWER', prompt });
       } catch (err) {
         candidate = '';
+        failedCandidate = '';
         if (!injected && /receiving end does not exist/i.test(String(err))) {
           throwIfCancelled();
           injected = true;
@@ -3396,8 +3405,17 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
         continue;
       }
       throwIfCancelled();
-      if (!read?.matched) { candidate = ''; continue; }
+      if (!read?.matched) { candidate = ''; failedCandidate = ''; continue; }
       matched = true;
+      if (read.failed) {
+        candidate = '';
+        if (read.error && read.error === failedCandidate) {
+          throw Object.assign(new Error(read.error), { awaitingReply: true, retryable: false, rateLimited: !!read.rateLimited });
+        }
+        failedCandidate = read.error || '';
+        continue;
+      }
+      failedCandidate = '';
       if (read.answer && read.answer === candidate) return { ok: true, answer: read.answer };
       candidate = read.answer || '';
     }
@@ -3650,7 +3668,7 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
       : prompt;
     const res = await withAiTabLock(aiTab.id, () => {
       if (isCancelled?.()) throw Object.assign(new Error('Cancelled'), { cancelled: true });
-      return sendToAiTabWithFallback(aiTab.id, effectivePrompt, stopFirst, isCancelled, info.id, customAiUrl, true, opts.pairToken);
+      return sendToAiTabWithFallback(aiTab.id, effectivePrompt, stopFirst, isCancelled, info.id, customAiUrl, true, opts.pairToken, !!opts?.quietStatus);
     });
     if (!res || !res.ok) {
       const errMsg = res?.error || `${info.short || info.label} returned no answer.`;
@@ -4695,17 +4713,23 @@ async function restartAutoOnTab(candidateTabId) {
     return { ok: false, error: 'Open an active quiz question (or press F5) and press Restart (Alt+C).' };
   }
   // Protect against duplicate submit if Restart is pressed right after a question already answered.
-  if (submittedQuestionByTab.get(quizTabId) === q.signature && typeof execInTab === 'function' && typeof getNextOrAdvanceState === 'function') {
-    try {
-      const nextState = await execInTab(quizTabId, getNextOrAdvanceState, [q?.questionNumber?.current ?? null]);
-      if (nextState && (nextState.state === 'next' || nextState.state === 'result')) {
-        await emitStatus({ step: 'done', text: nextState.state === 'result' ? 'Quiz complete!' : 'Already answered — click Next.', error: '', progress: questionProgress(q), qType: q.type, startedAt: null, frozenMs: null }, quizTabId);
-        return { ok: true, skippedAlreadyAnswered: true };
-      }
-    } catch {}
+  if (submittedQuestionByTab.get(quizTabId) === q.signature) {
+    if (typeof execInTab === 'function' && typeof getNextOrAdvanceState === 'function') {
+      try {
+        const nextState = await execInTab(quizTabId, getNextOrAdvanceState, [q?.questionNumber?.current ?? null]);
+        if (nextState && (nextState.state === 'next' || nextState.state === 'result')) {
+          await emitStatus({ step: 'done', text: nextState.state === 'result' ? 'Quiz complete!' : 'Already answered — click Next.', error: '', progress: questionProgress(q), qType: q.type, startedAt: null, frozenMs: null }, quizTabId);
+          return { ok: true, skippedAlreadyAnswered: true };
+        }
+      } catch {}
+    }
+    const error = 'This question may already have been submitted. Check the quiz and advance manually before retrying.';
+    await emitStatus({ step: 'error', text: 'Check submission', error, startedAt: null, frozenMs: null }, quizTabId);
+    return { ok: false, error };
   }
-  if (submittedQuestionByTab.delete(quizTabId) && hasSessionStorage()) {
-    chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) }).catch(() => {});
+  if (submittedQuestionByTab.has(quizTabId) && submittedQuestionByTab.get(quizTabId) !== q.signature) {
+    submittedQuestionByTab.delete(quizTabId);
+    if (hasSessionStorage()) chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) }).catch(() => {});
   }
   lastQuestionByTab.set(quizTabId, q);
   await waitForBusyClear(1500);

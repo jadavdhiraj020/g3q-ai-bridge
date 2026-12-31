@@ -2034,15 +2034,24 @@
     }
     const pending = { matched: true, answer: '' };
     const reply = getAssistantMessages().at(-1);
-    if (!reply?.isConnected || bubble.compareDocumentPosition(reply) !== Node.DOCUMENT_POSITION_FOLLOWING) return pending;
+    if (!reply?.isConnected || !(bubble.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING)) return pending;
+    if (isTurnStillStreaming(reply)) return pending;
     const state = reply.closest('[data-talvt-turn-state]')?.getAttribute('data-talvt-turn-state')?.toLowerCase();
-    if (FAILURE_TURN_STATES.has(state) || isTurnStillStreaming(reply)) return pending;
+    if (FAILURE_TURN_STATES.has(state)) {
+      return { matched: true, failed: true, error: `${getAdapter().name} generation ${state}.`, rateLimited: false };
+    }
     const extracted = extractAnswerFromMessage(reply);
     const { text, fromCodeBlock } = extracted;
-    if (!text || hasUnclosedCodeFence(text, fromCodeBlock) ||
-        isPlaceholderOnly(text, fromCodeBlock) ||
-        (getHostKind() === 'google-ai' && isGoogleWebResultsFallback(reply, extracted)) ||
-        detectErrorBanner(reply, fromCodeBlock, new Map(), text)) return pending;
+    if (getHostKind() === 'google-ai' && isGoogleWebResultsFallback(reply, extracted)) {
+      return { matched: true, failed: true, error: 'Google AI returned web results without an answer.', rateLimited: false };
+    }
+    if (!fromCodeBlock && text && text.length < 240) {
+      const compact = text.replace(/\s+/g, ' ').trim();
+      if ((getHostKind() === 'deepseek' && DEEPSEEK_INLINE_RATE_LIMIT_RE.test(compact)) || ERROR_BANNER_RE.test(compact)) {
+        return { matched: true, failed: true, error: compact, rateLimited: RATE_LIMIT_ERR_RE.test(compact) || DEEPSEEK_INLINE_RATE_LIMIT_RE.test(compact) };
+      }
+    }
+    if (!text || hasUnclosedCodeFence(text, fromCodeBlock) || isPlaceholderOnly(text, fromCodeBlock)) return pending;
     return { matched: true, answer: text };
   };
 

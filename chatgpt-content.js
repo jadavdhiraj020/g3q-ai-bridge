@@ -1249,14 +1249,35 @@
     }
     const pending = { matched: true, answer: '' };
     const reply = getAssistantMessages().at(-1);
-    if (!reply?.isConnected || bubble.compareDocumentPosition(reply) !== Node.DOCUMENT_POSITION_FOLLOWING) return pending;
+    if (!reply?.isConnected || !(bubble.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING)) return pending;
+    if (isTurnStillStreaming(reply)) return pending;
     const state = getTurnState(reply);
-    if (FAILURE_TURN_STATES.has(state) || isTurnStillStreaming(reply)) return pending;
+    if (FAILURE_TURN_STATES.has(state)) {
+      return { matched: true, failed: true, error: `ChatGPT generation ${state}.`, rateLimited: false };
+    }
     const extracted = extractAnswerFromMessage(reply);
     const { text, fromCodeBlock } = extracted;
+    if (!fromCodeBlock && text) {
+      const compact = text.replace(/\s+/g, ' ').trim();
+      if (compact && compact.length < 240 && MESSAGE_ERROR_RE.test(compact)) {
+        return { matched: true, failed: true, error: compact, rateLimited: QUOTA_BLOCK_RE.test(compact) || /too many requests|rate limit/i.test(compact) };
+      }
+    }
+    const replyTurn = reply.closest('[data-turn-key]');
+    if (replyTurn) {
+      const errNode = replyTurn.querySelector(ALERT_BANNER_SEL);
+      if (errNode && isVisible(errNode) && !errNode.closest('[data-code-block-source="true"], [data-code-block="true"], pre')) {
+        const er = errNode.getBoundingClientRect();
+        if (er.width >= 12 && er.height >= 12) {
+          const et = stripHeadingPrefix(errNode.innerText || errNode.textContent || '').replace(/\s+/g, ' ').trim();
+          if (et && et.length < 240 && ERROR_BANNER_RE.test(et)) {
+            return { matched: true, failed: true, error: et, rateLimited: QUOTA_BLOCK_RE.test(et) || /too many requests|rate limit/i.test(et) };
+          }
+        }
+      }
+    }
     if (!text || hasUnclosedCodeFence(text, fromCodeBlock) ||
-        isPlaceholderOnly(text, fromCodeBlock, TERMINAL_TURN_STATES.has(state)) ||
-        detectErrorBanner(reply, fromCodeBlock, new Map(), text)) return pending;
+        isPlaceholderOnly(text, fromCodeBlock, TERMINAL_TURN_STATES.has(state))) return pending;
     return { matched: true, answer: text };
   };
 

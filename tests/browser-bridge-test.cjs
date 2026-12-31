@@ -59,7 +59,7 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
           const status = msg.status;
           if (process.env.TRACE_QUIZ && (status || msg.prompt)) console.log(status?.text || msg.prompt.slice(0, 100));
           if (status?.step === 'retrying') retries++;
-          if (status?.step === 'checking' && status.text === 'Checking answer…') {
+          if (status?.step === 'checking' && status.text === 'Waiting for quiz result…') {
             assert(!timings.has(status.progress), 'Duplicate submission for ' + status.progress);
             timings.set(status.progress, { ai: status.aiMs, fill: status.fillMs });
           }
@@ -110,10 +110,13 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
       await context.grantPermissions(['clipboard-read', 'clipboard-write']);
       const { QUIZ_HTML } = require('./clip-mode-test.cjs');
       const page = await mount(1, 'https://quiz.g3q.ai/practice-quiz', QUIZ_HTML, ['shared/parser.js', 'quiz-content.js']);
-      await page.locator('#hudCopyBtn').click();
+      const copyRes = await page.evaluate(() => new Promise(resolve => {
+        if (window.receive({ type: 'COPY_CURRENT_QUESTION' }, { id: 'test' }, resolve) !== true) resolve();
+      }));
+      assert.equal(copyRes?.ok, true);
       await page.waitForFunction(async () => (await navigator.clipboard.readText()).includes('Step A'));
       await page.evaluate(() => navigator.clipboard.writeText('4 → 2 → 3 → 1'));
-      await page.locator('#hudFillBtn').click();
+      await page.evaluate(() => window.dispatch({ type: 'FILL_FROM_CLIPBOARD' }));
       await page.waitForFunction(() => /Total Time/i.test(document.body.innerText));
       await vm.runInContext("waitForBusyClear(5000)", worker);
       assert.equal(vm.runInContext("busy", worker), false);
