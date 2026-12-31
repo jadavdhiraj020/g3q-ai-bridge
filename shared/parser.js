@@ -1709,25 +1709,60 @@
   }
 
   function parseAnswer(q, rawAnswer) {
+    const rawText = String(rawAnswer ?? '').trim();
+    // Google AI Mode can return a list of links instead of an AI answer.
+    // Do not infer a quiz answer from words in those search-result snippets.
+    if (/^here are top web results for exploring this topic\s*:/i.test(rawText) &&
+        !(Array.isArray(q.options) && q.options.some((option) => String(option ?? '').trim() === rawText))) {
+      throw new Error('Google AI returned web results without an answer.');
+    }
     const fences = String(rawAnswer ?? '').match(/`{3,}/g);
     if (fences && fences.length % 2) throw new Error('Incomplete code block. Return a complete answer.');
+    const multiBlocks = extractCodeBlocks(rawAnswer);
+    if (multiBlocks.length > 1) {
+      const known = [q.options, q.rows, q.items].flat().filter(Boolean).map((x) => String(x).trim().toLowerCase());
+      const preserved = extractCodeBlocks(rawAnswer, { preserveFenceInfo: true });
+      const isSourceOnly = (block) => !known.includes(block.trim().toLowerCase()) &&
+        /^(?:sources?|references?)\s*:\s*[^\n]+$/i.test(block.trim());
+      const parseBlock = (index) => {
+        try { return parseAnswerCore(q, multiBlocks[index]); } catch (err) {
+          const full = preserved[index] || '';
+          const first = full.split('\n')[0].trim().toLowerCase();
+          if (known.includes(first) || known.includes(full.trim().toLowerCase())) {
+            try { return parseAnswerCore(q, full); } catch {}
+          }
+          throw err;
+        }
+      };
+      let last = multiBlocks.length - 1;
+      while (last >= 0 && isSourceOnly(multiBlocks[last])) last--;
+      if (last < 0) throw new Error('No answer found in code blocks.');
+      // Only a trailing source-only block can be skipped. An uncertain final
+      // answer must never be replaced with an earlier guess.
+      const result = parseBlock(last);
+      const resultKey = (r) => {
+        if (r.type === 'pick') return JSON.stringify([r.type, r.optionText]);
+        if (r.type === 'fill') return JSON.stringify([r.type, r.picks.map((p) => [p.blankNumber, p.optionText]).sort((a, b) => a[0] - b[0])]);
+        if (r.type === 'match') return JSON.stringify([r.type, r.pairs.map((p) => [p.rowIndex, p.optionText]).sort((a, b) => a[0] - b[0])]);
+        return JSON.stringify([r.type, r.orderedIds]);
+      };
+      const finalKey = resultKey(result);
+      for (let i = 0; i < last; i++) {
+        if (isSourceOnly(multiBlocks[i])) continue;
+        let earlier;
+        try { earlier = parseBlock(i); } catch { continue; }
+        if (resultKey(earlier) !== finalKey) {
+          throw Object.assign(new Error('Conflicting answers in code blocks. Return only one answer.'), { conflicting: true });
+        }
+      }
+      return result;
+    }
     const cleaned = stripCodeFence(rawAnswer);
     try {
       return parseAnswerCore(q, cleaned);
     } catch (err) {
       if (err.conflicting) throw err;
-      // If multiple fenced blocks exist, try earlier blocks (newest-first) before failing.
       const blocks = extractCodeBlocks(rawAnswer);
-      if (blocks.length > 1) {
-        for (let i = blocks.length - 2; i >= 0; i--) {
-          if (blocks[i] === cleaned) continue;
-          try {
-            return parseAnswerCore(q, blocks[i]);
-          } catch {
-            // keep scanning earlier blocks
-          }
-        }
-      }
       // Retry with preserved fence info-string if first line matches an option/row/item (e.g. ```JSON\nSQL\n```).
       const known = [q.options, q.rows, q.items].flat().filter(Boolean).map((x) => String(x).trim().toLowerCase());
       if (blocks.length > 0 && known.length) {
