@@ -1,0 +1,49 @@
+name: Release extension ZIP
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event.deleted != true && github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Package and check extension
+        shell: bash
+        run: |
+          files=(manifest.json popup.html popup.js background.js quiz-content.js
+                 ai-content.js chatgpt-content.js shared/parser.js shared/providers.js)
+          for file in "${files[@]}"; do
+            test -f "$file" && test ! -L "$file" || exit 1
+            if [[ "$file" == *.js ]]; then node --check "$file"; fi
+          done
+          git archive --format=zip -o g3q-ai-bridge.zip HEAD -- "${files[@]}"
+          unzip -t g3q-ai-bridge.zip
+          unzip -p g3q-ai-bridge.zip manifest.json | jq -e '.manifest_version == 3'
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          tag="build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          flags=(--prerelease)
+          if [[ "$GITHUB_REF_NAME" == "$DEFAULT_BRANCH" ]]; then
+            head=$(gh api "repos/$GITHUB_REPOSITORY/branches/$DEFAULT_BRANCH" --jq '.commit.sha')
+            if [[ "$head" == "$GITHUB_SHA" ]]; then flags=(--latest); fi
+          fi
+          gh release create "$tag" g3q-ai-bridge.zip "${flags[@]}" \
+            --target "$GITHUB_SHA" \
+            --title "G3Q AI Bridge · $GITHUB_REF_NAME · ${GITHUB_SHA:0:7}" \
+            --notes 'Download **g3q-ai-bridge.zip** under Assets. Extract it, then use **Load unpacked** in Chrome or Edge and select the folder containing manifest.json. For updates, replace the installed files, reload the extension and refresh your quiz and AI tabs.'

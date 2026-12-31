@@ -16,8 +16,8 @@ You don’t need coding experience, Node.js, Python or an API key.
 
 ## 2. Download and extract the extension
 
-1. On your computer, [download the extension ZIP](https://github.com/jadavdhiraj020/g3q-ai-bridge/archive/refs/heads/main.zip). You can also open the [GitHub project](https://github.com/jadavdhiraj020/g3q-ai-bridge) and choose **Code → Download ZIP**. If you don’t have access, ask the friend who sent this guide for the ZIP.
-2. Find `g3q-ai-bridge-main.zip` in **Downloads**. On Windows, right-click it and choose **Extract All → Extract**. On a Mac, double-click the ZIP.
+1. On your computer, [download the extension ZIP](https://github.com/jadavdhiraj020/g3q-ai-bridge/releases/latest/download/g3q-ai-bridge.zip). You can also open the [GitHub project](https://github.com/jadavdhiraj020/g3q-ai-bridge) and choose **Code → Download ZIP**. If you don’t have access, ask the friend who sent this guide for the ZIP.
+2. Find `g3q-ai-bridge.zip` in **Downloads**. On Windows, right-click it and choose **Extract All → Extract**. On a Mac, double-click the ZIP.
 3. Move the extracted folder somewhere permanent, such as **Documents**. Open it and look for `manifest.json`, `popup.html` and `background.js`. If you see another folder with a similar name, open that one too.
 4. Remember the folder where you can see **manifest.json** directly. That’s the folder you’ll select next. Keep it in place after installation.
 

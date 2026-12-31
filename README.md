@@ -8,8 +8,12 @@ Fast, production-grade Chrome / Edge **Manifest V3** extension that bridges `qui
 
 ## 1. Quick Start (Users)
 
+[Download the latest extension ZIP](https://github.com/jadavdhiraj020/g3q-ai-bridge/releases/latest/download/g3q-ai-bridge.zip) · [All releases](https://github.com/jadavdhiraj020/g3q-ai-bridge/releases) · [English guide](G3Q-Guide-English.md) · [ગુજરાતી ગાઇડ](G3Q-Guide-Gujarati.md)
+
+Extract **g3q-ai-bridge.zip** and keep the folder containing `manifest.json`. Each push to `main` builds a release. Other branches with this workflow publish pre-releases so experimental changes stay separate from the latest download. To rebuild manually, use **Actions → Release extension ZIP → Run workflow**.
+
 1. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
-2. Click **Load unpacked** and select this repository folder.
+2. Click **Load unpacked** and select the extracted extension folder.
 3. Click the **G3Q AI Bridge** toolbar icon:
    - **Pick AI:** `Google AI Mode (Fast)` (`google.com` & `google.co.in`), `ChatGPT` (default, `chatgpt.com`), `DeepSeek`, `Claude`, `Gemini`, `Perplexity`, `Custom AI URL…` (e.g. `https://grok.com`, `https://chat.qwen.ai`, `http://localhost:3000`), or `Clipboard / AI Sidebar`.
    - Grant access if prompted. For a custom site, enter its URL and click **Save & Connect**. Use **Open** to sign in first if needed.

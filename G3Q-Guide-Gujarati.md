@@ -13,8 +13,8 @@
 
 ## ૨. ZIP ડાઉનલોડ કરીને ફોલ્ડર કેવી રીતે ખોલવું?
 
-1. કમ્પ્યુટર પર [G3Q AI Bridge ZIP ડાઉનલોડ કરો](https://github.com/jadavdhiraj020/g3q-ai-bridge/archive/refs/heads/main.zip). લિંક ન ખૂલે તો [GitHub પ્રોજેક્ટ](https://github.com/jadavdhiraj020/g3q-ai-bridge) ખોલીને **Code → Download ZIP** પસંદ કરો. જો ત્યાં પણ ઍક્સેસ ન મળે તો ગાઇડ મોકલનાર મિત્ર પાસેથી ZIP માગો.
-2. **Downloads** માં `g3q-ai-bridge-main.zip` શોધો. Windowsમાં તેના પર જમણું ક્લિક કરીને **Extract All → Extract** દબાવો. Macમાં ZIP પર બે વાર ક્લિક કરો.
+1. કમ્પ્યુટર પર [G3Q AI Bridge ZIP ડાઉનલોડ કરો](https://github.com/jadavdhiraj020/g3q-ai-bridge/releases/latest/download/g3q-ai-bridge.zip). લિંક ન ખૂલે તો [GitHub પ્રોજેક્ટ](https://github.com/jadavdhiraj020/g3q-ai-bridge) ખોલીને **Code → Download ZIP** પસંદ કરો. જો ત્યાં પણ ઍક્સેસ ન મળે તો ગાઇડ મોકલનાર મિત્ર પાસેથી ZIP માગો.
+2. **Downloads** માં `g3q-ai-bridge.zip` શોધો. Windowsમાં તેના પર જમણું ક્લિક કરીને **Extract All → Extract** દબાવો. Macમાં ZIP પર બે વાર ક્લિક કરો.
 3. નીકળેલું ફોલ્ડર **Documents** જેવી કાયમી જગ્યાએ રાખો. અંદર **manifest.json**, **popup.html** અને **background.js** દેખાય છે કે નહીં તે જુઓ. જો અંદર સમાન નામનું બીજું ફોલ્ડર હોય તો એ ખોલો.
 4. હવે જે ફોલ્ડરમાં **manifest.json** સીધી દેખાય છે એ યાદ રાખો. આગળ એ જ ફોલ્ડર પસંદ કરવાનું છે. ઇન્સ્ટોલ કર્યા પછી તેને ખસેડશો કે ડિલીટ કરશો નહીં.
 
