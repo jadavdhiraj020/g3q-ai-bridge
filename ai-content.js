@@ -1683,34 +1683,8 @@
               continue;
             }
             if (hasStopNow) sawCandidateStopButton = true;
-            if (closedFence) {
-              if (lastExtracted.text === candidate) {
-                const elapsed = Date.now() - stableSince;
-                if (elapsed >= 20) {
-                  if (extractAnswerFromMessage(last).text !== candidate) {
-                    lastText = '';
-                    lastChildCount = -1;
-                    candidate = '';
-                    continue;
-                  }
-                  const finalErr = detectErrorBanner(last, lastExtracted.fromCodeBlock, snap.beforeAlertTexts, lastExtracted.text);
-                  if (finalErr) {
-                    const e = new Error(`${adapter.name} error: ${finalErr}`);
-                    e.retryable = !NON_RETRYABLE_ERR_RE.test(finalErr);
-                    throw e;
-                  }
-                  return lastExtracted.text;
-                }
-                if (finalPassDone) break;
-                await domWake.wait(Math.max(4, 20 - elapsed));
-                continue;
-              }
-              candidate = lastExtracted.text;
-              stableSince = Date.now();
-              if (finalPassDone) break;
-              await domWake.wait(20);
-              continue;
-            }
+            // A closed block can be followed by a correction while the turn
+            // is still streaming. Wait for streaming to stop before using it.
             candidate = lastExtracted.text;
             stableSince = Date.now();
           }

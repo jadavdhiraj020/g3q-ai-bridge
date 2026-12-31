@@ -1167,27 +1167,8 @@
                   stableSince = Date.now();
                   nextSleepMs = requiredStableMs;
                 }
-              } else if (closedFence) {
-                if (lastExtracted.text === candidate) {
-                  const elapsed = Date.now() - stableSince;
-                  if (elapsed >= 20) {
-                    if (extractAnswerFromMessage(last).text !== candidate) {
-                      lastRawSig = '';
-                      candidate = '';
-                      errDirty = true;
-                      continue;
-                    }
-                    const finalErr = detectErrorBanner(last, lastExtracted.fromCodeBlock, snap.beforeAlertTexts);
-                    if (finalErr) throw makeChatGptError(finalErr);
-                    return lastExtracted.text;
-                  }
-                  nextSleepMs = Math.max(4, 20 - elapsed);
-                } else {
-                  candidate = lastExtracted.text;
-                  stableSince = Date.now();
-                  nextSleepMs = 20;
-                }
               } else {
+                // A closed block can be followed by a correction during streaming.
                 candidate = lastExtracted.text;
                 stableSince = Date.now();
               }
