@@ -349,6 +349,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   for (const [provId, mappedId] of lastSecondaryTabIdByProvider.entries()) {
     if (mappedId === tabId) lastSecondaryTabIdByProvider.delete(provId);
   }
+  for (const k of quizReloadRecoverMap.keys()) {
+    if (k.startsWith(`${tabId}|`)) quizReloadRecoverMap.delete(k);
+  }
   pendingByTab.delete(tabId);
 });
 
@@ -376,6 +379,9 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.discarded === true) {
+    const shouldResumeFromAiDiscard = tabId === activeAiTabId || (activeAiTabIds.has(tabId) && activeAiTabIds.size === 1);
+    const resumeQuizId = shouldResumeFromAiDiscard ? activeRunTabId : null;
+    const resumeQ = resumeQuizId != null ? lastQuestionByTab.get(resumeQuizId) : null;
     attachedTabs.delete(tabId);
     attachPromises.delete(tabId);
     detachPromises.delete(tabId);
@@ -384,16 +390,24 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     lastQuestionByTab.delete(tabId);
     pendingByTab.delete(tabId);
     masterPromptSentByTab.delete(tabId);
+    activeAiTabIds.delete(tabId);
     if (typeof googleFallbackPrimes !== 'undefined') googleFallbackPrimes.delete(tabId);
-    if (tabId === activeRunTabId || tabId === activeAiTabId) {
-      if (tabId === activeAiTabId) {
-        activeAiTabId = null;
-        if (activeRunTabId != null && activeRunSig && lastHandledByTab.get(activeRunTabId) === activeRunSig) {
-          lastHandledByTab.delete(activeRunTabId);
-        }
+    if (tabId === activeRunTabId || tabId === activeAiTabId || shouldResumeFromAiDiscard) {
+      if (tabId === activeAiTabId) activeAiTabId = null;
+      if (shouldResumeFromAiDiscard && activeRunTabId != null && activeRunSig && lastHandledByTab.get(activeRunTabId) === activeRunSig) {
+        lastHandledByTab.delete(activeRunTabId);
       }
       cancelRuns();
       stopActiveAiIfOpen();
+      if (resumeQuizId != null && resumeQ) {
+        waitForBusyClear(1000).then(() => {
+          if (settings.enabled && isAutoMode() && !debuggerCanceled &&
+              lastQuestionByTab.get(resumeQuizId) === resumeQ &&
+              submittedQuestionByTab.get(resumeQuizId) !== resumeQ.signature) {
+            handleAutoQuestion(resumeQuizId, resumeQ);
+          }
+        }).catch(() => {});
+      }
     }
     activeAiTabIds.delete(tabId);
     if (lastQuizTabId === tabId) setLastQuizTabId(null);
@@ -407,6 +421,8 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   }
   if (changeInfo.status === 'loading') {
     // Do NOT wipe lastQuestionByTab on transient SPA/subframe loading events (prevents silent permanent stalls!)
+    if (masterPromptSentByTab.has(tabId)) masterPromptSentByTab.delete(tabId);
+    if (typeof googleFallbackPrimes !== 'undefined' && googleFallbackPrimes.has(tabId)) googleFallbackPrimes.delete(tabId);
   }
   if (changeInfo.status === 'complete' && settings.enabled && isAutoMode()) {
     chrome.tabs.get(tabId).then((t) => {
@@ -2132,7 +2148,9 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     if (live?.pageId !== question.pageId || live.signature !== question.signature ||
         (!afterFill && (!!live.hasMedia !== !!question.hasMedia || live.prompt !== question.prompt ||
           JSON.stringify(live.itemIds) !== JSON.stringify(question.itemIds)))) {
-      throw new Error('Quiz changed. Check the current question and retry.');
+      const reloadErr = new Error('Quiz changed. Check the current question and retry.');
+      if (submittedQuestionByTab.get(tabId) !== question.signature) reloadErr.quizReloaded = true;
+      throw reloadErr;
     }
     return { submitMoved: !!submitMoved };
   };
@@ -4075,6 +4093,8 @@ function readPracticeKey(tabId, q) {
   return { type: 'pick', optionText: labels[0], optionIndex: q.options.indexOf(labels[0]) };
 }
 
+const quizReloadRecoverMap = new Map();
+
 async function handleAutoQuestion(tabId, question) {
   await stateReady;
   if (tabId == null || !question || lastQuestionByTab.get(tabId) !== question) return;
@@ -4104,6 +4124,7 @@ async function handleAutoQuestion(tabId, question) {
   const progress = questionProgress(question);
   const qType = question.type;
   let failedSig = '';
+  let inQuizStep = false;
 
   const adoptSameQuestionReload = () => {
     const latest = lastQuestionByTab.get(tabId);
@@ -4409,6 +4430,7 @@ async function handleAutoQuestion(tabId, question) {
       adoptSameQuestionReload();
       // Once filling begins, stop adopting reloads so verifyPage() still catches mid-fill/pre-submit refreshes.
       activeRunCanAdoptReload = false;
+      inQuizStep = true;
       const answerLine = previewAnswer(answerSource, parsed);
       emitStatus({ step: 'filling', text: known ? 'Using saved practice answer…' : 'Filling ' + qType + '…',
         answerLine, error: '', progress, qType, startedAt, frozenMs: null, aiMs: lastAiMs, fillMs: null }, tabId);
@@ -4443,6 +4465,45 @@ async function handleAutoQuestion(tabId, question) {
   } catch (err) {
     console.warn('[G3Q Auto]', err);
     if (debuggerCanceled || myRunId !== autoRunId) return;
+    const isQuizReloadErr = submittedQuestionByTab.get(tabId) !== question.signature &&
+      (!!err?.quizReloaded || (inQuizStep && /receiving end does not exist|message port closed|could not establish connection|frame was detached/i.test(String(err?.message || err))));
+    if (isQuizReloadErr) {
+      const liveTab = await chrome.tabs.get(tabId).catch(() => null);
+      const now = Date.now();
+      for (const [k, rec] of quizReloadRecoverMap.entries()) {
+        if (now - rec.at > 15000) quizReloadRecoverMap.delete(k);
+      }
+      const rKey = `${tabId}|${question.signature}`;
+      const prevRec = quizReloadRecoverMap.get(rKey);
+      const count = prevRec && (now - prevRec.at <= 15000) ? prevRec.count : 0;
+      if (liveTab && !liveTab.discarded && count < 3) {
+        quizReloadRecoverMap.set(rKey, { count: count + 1, at: now });
+        if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
+        await emitStatus({ step: 'idle', text: 'Quiz refreshed — resuming…', error: '', progress, qType, startedAt: null, frozenMs: null }, tabId);
+        const expectSig = question.signature;
+        const tabIsLoading = liveTab.status === 'loading' || !!liveTab.pendingUrl;
+        const selfCheckRun = autoRunId;
+        (async () => {
+          try {
+            const isStale = () => selfCheckRun !== autoRunId || !settings.enabled || !isAutoMode() || debuggerCanceled;
+            if (tabIsLoading) {
+              await waitForTabComplete(tabId, 4000, isStale);
+            } else {
+              await sleep(350);
+            }
+            if (isStale() || busy || pendingByTab.has(tabId)) return;
+            if (lastHandledByTab.get(tabId) || submittedQuestionByTab.get(tabId) === expectSig) return;
+            const q = await getCurrentQuestionWithInject(tabId).catch(() => null);
+            if (isStale() || busy || pendingByTab.has(tabId)) return;
+            if (lastHandledByTab.get(tabId) || submittedQuestionByTab.get(tabId) === expectSig) return;
+            if (!q || submittedQuestionByTab.get(tabId) === q.signature) return;
+            lastQuestionByTab.set(tabId, q);
+            handleAutoQuestion(tabId, q);
+          } catch {}
+        })();
+        return;
+      }
+    }
     failedSig = question.signature;
     if (lastHandledByTab.get(tabId) === question.signature) lastHandledByTab.delete(tabId);
     settings.enabled = false;

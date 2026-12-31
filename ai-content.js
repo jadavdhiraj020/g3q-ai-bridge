@@ -2140,14 +2140,28 @@
       (async () => {
         if (getStopButton()) {
           if (!ownsActiveStream) {
-            throw new Error(`${getAdapter().name} is already replying. Wait for it to finish; Auto will continue when ready.`);
-          }
-          const stopped = await stopActiveStream(2500, requestId);
-          checkNotCancelled(requestId);
-          if (!stopped) {
-            const e = new Error(`${getAdapter().name} is still stopping the previous reply.`);
-            e.retryable = true;
-            throw e;
+            const waitWake = createDomWake(60);
+            try {
+              const deadline = Date.now() + 2500;
+              while (getStopButton() && Date.now() < deadline) {
+                checkNotCancelled(requestId);
+                await waitWake.wait(60);
+              }
+            } finally {
+              waitWake.disconnect();
+            }
+            checkNotCancelled(requestId);
+            if (getStopButton()) {
+              throw new Error(`${getAdapter().name} is already replying. Wait for it to finish; Auto will continue when ready.`);
+            }
+          } else {
+            const stopped = await stopActiveStream(2500, requestId);
+            checkNotCancelled(requestId);
+            if (!stopped) {
+              const e = new Error(`${getAdapter().name} is still stopping the previous reply.`);
+              e.retryable = true;
+              throw e;
+            }
           }
         }
         ownsActiveStream = false;

@@ -130,9 +130,11 @@
         .replace(/[\u2018\u2019]/g, "'")
         .replace(/[\u201C\u201D]/g, '"');
     }
-    return stripGroupedCommas(str)
+    let out = stripGroupedCommas(str)
       .replace(hasNonAscii ? UNICODE_NON_ALNUM_RE : ASCII_NON_ALNUM_RE, ' ')
       .trim();
+    if (out.includes('fy ')) out = out.replace(/\bfy (?=\d)/g, 'fy');
+    return out;
   }
 
   function countBlanksInQuestion(q) {
@@ -288,7 +290,7 @@
     if (q.type === 'Reorder') {
       const count = (q.items || []).length;
       if (/chronolog|growth|milestone|stage|process|logical/i.test(q.question)) {
-        lines.push('Order strictly: planning/idea → list/approval → launch/implementation → completion/impact/future target.');
+        lines.push('Follow actual chronology (earliest year/event to latest) and natural cause-to-effect (announcement/policy → action/approval/growth → concrete outcome/figure → broader impact/conclusion).');
       }
       lines.push(count > 0
         ? `Follow the exact direction asked and output all ${count} item indices (1-${count}) exactly once in order.`
@@ -1487,19 +1489,23 @@
       const rowCap = maxRowLen + 80;
       const optCap = maxOptLen + 80;
 
-      const makeBestCache = (list) => {
+      const hasIndexLikeVal = (arr) => arr.some((t) => ANY_DIGIT_RE.test(String(t || '')) || /^\p{L}$/u.test(String(t || '').trim()));
+      const allowRowIndex = rowTexts.length > 0 && !hasIndexLikeVal(rowTexts);
+      const allowOptIndex = optTexts.length > 0 && !hasIndexLikeVal(optTexts);
+
+      const makeBestCache = (list, allowIndex) => {
         const cache = new Map();
         return (s) => {
           const raw = String(s ?? '').trim();
           if (!raw) return -1;
           if (cache.has(raw)) return cache.get(raw);
-          const idx = findBestOptionIndex(raw, list);
+          const idx = findBestOptionIndex(raw, list, undefined, { allowIndexFallback: allowIndex });
           cache.set(raw, idx);
           return idx;
         };
       };
-      const bestRow = makeBestCache(rowTexts);
-      const bestOpt = makeBestCache(optTexts);
+      const bestRow = makeBestCache(rowTexts, allowRowIndex);
+      const bestOpt = makeBestCache(optTexts, allowOptIndex);
 
       const splitBest = (tokens, seps) => {
         let bestSplit = 1;
@@ -1624,7 +1630,7 @@
         }
         for (const pr of unmatchedRaw) {
           if (matchesAnyUsedExact(pr.left, rowTexts, usedRows)) continue;
-          let fuzzyRow = findBestOptionIndex(pr.left, rowTexts, usedRows);
+          let fuzzyRow = findBestOptionIndex(pr.left, rowTexts, usedRows, { allowIndexFallback: allowRowIndex });
           if (fuzzyRow < 0) fuzzyRow = findFuzzyMatchIndex(pr.left, rowTexts, usedRows);
           if (fuzzyRow >= 0) {
             usedRows.add(fuzzyRow);
@@ -1652,10 +1658,10 @@
           if (!allowReuse && matchesAnyUsedExact(item.right, optTexts, usedOpts)) {
             throw new Error(`Duplicate option "${item.right}" for row "${rowTexts[item.rowIdx]}"`);
           }
-          let matchedOptIdx = findBestOptionIndex(item.right, optTexts, usedOpts);
+          let matchedOptIdx = findBestOptionIndex(item.right, optTexts, usedOpts, { allowIndexFallback: allowOptIndex });
           if (matchedOptIdx < 0) matchedOptIdx = findFuzzyMatchIndex(item.right, optTexts, usedOpts);
           if (matchedOptIdx < 0 && allowReuse) {
-            matchedOptIdx = findBestOptionIndex(item.right, optTexts, new Set());
+            matchedOptIdx = findBestOptionIndex(item.right, optTexts, new Set(), { allowIndexFallback: allowOptIndex });
             if (matchedOptIdx < 0) matchedOptIdx = findFuzzyMatchIndex(item.right, optTexts, new Set());
           }
           if (matchedOptIdx < 0) throw new Error(`Could not match option "${item.right}" for row "${rowTexts[item.rowIdx]}"`);
@@ -1710,7 +1716,7 @@
             fz: -1
           }));
           for (let i = 0; i < lineMatches.length; i++) {
-            if (lineMatches[i].ex < 0) lineMatches[i].fz = findBestOptionIndex(candidateLines[i], optTexts);
+            if (lineMatches[i].ex < 0) lineMatches[i].fz = findBestOptionIndex(candidateLines[i], optTexts, undefined, { allowIndexFallback: false });
           }
           let bestSlice = candidateLines.slice(-rowTexts.length);
           let bestScore = -1;
@@ -1723,7 +1729,7 @@
               if (cached.fz >= 0 && !tmpUsed.has(cached.fz)) { tmpUsed.add(cached.fz); score += 1; continue; }
               const ex = findExactMatchIndex(candidateLines[start + r], optTexts, tmpUsed);
               if (ex >= 0) { tmpUsed.add(ex); score += 2; continue; }
-              const fz = findBestOptionIndex(candidateLines[start + r], optTexts, tmpUsed);
+              const fz = findBestOptionIndex(candidateLines[start + r], optTexts, tmpUsed, { allowIndexFallback: false });
               if (fz >= 0) { tmpUsed.add(fz); score += 1; }
             }
             if (score >= bestScore) { bestScore = score; bestSlice = candidateLines.slice(start, start + rowTexts.length); }
@@ -1743,8 +1749,8 @@
             if (!allowReuse && matchesAnyUsedExact(slice[r], optTexts, usedOpts)) {
               throw new Error(`Duplicate option "${slice[r]}" for row "${rowTexts[r]}"`);
             }
-            let matchedOptIdx = findBestOptionIndex(slice[r], optTexts, usedOpts);
-            if (matchedOptIdx < 0 && allowReuse) matchedOptIdx = findBestOptionIndex(slice[r], optTexts, new Set());
+            let matchedOptIdx = findBestOptionIndex(slice[r], optTexts, usedOpts, { allowIndexFallback: false });
+            if (matchedOptIdx < 0 && allowReuse) matchedOptIdx = findBestOptionIndex(slice[r], optTexts, new Set(), { allowIndexFallback: false });
             if (matchedOptIdx < 0) matchedOptIdx = findFuzzyMatchIndex(slice[r], optTexts, usedOpts);
             if (matchedOptIdx >= 0) {
               usedOpts.add(matchedOptIdx);
