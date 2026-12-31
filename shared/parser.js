@@ -51,6 +51,8 @@
   const OPERATOR_SYMBOL_RE = /[+\-*/=<>#%$^~|!±×÷≤≥≠&₹€£¥:°√∛∜≈≉¬∈∉⊂⊃⊄⊅∌∞∑∫≪≫]/;
   const EN_NEG_RE = /\b(?:not|no|non|never|none|neither|nor|without|except|unable|impossible|unlikely|barely|hardly|seldom|rarely|nothing|nobody|nowhere|lack(?:s|ing)?|fails?|cannot|can[' ]t|don[' ]t|doesn[' ]t|didn[' ]t|isn[' ]t|aren[' ]t|wasn[' ]t|weren[' ]t|won[' ]t|wouldn[' ]t|shouldn[' ]t|couldn[' ]t|haven[' ]t|hasn[' ]t|hadn[' ]t|mustn[' ]t|needn[' ]t|shan[' ]t|mightn[' ]t|oughtn[' ]t|false|incorrect|wrong)\b/i;
   const INDIC_NEG_RE = /(?<![\p{L}\p{M}])(?:નથી|ના|નહિં?|નહીં?|ખોટ(?:[ાીો]|ાં|ુ\u0A82?)|અસત્ય|વિના|વગર|સિવાય|બિન|અશક્ય|नहीं?|ना|ग़?लत|असत्य|बिना|रहित|सिवाय|असंभव)(?![\p{L}\p{M}])/u;
+  const EN_NEG_GLOBAL_RE = new RegExp(EN_NEG_RE.source, 'gi');
+  const INDIC_NEG_GLOBAL_RE = new RegExp(INDIC_NEG_RE.source, 'gu');
   const MATCH_SEP_RE = /(\s*(?:-->|->|→|➔|➡\uFE0F?|⇒|⟹|➜|⟶|➝|➞|»|=>)\s*)/;
   const MATCH_FALLBACK_SEP_RE = /\s*(?:[:=—–|]|\t)\s*|\s+-\s+/;
   const MATCH_SPLIT_FALLBACK_RE = /(\s*[:=—–\t]\s*|\s+-\s+)/;
@@ -550,6 +552,13 @@
     return EN_NEG_RE.test(c) || (hasNonAscii && INDIC_NEG_RE.test(c));
   }
 
+  // Fuzzy matching must not collapse "not false" into "false".
+  function negationCount(s) {
+    const str = String(s || '').normalize('NFC').replace(ZERO_WIDTH_RE, '').toLowerCase().replace(/[\u2018\u2019]/g, "'");
+    return (str.match(EN_NEG_GLOBAL_RE) || []).length +
+      (NON_ASCII_RE.test(str) ? (str.match(INDIC_NEG_GLOBAL_RE) || []).length : 0);
+  }
+
   // Test negations on lowercased text (preserving contractions & Indic words with Unicode boundaries)
   function hasNegationMismatch(a, b) {
     return hasNegation(a) !== hasNegation(b);
@@ -742,6 +751,7 @@
     const wantedNumSep = numSepSig(raw);
     const wantedDigits = digitSig(raw);
     const wantedNeg = hasNegation(raw);
+    const wantedNegCount = wantedNeg ? negationCount(raw) : 0;
 
     // 2. Exact normalized match (preserving combining marks, negation, and symbol/sign parity!)
     if (wantedNorm) {
@@ -807,6 +817,7 @@
       const optNorm = meta[i].norm;
       if (!optNorm) continue;
       if (meta[i].neg !== wantedNeg) continue;
+      if (wantedNeg && negationCount(list[i]) !== wantedNegCount) continue;
       if (meta[i].digits !== wantedDigits) continue;
       if (isShort ? meta[i].sym !== wantedSym : (meta[i].opSym !== wantedOpSym || meta[i].numSep !== wantedNumSep)) continue;
 
@@ -841,6 +852,7 @@
       if (used.has(i)) continue;
       const optNorm = meta[i].norm;
       if (!optNorm || meta[i].neg !== wantedNeg || meta[i].digits !== wantedDigits) continue;
+      if (wantedNeg && negationCount(list[i]) !== wantedNegCount) continue;
       if (isShort ? meta[i].sym !== wantedSym : (meta[i].opSym !== wantedOpSym || meta[i].numSep !== wantedNumSep)) continue;
       const optTokens = meta[i].words || (meta[i].words = new Set(optNorm.split(' ').filter(Boolean)));
       let overlap = 0;
@@ -908,6 +920,7 @@
 
     const wantTokens = new Set(wantNorm.split(' ').filter(Boolean));
     const wantNeg = hasNegation(want);
+    const wantNegCount = wantNeg ? negationCount(want) : 0;
     const wantDigits = digitSig(want);
     const wantSym = symbolSignature(want);
     const wantOpSym = operatorSignature(wantSym);
@@ -925,6 +938,7 @@
       const optNorm = norm(opt);
       if (!optNorm) continue;
       if (hasNegation(opt) !== wantNeg) continue;
+      if (wantNeg && negationCount(opt) !== wantNegCount) continue;
       if (digitSig(opt) !== wantDigits) continue;
       const optSym = symbolSignature(opt);
       if (isShort ? optSym !== wantSym : (operatorSignature(optSym) !== wantOpSym || numSepSig(opt) !== wantNumSep)) continue;
