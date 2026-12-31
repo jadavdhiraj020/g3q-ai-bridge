@@ -38,11 +38,20 @@
   };
 
   // --- Shared exclusion & error patterns ---
-  const STOP_EXCLUDE_RE = /(?:read|aloud|audio|voice|dictat|record|shar|screen|playback|video|camera|mic)/i;
+  const STOP_EXCLUDE_RE = /(?:read|aloud|audio|voice|dictat|record|shar|screen|playback|video|camera|mic|copy|regen|retry|like|dislike|thumb|sidebar|new\s*chat|attach|upload|menu|more|edit)/i;
+  const STOP_EXPLICIT_RE = /\b(?:stop|cancel|pause|abort)\b/i;
+  const ICON_STOP_EXCLUDE_RE = /(?:search|think|reason|model|tools|canvas)/i;
   const SEND_EXCLUDE_RE = /(?:stop|voice|dictat|mic\b|microphone|audio|feedback|share|copy|resend|regenerate|upload|attach|file|add\s+files|plus|search\s+the\s+web|deep\s*think|think\b|reason|canvas|model|tools|image|clear|delete|close|cancel|menu|more|settings|focus|research|sources?|live\b|speak|lens)/i;
 
-  const ERROR_BANNER_RE = /(?:you(?:['’]ve| have) (?:reached|hit|exceeded) (?:your |the )?(?:\w+ ){0,4}limit\b|something went wrong|error in body stream|network error|there was an error generating|you've reached your (?:usage |daily |plan |free |plus |pro )?limit|usage limit reached|too many requests|rate limit|connection lost|failed to generate|unable to generate|request timed out|temporarily unavailable|quota exceeded|server is busy|service is currently unavailable|try again later)/i;
+  const ERROR_BANNER_RE = /(?:you(?:['’]ve| have) (?:reached|hit|exceeded) (?:your |the )?(?:\w+ ){0,4}(?:limit|cap)\b|something went wrong|error in body stream|network error|there was an error generating|usage limit reached|too many requests|rate limit|connection lost|failed to generate|unable to generate|request timed out|temporarily unavailable|quota exceeded|server is busy|service is currently unavailable|try again later|verify you are human|session (?:has )?expired|log\s*in to continue|sign\s*in to continue)/i;
   const ALERT_BANNER_SEL = '[role="alert"], [role="alertdialog"], [data-testid*="error" i], [data-testid*="toast" i], [class*="error-banner" i], [class*="rate-limit" i], .ds-toast, .ant-message-error';
+  const CITATION_SUP_SEL = [
+    'sup:has(a, button, [role="button"], [data-citation], [data-attrid*="source" i], [class*="citation" i], [class*="source" i])',
+    'sup.citation',
+    'sup[data-citation]',
+    'sup[aria-label*="citation" i]',
+    'sup[aria-label*="source" i]'
+  ].join(', ');
 
   const BASE_SKIP_CHROME_SEL = [
     'button',
@@ -65,46 +74,77 @@
     'aside',
     '[aria-hidden="true"]',
     '.sr-only',
-    '[data-testid*="screen-reader"]',
+    '.visually-hidden',
+    '[data-testid*="screen-reader" i]',
     '[data-code-block-controls="true"]',
     '[hidden]',
     '[data-citation]',
     '[data-testid*="thinking" i]',
     '[data-testid*="thought" i]',
-    '[data-testid*="reasoning"]',
-    '[data-testid*="citation"]',
+    '[data-testid*="reasoning" i]',
+    '[data-testid*="citation" i]',
     '[data-markdown-copy="exclude"]',
+    CITATION_SUP_SEL,
     'details:not([open])'
   ].join(', ');
 
   const TERMINAL_TURN_STATES = new Set(['complete', 'completed', 'error', 'failed', 'stopped', 'cancelled', 'canceled', 'aborted', 'done', 'finished', 'idle']);
   const GENERIC_ROOT_IDS = new Set(['root', 'app', '__next', 'main', 'content', 'rcnt', 'center_col', 'rso', 'botstuff', 'rhs', 'search', 'wrapper', 'page', 'chat', 'messages', 'thread', 'conversation']);
 
+  // Cached open Shadow DOM roots so Google AI Mode polling never walks '*' on every tick.
+  let cachedShadowRoots = new Set();
+  let lastShadowScanAt = 0;
+  let lastShadowScanHref = '';
+
+  const getOpenShadowRoots = (force = false) => {
+    const now = Date.now();
+    const href = location.href;
+    if (force || lastShadowScanAt === 0 || href !== lastShadowScanHref || now - lastShadowScanAt >= 250) {
+      lastShadowScanAt = now;
+      lastShadowScanHref = href;
+      const next = new Set();
+      const walk = (node) => {
+        if (!node || !node.querySelectorAll) return;
+        const all = node.querySelectorAll('*');
+        for (let i = 0; i < all.length; i++) {
+          const sr = all[i].shadowRoot;
+          if (!sr) continue;
+          next.add(sr);
+          walk(sr);
+        }
+      };
+      walk(document);
+      cachedShadowRoots = next;
+    } else if (cachedShadowRoots.size > 0) {
+      for (const sr of cachedShadowRoots) {
+        if (!sr.host || !sr.host.isConnected) cachedShadowRoots.delete(sr);
+      }
+    }
+    return cachedShadowRoots;
+  };
+
   const queryAllDeep = (root, selector, forceShadow = false) => {
     let found = [];
     try {
       found = [...root.querySelectorAll(selector)];
     } catch {}
-    // Traverse open Shadow DOMs if present (used by some Google AI Mode / web-component chat widgets)
-    const walkShadow = (node) => {
-      if (!node || !node.querySelectorAll) return;
-      const all = node.querySelectorAll('*');
-      for (let i = 0; i < all.length; i++) {
-        const sr = all[i].shadowRoot;
-        if (!sr) continue;
+    // Traverse cached open Shadow DOMs only when searching document and needed.
+    if (root === document && (!found.length || forceShadow)) {
+      const srs = getOpenShadowRoots(false);
+      for (const sr of srs) {
         try {
-          found.push(...sr.querySelectorAll(selector));
+          const hits = sr.querySelectorAll(selector);
+          for (let i = 0; i < hits.length; i++) found.push(hits[i]);
         } catch {}
-        walkShadow(sr);
       }
-    };
-    if (!found.length || forceShadow) walkShadow(root);
+    }
     return found;
   };
 
   const BLOCK_SELECTOR = 'p, div, li, tr, blockquote, pre, h1, h2, h3, h4, h5, h6, ul, ol, table, tbody, thead, section, article';
 
-  const PLACEHOLDER_RE = /^(?:thinking|searching|analyzing|analysing|generating|loading|reasoning|working|planning|looking\s+up|reading|browsing|compiling|fetching|synthesizing|drafting|creating)\b/i;
+  const STRICT_PLACEHOLDER_RE = /^(?:thinking|searching|analyzing|analysing|generating|loading|reasoning|looking\s+up|fetching|synthesizing)\b/i;
+  const AMBIGUOUS_PLACEHOLDER_RE = /^(?:working|planning|reading|browsing|compiling|drafting|creating)(?:\s*(?:\.{2,}|…)|\s+(?:the|for|your|a|an|on\s+it|sources?|web|answer|response|result|information)\b)/i;
   const THOUGHT_FOR_RE = /^(?:thought|worked|reasoned|searched|analyzed|processed)\s+for\s+\d+/i;
 
   // --- Site-specific adapters ---
@@ -193,14 +233,11 @@
         '.related-question-pair',
         '.source-card',
         '.citation-pill',
-        'sup:has(a, button, [role="button"], [data-citation], [data-attrid*="source" i], [class*="citation" i], [class*="source" i])',
-        'sup.citation',
-        'sup[data-citation]',
         'cite',
         'form'
       ].join(', '),
       proseNoiseLineRe: /^(?:show\s+more|show\s+less|view\s+all|see\s+more|read\s+more|copy(?:\s+code|\s+response|\s+link)?|good\s+response|bad\s+response|positive\s+feedback|negative\s+feedback|thank\s+you\s+for\s+your\s+feedback|export(?:\s+to\s+docs)?|share|sources?(?:\s*:.*)?|all\s+sources|\d+\s+sites?|learn\s+more|use\s+code\s+with\s+caution\.?|ai\s+(?:responses?|mode|overview)\s+(?:may\s+include|can\s+make)\s+mistakes.*|ai\s+overview|check\s+important\s+info.*|generative\s+ai\s+is\s+experimental.*|this\s+is\s+for\s+informational\s+purposes.*|ask\s+a\s+follow[- ]?up|dive\s+deeper|would\s+you\s+like\s+to\s+know\s+more\??)$/i,
-      headingPrefixRe: /^(?:AI\s*(?:Mode|Overview)\s*:?\s*|Thinking\.{0,3}\s*|Searching\.{0,3}\s*)/i,
+      headingPrefixRe: /^(?:AI\s*(?:Mode|Overview)\s*(?::\s*|\n+)|(?:Thinking|Searching)\.{2,}\s*)/i,
       preferStableMs: 95,
       fallbackStableMs: 300,
       filterAssistantNodes(nodes) {
@@ -263,16 +300,17 @@
       ].join(', '),
       assistantMsgSel: [
         '.ds-markdown',
-        '.ds-markdown--block',
-        '[data-role="assistant"] .ds-markdown',
         '[data-message-author-role="assistant"]'
       ].join(', '),
       skipChromeSel: [
         BASE_SKIP_CHROME_SEL,
+        'details',
         '.ds-think-content',
         '.ds-think',
         '.ds-think-drawer',
         '.ds-think-header',
+        '.ds-think-time',
+        '.ds-reasoning',
         '.ds-reasoning-content',
         '[class*="ds-think" i]',
         '[class*="think-content" i]',
@@ -284,6 +322,10 @@
         '[class*="thinking-process" i]',
         '[class*="reasoning-content" i]',
         '[class*="reasoning-block" i]',
+        '[class*="reasoning-drawer" i]',
+        '[class*="reasoning-header" i]',
+        '[role="region"][aria-label*="think" i]',
+        '[role="region"][aria-label*="reason" i]',
         '.ds-flex[data-testid*="think" i]',
         '.md-code-block-banner',
         '.md-code-block-action',
@@ -291,7 +333,7 @@
         '[class*="code-block-infostring" i]',
         '.ds-markdown-cite'
       ].join(', '),
-      headingPrefixRe: /^(?:DeepSeek\s*:?\s*)/i,
+      headingPrefixRe: /^DeepSeek\s*(?::\s*|\n+)/i,
       preferStableMs: 80,
       fallbackStableMs: 220,
       filterAssistantNodes(nodes) {
@@ -299,7 +341,7 @@
         return nodes.filter((el) => {
           if (!el || !el.isConnected) return false;
           if (composer && (el === composer || el.contains(composer) || composer.contains(el))) return false;
-          if (el.closest('.ds-think-content, .ds-think, .ds-think-drawer, .ds-reasoning-content, [class*="ds-think" i], [class*="think-content" i], [class*="think-box" i], [class*="think-drawer" i], [class*="think-block" i], [class*="thinking-content" i], [class*="thinking-process" i], [class*="reasoning-content" i], [class*="reasoning-block" i], details, [data-role="user"], [data-message-author-role="user"], .ds-message--user')) {
+          if (el.closest('.ds-think-content, .ds-think, .ds-think-drawer, .ds-reasoning, .ds-reasoning-content, [class*="ds-think" i], [class*="think-content" i], [class*="think-box" i], [class*="think-drawer" i], [class*="think-block" i], [class*="thinking-content" i], [class*="thinking-process" i], [class*="reasoning-content" i], [class*="reasoning-block" i], [class*="reasoning-drawer" i], [role="region"][aria-label*="think" i], [role="region"][aria-label*="reason" i], details, [data-role="user"], [data-message-author-role="user"], .ds-message--user')) {
             return false;
           }
           return true;
@@ -335,32 +377,47 @@
         '.font-claude-response',
         '.font-claude-message',
         '[data-testid="assistant-message"]',
-        '.font-claude-response[data-is-streaming]',
-        '[data-testid="assistant-message"][data-is-streaming]',
         '[data-message-author-role="assistant"]'
       ].join(', '),
       skipChromeSel: [
         BASE_SKIP_CHROME_SEL,
-        '[data-testid*="thinking" i]',
+        'details',
         '[class*="thinking-content" i]',
-        '[class*="thought" i]',
+        '[class*="thinking-block" i]',
+        '[class*="thinking-header" i]',
+        '[class*="thinking-drawer" i]',
+        '[class*="reasoning-content" i]',
+        '[class*="reasoning-block" i]',
+        '[class*="thought-content" i]',
+        '[class*="thought-block" i]',
+        '[class*="thought-header" i]',
+        '[class*="thought-process" i]',
+        '[class*="thoughts" i]',
+        '.thought',
+        '[role="region"][aria-label*="think" i]',
+        '[role="region"][aria-label*="reason" i]',
         '[class*="code-block__header" i]',
         '[data-testid*="artifact" i]',
-        '[class*="artifact" i]',
+        '[class*="artifact-block" i]',
+        '[class*="artifact-card" i]',
+        '[class*="artifact-preview" i]',
         '[class*="citation" i]',
-        '[class*="source" i]',
-        '[data-testid*="citation" i]',
-        'sup:has(a, button, [role="button"], [data-citation])',
-        'details'
+        '[data-testid*="source" i]',
+        '[class*="source-card" i]',
+        '[class*="source-pill" i]',
+        '[class*="source-list" i]',
+        '[class*="sources" i]'
       ].join(', '),
-      headingPrefixRe: /^(?:Claude\s*:?\s*)/i,
+      headingPrefixRe: /^Claude\s*(?::\s*|\n+)/i,
       preferStableMs: 80,
       fallbackStableMs: 220,
       filterAssistantNodes(nodes) {
+        const composer = getComposer();
         return nodes.filter((el) => {
           if (!el || !el.isConnected) return false;
+          if (composer && (el === composer || el.contains(composer) || composer.contains(el))) return false;
           if (el.closest('[data-testid="user-message"], [data-message-author-role="user"]')) return false;
-          if (el.closest('[data-testid*="thinking" i], details')) return false;
+          if (el.closest('[data-testid*="thinking" i], [data-testid*="thought" i], [class*="thinking-content" i], [class*="thinking-block" i], [class*="reasoning-content" i], [class*="reasoning-block" i], [role="region"][aria-label*="think" i], [role="region"][aria-label*="reason" i], details')) return false;
           return true;
         });
       },
@@ -379,13 +436,14 @@
       sendSel: [
         'button.send-button',
         'button[aria-label*="Send message" i]',
-        'button[aria-label*="Send" i]',
-        'button[mattooltip*="Send" i]',
-        'button[type="submit"]'
+        'button[aria-label="Send" i]',
+        'button[aria-label="Send prompt" i]',
+        'button[mattooltip="Send" i]',
+        'button[mattooltip="Send message" i]'
       ].join(', '),
       stopSel: [
         'button[aria-label*="Stop response" i]',
-        'button[aria-label*="Stop" i]',
+        'button[aria-label="Stop" i]',
         'button.stop-button'
       ].join(', '),
       userMsgSel: [
@@ -402,8 +460,12 @@
       ].join(', '),
       skipChromeSel: [
         BASE_SKIP_CHROME_SEL,
+        'details',
         'model-thoughts',
         '.thoughts-container',
+        '.thoughts-content',
+        '.thought-content',
+        '.thinking-content',
         '.thought-header',
         '.code-block-decoration',
         '.header-formatted',
@@ -416,7 +478,6 @@
         'source-citation',
         'search-entry-point',
         'message-actions',
-        '.thoughts-content, .thought-content, .thinking-content, .thoughts-container',
         'sources-carousel',
         'sources-carousel-inline',
         'source-inline-chip',
@@ -424,12 +485,14 @@
         '.response-footer',
         '.disclaimer-container'
       ].join(', '),
-      headingPrefixRe: /^(?:Gemini\s*:?\s*|Show\s+thinking\s*)/i,
+      headingPrefixRe: /^(?:Gemini\s*(?::\s*|\n+)|Show\s+thinking(?:\s*:\s*|\s+))/i,
       preferStableMs: 80,
       fallbackStableMs: 220,
       filterAssistantNodes(nodes) {
+        const composer = getComposer();
         return nodes.filter((el) => {
           if (!el || !el.isConnected) return false;
+          if (composer && (el === composer || el.contains(composer) || composer.contains(el))) return false;
           if (el.closest('model-thoughts, .thoughts-container, user-query, details')) return false;
           return true;
         });
@@ -469,23 +532,31 @@
       ].join(', '),
       skipChromeSel: [
         BASE_SKIP_CHROME_SEL,
+        'details',
         'a.citation',
+        '[data-testid*="query" i]',
+        '[class*="query-text" i]',
         '[data-testid*="source" i]',
+        '[data-testid*="related" i]',
+        '[data-testid*="follow" i]',
+        '[role="region"][aria-label*="source" i]',
+        '[role="region"][aria-label*="related" i]',
+        '[aria-label*="citation" i]',
         '[class*="source-card" i]',
         '[class*="source-pill" i]',
-        '[class*="citation" i]',
-        'sup:has(a, button, [role="button"], [data-citation], [data-attrid*="source" i], [class*="citation" i], [class*="source" i])',
-        'sup.citation',
-        'sup[data-citation]'
+        '[class*="citation" i]'
       ].join(', '),
       proseNoiseLineRe: /^(?:sources?(?:\s*:.*)?|related|follow[- ]?ups?|ask\s+follow[- ]?up|show\s+more|show\s+less|view\s+all|see\s+more|read\s+more|copy(?:\s+code|\s+response)?|\d+\s+sites?|use\s+code\s+with\s+caution\.?|would\s+you\s+like\s+to\s+know\s+more\??)$/i,
-      headingPrefixRe: /^(?:Answer\s*:?\s*|Perplexity\s*:?\s*)/i,
+      headingPrefixRe: /^(?:Answer|Perplexity)\s*(?::\s*|\n+)/i,
       preferStableMs: 85,
       fallbackStableMs: 230,
       filterAssistantNodes(nodes) {
+        const composer = getComposer();
         return nodes.filter((el) => {
           if (!el || !el.isConnected) return false;
-          if (el.closest('header, nav, aside, [data-testid*="source" i], [data-testid*="related" i]')) return false;
+          if (composer && (el === composer || el.contains(composer) || composer.contains(el))) return false;
+          if (el.matches('[data-testid*="tab" i], [data-testid*="header" i], [data-testid*="footer" i], [data-testid*="feedback" i], [data-testid*="action" i], [data-testid*="toolbar" i]')) return false;
+          if (el.closest('header, nav, aside, footer, form, details, [data-testid*="query" i], [class*="query-text" i], [data-testid*="user" i], [data-role="user"], [data-message-author-role="user"], [data-testid*="source" i], [data-testid*="related" i], [data-testid*="follow" i], [data-testid*="thinking" i], [data-testid*="reasoning" i], [role="region"][aria-label*="source" i], [role="region"][aria-label*="related" i]')) return false;
           return true;
         });
       },
@@ -547,14 +618,25 @@
       ].join(', '),
       skipChromeSel: [
         BASE_SKIP_CHROME_SEL,
-        '[class*="thought" i]',
-        '[class*="thinking" i]',
-        '[class*="reasoning" i]',
+        'details',
+        '[class*="thought-content" i]',
+        '[class*="thought-block" i]',
+        '[class*="thought-header" i]',
+        '[class*="thought-process" i]',
+        '[class*="thoughts" i]',
+        '[class*="thinking-content" i]',
+        '[class*="thinking-block" i]',
+        '[class*="thinking-process" i]',
+        '[class*="reasoning-content" i]',
+        '[class*="reasoning-block" i]',
+        '[role="region"][aria-label*="think" i]',
+        '[role="region"][aria-label*="reason" i]',
+        '[aria-label*="citation" i]',
         '[class*="citation" i]',
         '[class*="source-card" i]',
-        'sup'
+        '[class*="source-pill" i]'
       ].join(', '),
-      headingPrefixRe: /^(?:Assistant\s*:?\s*|Answer\s*:?\s*|ChatGPT\s*said\s*:\s*)/i,
+      headingPrefixRe: /^(?:(?:Assistant|Answer)\s*(?::\s*|\n+)|ChatGPT\s*said\s*:\s*)/i,
       preferStableMs: 160,
       fallbackStableMs: 380,
       filterAssistantNodes(nodes) {
@@ -562,7 +644,8 @@
         return nodes.filter((el) => {
           if (!el || !el.isConnected) return false;
           if (composer && (el === composer || el.contains(composer) || composer.contains(el))) return false;
-          if (el.closest('header, nav, aside, footer, form, details, [data-message-author-role="user"], [data-conversation-role="user"], [data-role="user"], [data-testid*="user-message" i], [class*="user-message" i], [class*="user_message" i]')) return false;
+          if (el.matches('[data-testid*="avatar" i], [data-testid*="action" i], [data-testid*="toolbar" i], [data-testid*="feedback" i], [data-testid*="header" i], [data-testid*="footer" i]')) return false;
+          if (el.closest('header, nav, aside, footer, form, details, [role="dialog"], [role="alert"], [data-message-author-role="user"], [data-conversation-role="user"], [data-role="user"], [data-author="user"], [data-testid*="user-message" i], [data-testid="user-prompt"], [data-testid="prompt"], [data-testid="query"], [data-testid*="human" i], [class*="user-message" i], [class*="user_message" i], [class*="user-msg" i], [class*="userMessage" i], [class*="human-message" i], [class*="query-bubble" i], [data-testid*="avatar" i], [data-testid*="action" i], [data-testid*="toolbar" i], [data-testid*="feedback" i]')) return false;
           if (!normCompact(el.textContent || '')) return false;
           return true;
         });
@@ -574,19 +657,26 @@
   let cachedStopBtn = null;
   let activeRequestId = 0;
   let pendingRequestState = null;
+  let ownsActiveStream = false;
 
   const getAdapter = () => ADAPTERS[getHostKind()] || ADAPTERS.generic;
 
-  const STOP_ACTION_EXCLUDE_RE = /(?:read|aloud|audio|voice|dictat|record|shar|screen|playback|video|camera|mic|copy|regen|retry|like|dislike|thumb|sidebar|new\s*chat|attach|upload|think|search|menu|more|model|edit)/i;
   const isRealStopButton = (btn, scope = null) => {
     if (!isVisible(btn)) return false;
     if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
     const r = btn.getBoundingClientRect();
     if (r.width <= 2 || r.height <= 2) return false;
-    const meta = `${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('data-testid') || ''} ${btn.getAttribute('data-xid') || ''} ${(btn.textContent || '').trim()}`;
-    if (STOP_ACTION_EXCLUDE_RE.test(meta) || STOP_EXCLUDE_RE.test(meta)) return false;
-    // Require explicit stop metadata unless inside the active composer bar (protects DeepSeek's :has(svg rect))
-    if (!/\b(?:stop|cancel|pause|abort)\b/i.test(meta) && (!scope || !scope.contains(btn))) return false;
+    const aria = btn.getAttribute('aria-label') || '';
+    const title = btn.getAttribute('title') || btn.getAttribute('mattooltip') || '';
+    // Gemini can reuse a control whose Stop class outlives its action label.
+    if (getHostKind() === 'gemini' && /^send\b/i.test(`${aria} ${title}`.trim())) return false;
+    const meta = `${aria} ${title} ${btn.getAttribute('data-testid') || ''} ${btn.getAttribute('data-xid') || ''} ${(btn.textContent || '').trim()}`;
+    if (STOP_EXCLUDE_RE.test(meta)) return false;
+    if (!STOP_EXPLICIT_RE.test(meta)) {
+      if (ICON_STOP_EXCLUDE_RE.test(meta)) return false;
+      // Require active composer scope when a candidate lacks an explicit stop label (protects DeepSeek's :has(svg rect)).
+      if (!scope || !scope.contains(btn)) return false;
+    }
     return true;
   };
 
@@ -596,7 +686,7 @@
     const aria = btn.getAttribute('aria-label') || '';
     const title = btn.getAttribute('title') || btn.getAttribute('mattooltip') || '';
     const xid = btn.getAttribute('data-xid') || '';
-    if (testid === 'send-button' || testid === 'composer-submit-button') return true;
+    if (testid === 'send-button' || testid === 'composer-submit-button') return !/\bstop\b/i.test(`${aria} ${title}`);
     if (btn.getAttribute('aria-pressed') === 'true') return false;
     if (SEND_EXCLUDE_RE.test(`${aria} ${title} ${testid} ${xid} ${(btn.textContent || '').trim()}`)) return false;
     return true;
@@ -671,9 +761,16 @@
 
   const getSendButton = (composer) => {
     const adapter = getAdapter();
+    const hostKind = getHostKind();
     const scope = getComposerScope(composer);
+    if (hostKind === 'gemini') {
+      // Gemini's composer also contains attachment and tool controls.
+      // A generic submit button does not establish that it sends the prompt.
+      const scopedSend = scope && [...scope.querySelectorAll(adapter.sendSel)].find(isReadySendButton);
+      return scopedSend || [...queryAllDeep(document, adapter.sendSel)].find(isReadySendButton) || null;
+    }
     const isDeepSeekIconSend = (b) => (
-      getHostKind() === 'deepseek' &&
+      hostKind === 'deepseek' &&
       b.getAttribute('role') === 'button' &&
       b.getAttribute('aria-disabled') === 'false' &&
       !!b.querySelector('svg')
@@ -682,25 +779,35 @@
       const allMatches = [...scope.querySelectorAll(adapter.sendSel)].filter((b) => {
         const meta = `${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.getAttribute('mattooltip') || ''} ${b.getAttribute('data-testid') || ''} ${b.getAttribute('data-xid') || ''} ${(b.textContent || '').trim()}`;
         const testid = b.getAttribute('data-testid') || '';
-        if (testid === 'send-button' || testid === 'composer-submit-button') return true;
+        if (testid === 'send-button' || testid === 'composer-submit-button') return !/\bstop\b/i.test(meta);
         if (isDeepSeekIconSend(b)) return !SEND_EXCLUDE_RE.test(meta) && !/^\s*search\s*$/i.test(meta);
         if (b.tagName !== 'BUTTON' && !/(?:send|submit|ask|go)/i.test(meta)) return false;
         return !SEND_EXCLUDE_RE.test(meta);
       });
       // DeepSeek icon-only action bar: pick the rightmost/last enabled non-excluded icon button (Send is always trailing!).
-      if (getHostKind() === 'deepseek') {
+      if (hostKind === 'deepseek') {
         const dsReady = allMatches.filter((b) => isDeepSeekIconSend(b) && isReadySendButton(b));
         if (dsReady.length) {
           dsReady.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
           return dsReady[0];
         }
       }
-      // Priority 1: explicit send/submit buttons; Priority 2: generic type="submit" / DeepSeek trailing icon
+      // Priority 1: explicit send/submit buttons; Priority 2: generic type="submit" closest to composer
       const explicit = allMatches.filter((b) => b.getAttribute('type') !== 'submit' || /(?:send|submit|ask)/i.test(`${b.getAttribute('aria-label') || ''} ${b.getAttribute('data-testid') || ''}`));
       const readyExplicit = explicit.find(isReadySendButton);
       if (readyExplicit) return readyExplicit;
-      const readyFallback = allMatches.find(isReadySendButton);
-      if (readyFallback) return readyFallback;
+      const readyFallbacks = allMatches.filter(isReadySendButton);
+      if (readyFallbacks.length === 1) return readyFallbacks[0];
+      if (readyFallbacks.length > 1 && composer?.isConnected) {
+        const cr = composer.getBoundingClientRect();
+        const cy = (cr.top + cr.bottom) / 2;
+        readyFallbacks.sort((a, b) => {
+          const ar = a.getBoundingClientRect();
+          const br = b.getBoundingClientRect();
+          return Math.abs((ar.top + ar.bottom) / 2 - cy) - Math.abs((br.top + br.bottom) / 2 - cy);
+        });
+        return readyFallbacks[0];
+      }
       if (explicit.some(isVisible)) return null;
     }
     const fallbackRoot = composer?.getRootNode?.() || document;
@@ -710,17 +817,21 @@
 
   const getStopButton = (scopeHint = null) => {
     const adapter = getAdapter();
+    const needsScope = (b) => {
+      const meta = `${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.getAttribute('mattooltip') || ''} ${b.getAttribute('data-testid') || ''} ${b.getAttribute('data-xid') || ''} ${(b.textContent || '').trim()}`;
+      return !STOP_EXPLICIT_RE.test(meta);
+    };
+    let resolvedScope = scopeHint;
+    const getScope = () => {
+      if (resolvedScope === null) resolvedScope = getComposerScope(getComposer()) || undefined;
+      return resolvedScope || null;
+    };
     if (cachedStopBtn?.isConnected && cachedStopBtn.matches(adapter.stopSel)) {
-      const scope = scopeHint || (getHostKind() === 'deepseek' ? getComposerScope(getComposer()) : null);
-      if (isRealStopButton(cachedStopBtn, scope)) return cachedStopBtn;
+      if (isRealStopButton(cachedStopBtn, needsScope(cachedStopBtn) ? getScope() : null)) return cachedStopBtn;
     }
-    const allStops = document.querySelectorAll(adapter.stopSel);
-    if (!allStops.length) {
-      cachedStopBtn = null;
-      return null;
-    }
-    const scope = scopeHint || getComposerScope(getComposer());
-    cachedStopBtn = [...allStops].find((b) => isRealStopButton(b, scope)) || null;
+    // Single deep lookup using cached open Shadow DOM roots (zero '*' DOM thrash per tick).
+    const allStops = queryAllDeep(document, adapter.stopSel, getHostKind() === 'google-ai');
+    cachedStopBtn = allStops.find((b) => isRealStopButton(b, needsScope(b) ? getScope() : null)) || null;
     return cachedStopBtn;
   };
 
@@ -741,7 +852,14 @@
 
   const getUserMessages = () => {
     const adapter = getAdapter();
-    const nodes = [...document.querySelectorAll(adapter.userMsgSel)].filter((el) => el && el.isConnected);
+    const raw = getHostKind() === 'google-ai'
+      ? queryAllDeep(document, adapter.userMsgSel)
+      : [...document.querySelectorAll(adapter.userMsgSel)];
+    const nodes = raw.filter((el) => (
+      el &&
+      el.isConnected &&
+      !el.closest('form, input, textarea, [contenteditable="true"], [role="textbox"]')
+    ));
     return filterOutNested(nodes);
   };
 
@@ -773,17 +891,24 @@
     return filterOutNested(nodes);
   };
 
+  const WRAPPER_ID_RE = /^(?:chat|thread|conversation|messages|turns|history|main|app|root|scroll)/i;
   const getMessageIdentity = (el) => {
     if (!el) return { key: '', explicitId: '' };
-    const attrs = ['data-dil-message-id', 'data-message-id', 'data-turn-key', 'data-transcript-key', 'data-hveid', 'data-ved', 'id'];
+    const attrs = ['data-dil-message-id', 'data-message-id', 'data-turn-key', 'data-transcript-key', 'data-container-id', 'data-hveid', 'data-ved', 'id'];
     for (const a of attrs) {
       const hit = el.hasAttribute && el.hasAttribute(a) ? el : el.closest?.(`[${a}]`);
       const v = hit && hit.getAttribute(a);
       if (!v) continue;
-      if (a === 'id' && GENERIC_ROOT_IDS.has(String(v).toLowerCase())) continue;
+      if (a === 'id' && (GENERIC_ROOT_IDS.has(String(v).toLowerCase()) || WRAPPER_ID_RE.test(String(v)) || (hit !== el && hit !== el.parentElement))) continue;
       return { key: `${a}:${v}`, explicitId: a === 'data-dil-message-id' || a === 'data-message-id' ? v : '' };
     }
     return { key: '', explicitId: '' };
+  };
+
+  const isDifferentId = (id, beforeId) => {
+    if (beforeId?.explicitId && id?.explicitId) return id.explicitId !== beforeId.explicitId;
+    if (beforeId?.key && id?.key) return id.key !== beforeId.key;
+    return false;
   };
 
   const isDifferentTurn = (el, id, beforeEl, beforeId) => {
@@ -859,7 +984,8 @@
       );
     }
     return (
-      (PLACEHOLDER_RE.test(stripped) && stripped.length < 70) ||
+      (STRICT_PLACEHOLDER_RE.test(stripped) && stripped.length < 70) ||
+      (AMBIGUOUS_PLACEHOLDER_RE.test(stripped) && stripped.length < 70) ||
       (THOUGHT_FOR_RE.test(stripped) && stripped.length < 90)
     );
   };
@@ -868,9 +994,12 @@
     if (!root) return '';
     const out = [];
     let endsWithNl = true;
+    let lastWasBr = false;
     let pendingBreak = false;
     let lastParent = null;
     let lastBlockEl = null;
+    let lastCellEl = null;
+    let lastRowEl = null;
 
     const getBlock = (el) => (el && el.closest(BLOCK_SELECTOR)) || root;
 
@@ -894,26 +1023,42 @@
         if (n.tagName === 'BR') {
           out.push('\n');
           endsWithNl = true;
+          lastWasBr = true;
           pendingBreak = false;
           lastParent = null;
         }
         continue;
       }
 
-      const val = n.nodeValue;
+      let val = n.nodeValue;
       if (!val) continue;
+      if (lastWasBr) {
+        lastWasBr = false;
+        if (val.startsWith('\n')) val = val.slice(1);
+        if (!val) continue;
+      }
 
       const parent = n.parentElement;
       let blockEl = lastBlockEl;
+      let cellEl = lastCellEl;
+      let rowEl = lastRowEl;
       if (parent !== lastParent) {
         blockEl = getBlock(parent);
+        cellEl = parent && parent.closest ? parent.closest('td, th') : null;
+        rowEl = cellEl && cellEl.closest ? cellEl.closest('tr') : null;
         lastParent = parent;
         if (lastBlockEl !== null && blockEl !== lastBlockEl && !endsWithNl) {
           pendingBreak = true;
         }
       }
 
-      if (pendingBreak) {
+      // Separate distinct <td>/<th> cells in the same <tr> with ' | ' even when wrapped in <p>/<div>.
+      const cellChangedSameRow = !!(cellEl && lastCellEl && cellEl !== lastCellEl && rowEl && rowEl === lastRowEl);
+      if (cellChangedSameRow) {
+        if (!val.trim()) continue;
+        if (!endsWithNl) out.push(' | ');
+        pendingBreak = false;
+      } else if (pendingBreak) {
         if (!val.trim()) continue;
         if (!endsWithNl && !val.startsWith('\n')) out.push('\n');
         pendingBreak = false;
@@ -923,10 +1068,54 @@
 
       out.push(val);
       endsWithNl = val.endsWith('\n');
-      if (val.trim()) lastBlockEl = blockEl;
+      if (val.trim()) {
+        lastBlockEl = blockEl;
+        lastCellEl = cellEl;
+        lastRowEl = rowEl;
+      }
     }
 
     return out.join('');
+  };
+
+  const DEFAULT_PROSE_NOISE_LINE_RE = /^(?:use\s+code\s+with\s+caution\.?|ai\s+(?:responses?|mode|overview)\s+(?:may\s+include|can\s+make)\s+mistakes.*|check\s+important\s+info.*|show\s+more|read\s+more|ask\s+a\s+follow[- ]?up|would\s+you\s+like\s+to\s+know\s+more\??|\d+\s+sites?|sources?|references?)$/i;
+  const PROSE_DISCLAIMER_INLINE_RE = /(?:^|([.!?])\s*|[•·|]\s*|\s{2,})(?:use\s+code\s+with\s+caution\.?|ai\s+(?:responses?|mode|overview)\s+(?:may\s+include|can\s+make)\s+mistakes(?:,\s*[^.\n]+)?\.?|ai\s+can\s+make\s+mistakes(?:,\s*[^.\n]+)?\.?|generative\s+ai\s+is\s+experimental\.?|this\s+is\s+for\s+informational\s+purposes(?:\s+only)?\.?|check\s+important\s+info[^.\n]*\.?|would\s+you\s+like\s+to\s+know\s+more\??|ask\s+a\s+follow[- ]?up|dive\s+deeper)\s*$/i;
+  const PROSE_CHROME_INLINE_RE = /(?:([.!?])\s+|[•·|]\s*|\s{2,})(?:copy\s+(?:code|response|link)|\d+\s+sites?|show\s+more|show\s+less|view\s+all|see\s+more|read\s+more|learn\s+more)\s*$/i;
+  const PROSE_LIST_PREFIX_ONLY_RE = /^(?:\d+|[a-zA-Z])$/;
+  const BARE_SITES_COUNT_RE = /^\d+\s+sites?$/i;
+
+  const stripProseNoise = (prose, adapter) => {
+    if (!prose) return '';
+    const noiseLineRe = adapter.proseNoiseLineRe || DEFAULT_PROSE_NOISE_LINE_RE;
+    const rawLines = prose.split(/\r?\n/).map((line) => {
+      let s = line;
+      let prev;
+      do {
+        prev = s;
+        s = s.replace(PROSE_DISCLAIMER_INLINE_RE, (_, keep) => keep || '');
+        const chromeMatch = s.match(PROSE_CHROME_INLINE_RE);
+        if (chromeMatch) {
+          const before = s.slice(0, chromeMatch.index).trim();
+          // Preserve list answers like "1. Learn more" or "A. Show more"
+          if (before && !PROSE_LIST_PREFIX_ONLY_RE.test(before)) {
+            s = s.slice(0, chromeMatch.index) + (chromeMatch[1] || '');
+          }
+        }
+      } while (s !== prev);
+      return s;
+    });
+    const nonEmptyCount = rawLines.filter((l) => l.trim()).length;
+    return rawLines
+      .filter((line) => {
+        const t = line.trim();
+        if (!t) return true;
+        // Keep bare "3 sites" if it is the sole content line of an answer.
+        if (nonEmptyCount === 1 && BARE_SITES_COUNT_RE.test(t)) return true;
+        return !noiseLineRe.test(t);
+      })
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
   };
 
   const extractAnswerFromMessage = (el) => {
@@ -946,36 +1135,13 @@
     for (let i = codeNodes.length - 1; i >= 0; i--) {
       const node = codeNodes[i];
       if (node.closest(skipSel)) continue;
-      // If we hit a <pre> that contains a <code> we already checked, skip duplicate empty/same text check cleanly.
-      if (node.tagName === 'PRE' && node.querySelector('code')) continue;
+      if ((node.tagName === 'PRE' || node.matches?.('[data-code-block-source="true"]')) && node.querySelector('code')) continue;
       const t = stripInvisible(collectCleanText(node, skipSel)).trim();
       if (t) return { text: t, fromCodeBlock: true };
     }
 
     // 3. Fallback to clean prose extraction (preserving newlines, skipping citations/sources/thinking).
-    let prose = stripHeadingPrefix(collectCleanText(el, skipSel));
-    const noiseLineRe = adapter.proseNoiseLineRe || /^(?:use\s+code\s+with\s+caution\.?|ai\s+(?:responses?|mode|overview)\s+(?:may\s+include|can\s+make)\s+mistakes.*|check\s+important\s+info.*|show\s+more|read\s+more|ask\s+a\s+follow[- ]?up|would\s+you\s+like\s+to\s+know\s+more\??|\d+\s+sites?|sources?|references?)$/i;
-    const inlineNoiseRe = /(?:^|[.!?•·|]\s*|\s{2,})(?:use\s+code\s+with\s+caution\.?|ai\s+(?:responses?|mode|overview)\s+(?:may\s+include|can\s+make)\s+mistakes\.?|ai\s+can\s+make\s+mistakes[^.]*\.?|generative\s+ai\s+is\s+experimental\.?|this\s+is\s+for\s+informational\s+purposes(?:\s+only)?\.?|would\s+you\s+like\s+to\s+know\s+more\??|ask\s+a\s+follow[- ]?up|dive\s+deeper|copy\s+(?:code|response)|\d+\s+sites?|show\s+more|show\s+less|view\s+all|see\s+more|read\s+more|learn\s+more)\s*$/i;
-    if (prose) {
-      prose = prose
-        .split(/\r?\n/)
-        .map((line) => {
-          let s = line;
-          let prev;
-          do {
-            prev = s;
-            s = s.replace(inlineNoiseRe, '');
-          } while (s !== prev);
-          return s;
-        })
-        .filter((line) => {
-          const t = line.trim();
-          return !t || !noiseLineRe.test(t);
-        })
-        .join('\n')
-        .replace(/\n{3,}/g, '\n\n')
-        .trim();
-    }
+    const prose = stripProseNoise(stripHeadingPrefix(collectCleanText(el, skipSel)), adapter);
     return { text: prose, fromCodeBlock: false };
   };
 
@@ -1129,12 +1295,17 @@
     stopBtn.click();
     cachedStopBtn = null;
     const started = Date.now();
-    while (Date.now() - started < timeoutMs) {
-      if (requestId != null && requestId !== activeRequestId) return false;
-      if (!getStopButton()) return true;
-      await sleep(35);
+    const wake = createDomWake(35);
+    try {
+      while (Date.now() - started < timeoutMs) {
+        if (requestId != null && requestId !== activeRequestId) return false;
+        if (!getStopButton()) return true;
+        await wake.wait(Math.min(35, Math.max(10, timeoutMs - (Date.now() - started))));
+      }
+      return !getStopButton();
+    } finally {
+      wake.disconnect();
     }
-    return !getStopButton();
   };
 
   const checkNotCancelled = (requestId) => {
@@ -1158,6 +1329,7 @@
       beforeUserCount: beforeUserMsgs.length,
       beforeLastUserEl,
       beforeLastUserId: getMessageIdentity(beforeLastUserEl),
+      beforeLastUserText: beforeLastUserEl ? normCompact(beforeLastUserEl.textContent || '') : '',
       beforeAlertTexts: getVisibleAlertTexts(),
       beforeUrl: location.href
     };
@@ -1166,28 +1338,41 @@
   const confirmSent = async (composer, snap, timeoutMs = 1100, requestId = null) => {
     const started = Date.now();
     let emptySince = 0;
-    while (Date.now() - started < timeoutMs) {
-      if (requestId != null) checkNotCancelled(requestId);
-      if (getStopButton()) return true;
-      const userMsgs = getUserMessages();
-      const lastUser = userMsgs[userMsgs.length - 1] || null;
-      if (userMsgs.length > snap.beforeUserCount || isDifferentTurn(lastUser, getMessageIdentity(lastUser), snap.beforeLastUserEl, snap.beforeLastUserId)) {
-        return true;
-      }
-      const assistMsgs = getAssistantMessages();
-      const lastAssist = assistMsgs[assistMsgs.length - 1] || null;
-      if (assistMsgs.length > snap.beforeCount || isDifferentTurn(lastAssist, getMessageIdentity(lastAssist), snap.beforeLastEl, snap.beforeLastId)) {
-        return true;
-      }
-      if (isComposerEmpty(composer)) {
-        if (!emptySince) emptySince = Date.now();
-        else if (Date.now() - emptySince >= 40) return true;
-      } else {
-        emptySince = 0;
-      }
-      await sleep(10);
+    let extraEmptyCheckDone = false;
+    const wake = createDomWake(20);
+    try {
+      do {
+        if (requestId != null) checkNotCancelled(requestId);
+        if (getStopButton()) return true;
+        const userMsgs = getUserMessages();
+        const lastUser = userMsgs[userMsgs.length - 1] || null;
+        if (userMsgs.length > snap.beforeUserCount || isDifferentTurn(lastUser, getMessageIdentity(lastUser), snap.beforeLastUserEl, snap.beforeLastUserId)) {
+          return true;
+        }
+        const assistMsgs = getAssistantMessages();
+        const lastAssist = assistMsgs[assistMsgs.length - 1] || null;
+        if (assistMsgs.length > snap.beforeCount || isDifferentTurn(lastAssist, getMessageIdentity(lastAssist), snap.beforeLastEl, snap.beforeLastId)) {
+          return true;
+        }
+        if (isComposerEmpty(composer)) {
+          if (!emptySince) emptySince = Date.now();
+          else if (Date.now() - emptySince >= 40) return true;
+          // Handle background-tab timer throttling: if we woke past timeout with an empty composer, do one brief confirm wait.
+          if (Date.now() - started >= timeoutMs && !extraEmptyCheckDone) {
+            extraEmptyCheckDone = true;
+            await wake.wait(50);
+            continue;
+          }
+        } else {
+          emptySince = 0;
+        }
+        if (Date.now() - started >= timeoutMs) break;
+        await wake.wait(Math.min(20, Math.max(8, timeoutMs - (Date.now() - started))));
+      } while (true);
+      return false;
+    } finally {
+      wake.disconnect();
     }
-    return false;
   };
 
   // Throttled MutationObserver wake helper (18ms coalescing, instant flush on terminal state flips!)
@@ -1210,7 +1395,16 @@
         const m = muts[i];
         if (m.type === 'attributes') {
           const v = m.target?.getAttribute?.(m.attributeName);
-          if (v === 'complete' || v === 'false' || v === 'completed' || v === 'done' || v === 'finished' || v === 'idle' || (v === null && (m.attributeName === 'disabled' || m.attributeName === 'aria-disabled'))) {
+          if (
+            v === 'complete' ||
+            v === 'false' ||
+            v === 'completed' ||
+            v === 'done' ||
+            v === 'finished' ||
+            v === 'idle' ||
+            (m.attributeName === 'aria-label' && /^send\b/i.test(v || '')) ||
+            (v === null && (m.attributeName === 'disabled' || m.attributeName === 'aria-disabled'))
+          ) {
             flush();
             return;
           }
@@ -1227,7 +1421,7 @@
       if (!throttle) throttle = setTimeout(flush, 8);
     });
     const root = document.body || document.documentElement;
-    if (root) obs.observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-is-streaming', 'data-streaming', 'data-talvt-turn-state', 'data-status', 'hidden', 'aria-hidden', 'disabled', 'aria-disabled'] });
+    if (root) obs.observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-is-streaming', 'data-streaming', 'data-talvt-turn-state', 'data-status', 'hidden', 'aria-hidden', 'aria-label', 'data-testid', 'disabled', 'aria-disabled'] });
     return {
       wait(ms = maxWaitMs) {
         return new Promise((resolve) => {
@@ -1255,20 +1449,24 @@
     const started = Date.now();
     let candidate = '';
     let stableSince = 0;
-    let lastRawSig = '';
     let lastSeenEl = null;
     let lastExtracted = { text: '', fromCodeBlock: false };
     let lastErrText = null;
     let sawStreaming = false;
+    let sawCandidateStopButton = false;
     let lastPageErrCheckAt = 0;
     let lastCaptchaCheckAt = 0;
     let lastText = '';
     let lastChildCount = -1;
     let lastIsStreaming = null;
+    let finalPassDone = false;
     const domWake = createDomWake(35);
 
     try {
-      while (Date.now() - started < timeoutMs) {
+      while (true) {
+        const timedOut = Date.now() - started >= timeoutMs;
+        if (timedOut && finalPassDone) break;
+        if (timedOut) finalPassDone = true;
         checkNotCancelled(requestId);
 
         const hasStopNow = !!getStopButton();
@@ -1286,7 +1484,7 @@
           const pageErr = detectErrorBanner(null, false, snap.beforeAlertTexts);
           if (pageErr) {
             const e = new Error(`${adapter.name} error: ${pageErr}`);
-            e.retryable = true;
+            e.retryable = !NON_RETRYABLE_ERR_RE.test(pageErr);
             throw e;
           }
         }
@@ -1298,28 +1496,43 @@
         const nodeChanged = !!last && isDifferentTurn(last, lastId, snap.beforeLastEl, snap.beforeLastId);
         // Google AI Mode sometimes updates the existing response container in place when answering a follow-up.
         let cachedCurExtract = null;
-        const inPlaceChanged = !!last && hostKind === 'google-ai' && snap.beforeCount > 0 && last === snap.beforeLastEl && (() => {
+        const inPlaceChanged = !!last && !countGrew && !nodeChanged && hostKind === 'google-ai' && snap.beforeCount > 0 && last === snap.beforeLastEl && (() => {
           cachedCurExtract = extractAnswerFromMessage(last);
           return !!cachedCurExtract.text && normCompact(cachedCurExtract.text) !== normCompact(snap.beforeLastText);
         })();
 
-        // Prevent re-reading the previous answer on follow-up sends in the same Google AI Mode thread.
-        const needUserCheck = hostKind === 'google-ai' && snap.beforeUserCount > 0;
-        let userMsgs = needUserCheck ? getUserMessages() : null;
-        const lastUser = userMsgs ? (userMsgs[userMsgs.length - 1] || null) : null;
-        const userAdvanced = !needUserCheck || userMsgs.length > snap.beforeUserCount || (!!snap.beforeLastUserEl && isDifferentTurn(lastUser, getMessageIdentity(lastUser), snap.beforeLastUserEl, snap.beforeLastUserId));
+        // Lazy userMsgs lookup: only query user turns when an assistant node actually appeared or changed.
+        let userMsgs = null;
+        let userAdvanced = true;
+        let userSameOnRemount = false;
+        const rawCandidateNew = countGrew || nodeChanged || inPlaceChanged;
+        if (rawCandidateNew && snap.beforeUserCount > 0) {
+          const needGoogleUserCheck = hostKind === 'google-ai';
+          const needRemountUserCheck = !needGoogleUserCheck && snap.beforeCount > 0 && !countGrew && !sawStreaming && !isDifferentId(lastId, snap.beforeLastId);
+          if (needGoogleUserCheck || needRemountUserCheck) {
+            userMsgs = getUserMessages();
+            const lastUser = userMsgs[userMsgs.length - 1] || null;
+            const lastUserId = getMessageIdentity(lastUser);
+            const userCountGrew = userMsgs.length > snap.beforeUserCount;
+            if (needGoogleUserCheck) {
+              userAdvanced = userCountGrew || (!!snap.beforeLastUserEl && isDifferentTurn(lastUser, lastUserId, snap.beforeLastUserEl, snap.beforeLastUserId));
+            } else if (!userCountGrew && !isDifferentId(lastUserId, snap.beforeLastUserId) && snap.beforeLastUserText) {
+              userSameOnRemount = normCompact(lastUser?.textContent || '') === snap.beforeLastUserText;
+            }
+          }
+        }
 
-        const hasNewNode = (countGrew || nodeChanged || inPlaceChanged) && userAdvanced;
+        const hasNewNode = rawCandidateNew && userAdvanced && !userSameOnRemount;
 
         if (hasNewNode && last) {
           if (last !== lastSeenEl) {
             lastSeenEl = last;
-            lastRawSig = '';
             lastText = '';
             lastChildCount = -1;
             lastIsStreaming = null;
             candidate = '';
             stableSince = 0;
+            sawCandidateStopButton = false;
           }
 
           const isStreaming = isTurnStillStreaming(last, hasStopNow);
@@ -1337,10 +1550,15 @@
             if (!isStreaming) lastPageErrCheckAt = nowCheck;
           }
 
-          // Never return the exact stale previous text from a reused/remounted node on follow-ups (allow identical answers on confirmed new turns).
-          if (snap.beforeLastText && lastExtracted.text === snap.beforeLastText && (!(countGrew || (userMsgs ?? (userMsgs = getUserMessages())).length > snap.beforeUserCount) || last === snap.beforeLastEl || !isDifferentTurn(last, lastId, snap.beforeLastEl, snap.beforeLastId))) {
-            await domWake.wait(35);
-            continue;
+          // Never return the stale previous text from a reused/remounted node on follow-ups (allow identical answers on confirmed new turns).
+          const isStaleText = !!snap.beforeLastText && normCompact(lastExtracted.text) === normCompact(snap.beforeLastText);
+          if (isStaleText) {
+            const userCountGrew = userMsgs ? userMsgs.length > snap.beforeUserCount : getUserMessages().length > snap.beforeUserCount;
+            if (!(countGrew || userCountGrew) || last === snap.beforeLastEl || !isDifferentTurn(last, lastId, snap.beforeLastEl, snap.beforeLastId)) {
+              if (finalPassDone) break;
+              await domWake.wait(35);
+              continue;
+            }
           }
 
           if (lastErrText && !isStreaming) {
@@ -1362,16 +1580,20 @@
               const completeCode = hasCompleteCodeFence(lastExtracted.text, lastExtracted.fromCodeBlock);
               const unclosedCode = hasUnclosedCodeFence(lastExtracted.text, lastExtracted.fromCodeBlock);
               const explicitComplete = hasExplicitCompleteState(last);
-              const explicitDone = explicitComplete || sawStreaming;
+              const geminiFinishedCode = hostKind === 'gemini' && sawCandidateStopButton &&
+                lastExtracted.fromCodeBlock && lastExtracted.text === candidate;
+              const explicitDone = explicitComplete || sawStreaming || geminiFinishedCode;
               const requiredStableMs = explicitComplete
                 ? (completeCode && !unclosedCode ? 20 : Math.min(adapter.preferStableMs || 55, 40))
-                : unclosedCode
-                  ? (adapter.fallbackStableMs || 160)
-                  : (sawStreaming && completeCode)
-                    ? 40
-                    : explicitDone
-                      ? (adapter.preferStableMs || 55)
-                      : (adapter.fallbackStableMs || 160);
+                : geminiFinishedCode
+                  ? Math.min(adapter.preferStableMs || 55, 40)
+                  : unclosedCode
+                    ? (adapter.fallbackStableMs || 160)
+                    : (sawStreaming && completeCode)
+                      ? 40
+                      : explicitDone
+                        ? (adapter.preferStableMs || 55)
+                        : (adapter.fallbackStableMs || 160);
               if (lastExtracted.text === candidate) {
                 if (Date.now() - stableSince >= requiredStableMs) {
                   // Recheck attribution after attribute-only DOM updates.
@@ -1383,20 +1605,24 @@
                   }
                   return lastExtracted.text;
                 }
+                if (finalPassDone) break;
                 const remaining = Math.max(4, requiredStableMs - (Date.now() - stableSince));
                 await domWake.wait(Math.min(remaining, requiredStableMs <= 60 ? requiredStableMs : 45));
                 continue;
               }
               candidate = lastExtracted.text;
               stableSince = Date.now();
+              if (finalPassDone) break;
               await domWake.wait(requiredStableMs <= 60 ? requiredStableMs : 45);
               continue;
             }
+            if (hasStopNow) sawCandidateStopButton = true;
             candidate = lastExtracted.text;
             stableSince = Date.now();
           }
         }
 
+        if (finalPassDone) break;
         await domWake.wait(45);
       }
     } finally {
@@ -1426,16 +1652,41 @@
     if (msg.type === 'STOP_CHATGPT' || msg.type === 'STOP_AI') {
       const stopReqId = ++activeRequestId;
       pendingRequestState = null;
+      if (!ownsActiveStream) {
+        sendResponse({ ok: true });
+        return;
+      }
       stopActiveStream(2500, stopReqId)
-        .then(() => sendResponse({ ok: true }))
-        .catch(() => sendResponse({ ok: false, error: 'Could not stop AI response.' }));
+        .then((stopped) => {
+          if (stopReqId === activeRequestId && (stopped || !getStopButton())) ownsActiveStream = false;
+          sendResponse({ ok: true });
+        })
+        .catch(() => {
+          if (stopReqId === activeRequestId && !getStopButton()) ownsActiveStream = false;
+          sendResponse({ ok: false, error: 'Could not stop AI response.' });
+        });
       return true;
     }
 
     if (msg.type === 'GET_ENTER_TARGET') {
-      const composer = getComposer();
-      if (!composer) return sendResponse({ ok: false });
+      if (msg.requestId != null && msg.requestId !== activeRequestId) {
+        sendResponse({ ok: false, cancelled: true, error: 'Cancelled by a newer question.' });
+        return;
+      }
+      const pending = pendingRequestState && (msg.requestId == null || pendingRequestState.requestId === msg.requestId)
+        ? pendingRequestState
+        : null;
+      let composer = pending?.composer?.isConnected ? pending.composer : null;
+      if (!composer || !isVisible(composer)) {
+        const fallback = getComposer();
+        if (!fallback || (pending && isComposerEmpty(fallback))) {
+          sendResponse({ ok: false, error: `${getAdapter().name} input box refreshed before sending.` });
+          return;
+        }
+        composer = fallback;
+      }
       composer.focus();
+      ownsActiveStream = true;
       const r = composer.getBoundingClientRect();
       sendResponse({ ok: true, x: r.left + r.width / 2, y: r.top + r.height / 2 });
       return;
@@ -1445,7 +1696,10 @@
       const requestId = ++activeRequestId;
       pendingRequestState = null;
       (async () => {
-        if (msg.stopFirst || getStopButton()) {
+        if (getStopButton()) {
+          if (!ownsActiveStream) {
+            throw new Error(`${getAdapter().name} is already replying. Wait for it to finish, then click Retry.`);
+          }
           const stopped = await stopActiveStream(2500, requestId);
           checkNotCancelled(requestId);
           if (!stopped) {
@@ -1454,6 +1708,7 @@
             throw e;
           }
         }
+        ownsActiveStream = false;
         checkNotCancelled(requestId);
 
         // Wait up to 3.5s for composer to mount/animate after Q1->Q2 transition (especially Google AI Mode!)
@@ -1499,11 +1754,21 @@
           sendWake.disconnect();
         }
 
+        if (!activeComposer.isConnected) {
+          const e = new Error(`${getAdapter().name} input box refreshed before sending.`);
+          e.retryable = true;
+          throw e;
+        }
+        if (getStopButton() && !ownsActiveStream) {
+          throw new Error(`${getAdapter().name} is already replying. Wait for it to finish, then click Retry.`);
+        }
+
         if (sendBtn) {
+          ownsActiveStream = true;
           sendBtn.click();
         } else {
           activeComposer.focus();
-          pendingRequestState = { requestId, snap };
+          pendingRequestState = { requestId, snap, composer: activeComposer };
           sendResponse({
             ok: false,
             needRealEnter: true,
@@ -1517,8 +1782,9 @@
         const didSend = await confirmSent(activeComposer, snap, 1100, requestId);
         checkNotCancelled(requestId);
         if (!didSend) {
+          ownsActiveStream = false;
           activeComposer.focus();
-          pendingRequestState = { requestId, snap };
+          pendingRequestState = { requestId, snap, composer: activeComposer };
           sendResponse({
             ok: false,
             needRealEnter: true,
@@ -1531,8 +1797,10 @@
 
         const answer = await waitForNewAnswer(snap, requestId, msg.timeoutMs || 45000);
         checkNotCancelled(requestId);
+        ownsActiveStream = false;
         sendResponse({ ok: true, answer });
       })().catch((err) => {
+        if (requestId === activeRequestId && !getStopButton()) ownsActiveStream = false;
         sendResponse({
           ok: false,
           error: String((err && err.message) || err),
@@ -1566,6 +1834,7 @@
           beforeUserCount,
           beforeLastUserEl: null,
           beforeLastUserId: { key: '', explicitId: '' },
+          beforeLastUserText: '',
           beforeAlertTexts: getVisibleAlertTexts(),
           beforeUrl: location.href
         };
@@ -1573,14 +1842,18 @@
       waitForNewAnswer(snap, requestId, msg.timeoutMs || 45000)
         .then((answer) => {
           checkNotCancelled(requestId);
+          ownsActiveStream = false;
           sendResponse({ ok: true, answer });
         })
-        .catch((err) => sendResponse({
-          ok: false,
-          error: String((err && err.message) || err),
-          retryable: !!err?.retryable,
-          cancelled: !!err?.cancelled
-        }));
+        .catch((err) => {
+          if (requestId === activeRequestId && !getStopButton()) ownsActiveStream = false;
+          sendResponse({
+            ok: false,
+            error: String((err && err.message) || err),
+            retryable: !!err?.retryable,
+            cancelled: !!err?.cancelled
+          });
+        });
       return true;
     }
   });

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "G3Q AI Bridge",
   "version": "1.1.0",
-  "description": "Detects G3Q quiz questions, copies a formatted answer-only prompt, talks to your open ChatGPT tab, and auto-fills/submits with real browser clicks.",
+  "description": "Detects G3Q quiz questions, copies formatted prompts, connects to your open AI tab, and auto-fills/submits with real browser clicks.",
   "permissions": [
     "activeTab",
     "clipboardRead",

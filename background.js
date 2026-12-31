@@ -38,9 +38,14 @@ let nextGoneCancel = null;
 let autoRunId = 0;
 function cancelRuns() {
   autoRunId++;
+  const ngc = nextGoneCancel;
   nextGoneCancel = null;
-  for (const fn of stopWaiters) { try { fn(); } catch {} }
-  stopWaiters.clear();
+  if (ngc) { try { ngc(); } catch {} }
+  if (stopWaiters.size) {
+    const waiters = [...stopWaiters];
+    stopWaiters.clear();
+    for (const fn of waiters) { try { fn(); } catch {} }
+  }
 }
 function releaseBusy() {
   busy = false;
@@ -64,9 +69,11 @@ function waitForBusyClear(timeoutMs = 1200) {
   });
 }
 let debuggerCanceled = false;
+let enabledToggleSeq = 0;
 let statusMutated = false;
 let quizTabMutated = false;
 let chatTabMutated = false;
+let aiTabMutated = false;
 let lastStatusObj = {
   step: 'idle',
   text: 'Ready',
@@ -159,6 +166,7 @@ function setLastAiTabId(providerId, tabId) {
     setLastChatGptTabId(tabId);
     return;
   }
+  aiTabMutated = true;
   const prev = lastAiTabIdByProvider.get(providerId) ?? null;
   if (prev === tabId) return;
   if (tabId == null) lastAiTabIdByProvider.delete(providerId);
@@ -175,20 +183,22 @@ const settingsReady = new Promise((resolve) => {
   try {
     const pinKeys = (P?.PROVIDERS || []).map(provider => PIN_PREFIX + provider.id);
     chrome.storage.local.get(['g3qBridgeSettings', ...pinKeys], (res) => {
-      // Browser tab IDs are only valid for this session. If it ended, require
-      // a new choice instead of routing prompts to a different conversation.
-      for (const key of pinKeys) {
-        const provider = key.slice(PIN_PREFIX.length);
-        if (res?.[key] === true && !selectedTabs.has(provider)) selectedTabs.set(provider, MISSING_TAB);
-      }
-      if (!chrome.runtime.lastError && res && res.g3qBridgeSettings) {
-        const raw = res.g3qBridgeSettings;
-        const migrated = sanitizeSettings(raw, DEFAULT_SETTINGS);
-        // Migrate old saved settings that had mode without provider
-        if (!raw.provider) {
-          migrated.provider = migrated.mode === 'clipboard-only' ? 'clipboard' : 'chatgpt';
+      if (!chrome.runtime.lastError && res) {
+        // Browser tab IDs are only valid for this session. If it ended, require
+        // a new choice instead of routing prompts to a different conversation.
+        for (const key of pinKeys) {
+          const provider = key.slice(PIN_PREFIX.length);
+          if (res[key] === true && !selectedTabs.has(provider)) selectedTabs.set(provider, MISSING_TAB);
         }
-        settings = migrated;
+        if (res.g3qBridgeSettings) {
+          const raw = res.g3qBridgeSettings;
+          const migrated = sanitizeSettings(raw, DEFAULT_SETTINGS);
+          // Migrate old saved settings that had mode without provider
+          if (!raw.provider) {
+            migrated.provider = migrated.mode === 'clipboard-only' ? 'clipboard' : 'chatgpt';
+          }
+          settings = migrated;
+        }
       }
       resolve(settings);
     });
@@ -231,7 +241,7 @@ const sessionReady = new Promise((resolve) => {
         }
       }
       sessionHydrated = true;
-      if (quizTabMutated || chatTabMutated) persistSessionTabs();
+      if (quizTabMutated || chatTabMutated || aiTabMutated) persistSessionTabs();
       resolve();
     });
   } catch {
@@ -260,6 +270,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
     settings.enabled = false;
     pendingByTab.clear();
     stopActiveAiIfOpen();
+    for (const tid of [...attachedTabs]) detachTab(tid);
     const isAiTab = source.tabId != null && (source.tabId === activeAiTabId || source.tabId === lastChatGptTabId || [...lastAiTabIdByProvider.values()].includes(source.tabId));
     const targetTab = (source.tabId != null && !isAiTab) ? source.tabId : lastQuizTabId;
     saveSettings({ enabled: false }).then(() => {
@@ -273,6 +284,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   attachedTabs.delete(tabId);
   attachPromises.delete(tabId);
+  detachPromises.delete(tabId);
   lastHandledByTab.delete(tabId);
   lastQuizPathByTab.delete(tabId);
   lastQuestionByTab.delete(tabId);
@@ -317,11 +329,17 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.discarded === true) {
     attachedTabs.delete(tabId);
     attachPromises.delete(tabId);
+    lastQuizPathByTab.delete(tabId);
     lastHandledByTab.delete(tabId);
     lastQuestionByTab.delete(tabId);
     pendingByTab.delete(tabId);
     if (tabId === activeRunTabId || tabId === activeAiTabId) {
-      if (tabId === activeAiTabId) activeAiTabId = null;
+      if (tabId === activeAiTabId) {
+        activeAiTabId = null;
+        if (activeRunTabId != null && activeRunSig && lastHandledByTab.get(activeRunTabId) === activeRunSig) {
+          lastHandledByTab.delete(activeRunTabId);
+        }
+      }
       cancelRuns();
       stopActiveAiIfOpen();
     }
@@ -477,25 +495,33 @@ async function detachTab(tabId) {
   if (tabId == null) return;
   const inflightDetach = detachPromises.get(tabId);
   if (inflightDetach) return inflightDetach;
-  const p = (async () => {
-    const inflight = attachPromises.get(tabId);
-    if (inflight) {
-      try { await inflight; } catch {}
-    }
-    if (!attachedTabs.has(tabId)) return;
+  if (!attachPromises.get(tabId) && !attachedTabs.has(tabId)) return;
+  let p;
+  let settled = false;
+  p = (async () => {
     try {
-      await chrome.debugger.detach({ tabId });
-    } catch {} finally {
-      attachedTabs.delete(tabId);
-      detachPromises.delete(tabId);
+      const inflight = attachPromises.get(tabId);
+      if (inflight) {
+        try { await inflight; } catch {}
+      }
+      if (!attachedTabs.has(tabId)) return;
+      try {
+        await chrome.debugger.detach({ tabId });
+      } catch {} finally {
+        attachedTabs.delete(tabId);
+      }
+    } finally {
+      settled = true;
+      if (detachPromises.get(tabId) === p) detachPromises.delete(tabId);
     }
   })();
-  detachPromises.set(tabId, p);
+  if (!settled) detachPromises.set(tabId, p);
   return p;
 }
 
 function questionProgress(q) {
-  return q?.questionNumber ? `Q${q.questionNumber.current}/${q.questionNumber.total}` : '';
+  const num = q?.questionNumber;
+  return (num && num.current != null && num.total != null) ? `Q${num.current}/${num.total}` : '';
 }
 
 function emitStatus(patch, tabId = lastQuizTabId) {
@@ -531,7 +557,10 @@ async function ensureDebugger(tabId, tabLabel = 'quiz') {
     try {
       await chrome.debugger.attach({ tabId }, '1.3');
       if (debuggerCanceled) {
-        try { chrome.debugger.detach({ tabId }); } catch {}
+        try {
+          const dp = chrome.debugger.detach({ tabId });
+          if (dp && typeof dp.catch === 'function') dp.catch(() => {});
+        } catch {}
         throw new Error('Stopped — top browser control bar was closed.');
       }
       attachedTabs.add(tabId);
@@ -546,7 +575,7 @@ async function ensureDebugger(tabId, tabLabel = 'quiz') {
       }
       throw new Error(`Could not connect to the ${tabLabel} tab — reload (F5) and try again.`);
     } finally {
-      attachPromises.delete(tabId);
+      if (attachPromises.get(tabId) === p) attachPromises.delete(tabId);
     }
   })();
   attachPromises.set(tabId, p);
@@ -596,9 +625,16 @@ function safeReleaseMouse(tabId, x, y) {
 
 async function cdpClick(tabId, x, y) {
   await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
+  if (debuggerCanceled || (activeInputRun != null && activeInputRun !== autoRunId)) {
+    throw new Error(debuggerCanceled ? 'Stopped (debugger closed)' : 'Cancelled');
+  }
   const p = chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1, buttons: 1 });
   const r = chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1, buttons: 0 });
   const [pr, rr] = await Promise.allSettled([p, r]);
+  const isDetachErr = (reason) => /not attached|detached|target closed|no tab with given id/i.test(String(reason && reason.message || reason || ''));
+  if ((pr.status === 'rejected' && isDetachErr(pr.reason)) || (rr.status === 'rejected' && isDetachErr(rr.reason))) {
+    attachedTabs.delete(tabId);
+  }
   if (pr.status === 'fulfilled' && rr.status === 'rejected') safeReleaseMouse(tabId, x, y);
   if (pr.status === 'rejected') throw pr.reason;
   if (rr.status === 'rejected') throw rr.reason;
@@ -606,7 +642,14 @@ async function cdpClick(tabId, x, y) {
 
 async function cdpEnter(tabId) {
   await sendCdpCommand(tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', unmodifiedText: '\r', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
-  await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+  } catch (err) {
+    if (/not attached|detached|target closed|no tab with given id/i.test(String(err && err.message || err || ''))) {
+      attachedTabs.delete(tabId);
+    }
+    throw err;
+  }
 }
 
 async function cdpDrag(tabId, x0, y0, x1, y1, steps = 8, holdMs = 35, stepMs = 12, holdEndMs = 40) {
@@ -694,10 +737,9 @@ function getOptionCoords(targetText, preferDraggable) {
 
   const wantRaw = clean(targetText);
   const wantNorm = norm(wantRaw);
-  const findAll = (list, rawMatchOnly = false) => {
+  const findAll = (list) => {
     const exact = list.filter((b) => clean(b.innerText) === wantRaw);
     if (exact.length) return exact;
-    if (rawMatchOnly) return [];
     return list.filter((b) => norm(b.innerText) === wantNorm && sameSymbols(b.innerText, wantRaw));
   };
 
@@ -895,8 +937,11 @@ function getMatchDropCoords(rowText, rowIndex, totalRows) {
   const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
   if (!card) return null;
 
-  const drops = [...card.querySelectorAll('button')].filter(
-    (b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && isDrop(b)
+  const allVisibleDrops = [...card.querySelectorAll('button')].filter(
+    (b) => b.offsetParent !== null && isDrop(b)
+  );
+  const drops = allVisibleDrops.filter(
+    (b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true'
   );
   if (!drops.length) return null;
 
@@ -1013,7 +1058,7 @@ function getMatchDropCoords(rowText, rowIndex, totalRows) {
     didScroll = true;
   }
   const r = el.getBoundingClientRect();
-  return { x: r.left + r.width / 2, y: r.top + r.height / 2, remainingDrops: drops.length, tier, didScroll };
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2, remainingDrops: allVisibleDrops.length, tier, didScroll };
 }
 
 function getMatchStepState(optionText, rowText, rowIndex, totalRows) {
@@ -1044,7 +1089,9 @@ function getMatchStepState(optionText, rowText, rowIndex, totalRows) {
     return !!slotParent && slotParent !== card;
   };
 
-  const enabled = [...card.querySelectorAll('button')].filter(isEnabled);
+  const allVisibleBtns = [...card.querySelectorAll('button')].filter((b) => b.offsetParent !== null);
+  const allVisibleDropCount = allVisibleBtns.filter((b) => isDropText(clean(b.innerText))).length;
+  const enabled = allVisibleBtns.filter(isEnabled);
   const nonSlot = enabled.filter((b) => {
     if (isSlotButton(b)) return false;
     const t = clean(b.innerText);
@@ -1207,8 +1254,8 @@ function getMatchStepState(optionText, rowText, rowIndex, totalRows) {
   return {
     opt,
     drop: dropInView
-      ? { x: dr.left + dr.width / 2, y: dr.top + dr.height / 2, remainingDrops: drops.length, tier, inView: true }
-      : { remainingDrops: drops.length, tier, inView: false }
+      ? { x: dr.left + dr.width / 2, y: dr.top + dr.height / 2, remainingDrops: allVisibleDropCount, tier, inView: true }
+      : { remainingDrops: allVisibleDropCount, tier, inView: false }
   };
 }
 
@@ -1240,15 +1287,36 @@ function getNextOrAdvanceState(expectedQNum) {
     );
   }
   if (el) {
-    const r0 = el.getBoundingClientRect();
-    if (r0.top < 0 || r0.bottom > window.innerHeight) el.scrollIntoView({ block: 'center', behavior: 'instant' });
-    const r = el.getBoundingClientRect();
-    return { state: 'next', x: r.left + r.width / 2, y: r.top + r.height / 2, label: stripIcon(el.innerText) };
+    const hitPoint = () => {
+      const rect = el.getBoundingClientRect();
+      const left = Math.max(0, rect.left);
+      const right = Math.min(window.innerWidth, rect.right);
+      const top = Math.max(0, rect.top);
+      const bottom = Math.min(window.innerHeight, rect.bottom);
+      if (right - left < 4 || bottom - top < 4) return null;
+      const midY = (top + bottom) / 2;
+      for (const fraction of [0.5, 0.25, 0.75]) {
+        const x = left + (right - left) * fraction;
+        const hit = document.elementFromPoint(x, midY);
+        if (hit && el.contains(hit)) return { state: 'next', x, y: midY, label: stripIcon(el.innerText) };
+      }
+      const midX = (left + right) / 2;
+      for (const yFrac of [0.25, 0.75]) {
+        const y = top + (bottom - top) * yFrac;
+        const hit = document.elementFromPoint(midX, y);
+        if (hit && el.contains(hit)) return { state: 'next', x: midX, y, label: stripIcon(el.innerText) };
+      }
+      return null;
+    };
+    const currentPoint = hitPoint();
+    if (currentPoint) return currentPoint;
+    el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    return hitPoint();
   }
   if (/\/results?(?:\/|$)/.test(location.pathname)) {
     return { state: 'result' };
   }
-  if (!card && /(?:Total\s*Time|Time\s*Taken|Quiz\s*Complete|કુલ\s*સમય|कुल\s*समय)/i.test(document.body?.innerText || '')) {
+  if (!card && /(?:Total\s*Time|Time\s*Taken|Quiz\s*Complete|કુલ\s*સમય|कुल\s*समय)/i.test(document.body?.textContent || '')) {
     return { state: 'result' };
   }
   if (expectedQNum != null) {
@@ -1278,7 +1346,7 @@ function getReorderIds(withPositions = false) {
     if (!i) return true;
     const prev = boxes[i - 1];
     const sameCol = Math.abs(box.left - prev.left) < Math.max(box.width, prev.width) * 0.5;
-    return !sameCol || box.top >= prev.bottom - 1;
+    return !sameCol || box.top >= prev.bottom - 2;
   });
   return { ids, aligned, positions: boxes.flatMap(box => [box.top, box.bottom]) };
 }
@@ -1419,8 +1487,16 @@ async function waitReorderChange(tabId, prevIds, timeoutMs, shouldStop) {
   return null;
 }
 
-async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isAuto = true, runId = autoRunId, aiMs = null) {
+async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isAuto = true, runId = autoRunId, aiMs = null, progressState = null) {
   const fillStartedAt = Date.now();
+  const state = progressState || {
+    completedFills: new Set(),
+    seenFillBlanks: new Set(),
+    completedPairs: new Set(),
+    lastPairBeforeDrops: new Map(),
+    pickClicked: false,
+    submitted: false
+  };
   const shouldStop = () => debuggerCanceled || runId !== autoRunId || (isAuto && (!settings.enabled || !isAutoMode()));
   const stopBail = async (text) => {
     if (!settings.enabled && runId === autoRunId) {
@@ -1428,25 +1504,41 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     }
   };
 
-  let preSubmitWatch = null;
+  let preSubmitWatchHandle = null;
   if (parsed.type === 'pick') {
-    const pos = await execInTab(tabId, getOptionCoords, [parsed.optionText, false]);
-    if (!pos) throw new Error(`Option button not found: "${parsed.optionText}"`);
-    if (settings.autoSubmit && !(Number(settings.delaySec || 0) > 0) && pos.submitState === 'disabled') {
-      preSubmitWatch = watchInTab(tabId, 'submit', null, 8000, shouldStop);
-      preSubmitWatch.catch(() => {});
+    if (!state.pickClicked) {
+      const pos = await execInTab(tabId, getOptionCoords, [parsed.optionText, false]);
+      if (!pos) throw new Error(`Option button not found: "${parsed.optionText}"`);
+      if (!pos.isSelected) {
+        if (settings.autoSubmit && !(Number(settings.delaySec || 0) > 0) && pos.submitState === 'disabled') {
+          preSubmitWatchHandle = createTabWatch(tabId, 'submit', null, 8000, shouldStop);
+          preSubmitWatchHandle.promise.catch(() => {});
+        }
+        try {
+          await cdpClick(tabId, pos.x, pos.y);
+        } catch (err) {
+          preSubmitWatchHandle?.cancel();
+          throw err;
+        }
+      }
+      state.pickClicked = true;
     }
-    await cdpClick(tabId, pos.x, pos.y);
   } else if (parsed.type === 'fill') {
     for (const p of parsed.picks) {
+      if (state.completedFills.has(p.blankNumber)) continue;
       if (shouldStop()) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
       let filled = false;
       for (let attempt = 0; attempt < 2 && !filled; attempt++) {
         if (attempt === 0) {
           const step = await execInTab(tabId, getFillStepState, [p.optionText, p.blankNumber]);
           if (!step || step.blankState === 'missing') {
+            if (state.seenFillBlanks.has(p.blankNumber)) {
+              filled = true;
+              break;
+            }
             throw new Error(`Blank slot "___ ${p.blankNumber}" not found`);
           }
+          state.seenFillBlanks.add(p.blankNumber);
           if (step.blankState === 'disabled') {
             await sleep(60);
             continue;
@@ -1459,7 +1551,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
             await cdpClick(tabId, step.opt.x, step.opt.y);
             await sleep(6);
           }
-          let blankTarget = step.blankPos;
+          let blankTarget = (step.opt.isSelected || !step.opt.didScroll) ? step.blankPos : null;
           if (!blankTarget) {
             const br = await execInTab(tabId, getExactButtonState, [`___ ${p.blankNumber}`, true]);
             if (br && br.state === 'card-missing') throw new Error('Question card disappeared during fill.');
@@ -1509,15 +1601,25 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       }
       if (shouldStop()) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
       if (!filled) throw new Error(`Blank slot "___ ${p.blankNumber}" stayed empty after clicking "${p.optionText}".`);
+      state.completedFills.add(p.blankNumber);
     }
   } else if (parsed.type === 'match') {
     const totalRows = Array.isArray(question?.rows) ? question.rows.length : null;
     for (const pair of parsed.pairs) {
+      const pairKey = `${pair.rowIndex}|${pair.rowText}|${pair.optionText}`;
+      if (state.completedPairs.has(pairKey)) continue;
       if (shouldStop()) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
       let placed = false;
-      let beforeDrops = -1;
+      let beforeDrops = state.lastPairBeforeDrops.has(pairKey) ? state.lastPairBeforeDrops.get(pairKey) : -1;
       for (let attempt = 0; attempt < 2 && !placed; attempt++) {
         if (attempt === 0) {
+          if (beforeDrops >= 0) {
+            const lateDrops = await execInTab(tabId, countEmptyMatchDrops);
+            if (lateDrops >= 0 && lateDrops < beforeDrops) {
+              placed = true;
+              break;
+            }
+          }
           const step = await execInTab(tabId, getMatchStepState, [pair.optionText, pair.rowText, pair.rowIndex, totalRows]);
           if (step && step.opt && step.opt.alreadyPlacedOnly) {
             throw new Error(`Match option "${pair.optionText}" is already placed (refusing to yank).`);
@@ -1525,11 +1627,12 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           if (!step || !step.opt) throw new Error(`Match option not found: "${pair.optionText}"`);
           if (!step.drop) throw new Error(`Drop slot not found for row "${pair.rowText}"`);
           beforeDrops = step.drop.remainingDrops;
+          state.lastPairBeforeDrops.set(pairKey, beforeDrops);
           if (!step.opt.isSelected) {
             await cdpClick(tabId, step.opt.x, step.opt.y);
             await sleep(6);
           }
-          let dropTarget = step.drop.inView ? step.drop : null;
+          let dropTarget = ((step.opt.isSelected || !step.opt.didScroll) && step.drop.inView) ? step.drop : null;
           if (!dropTarget) {
             const freshDrop = await execInTab(tabId, getMatchDropCoords, [pair.rowText, pair.rowIndex, totalRows]);
             if (!freshDrop) {
@@ -1568,7 +1671,10 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
             }
             throw new Error(`Drop slot not found for row "${pair.rowText}"`);
           }
-          if (beforeDrops < 0) beforeDrops = dropPos.remainingDrops;
+          if (beforeDrops < 0) {
+            beforeDrops = dropPos.remainingDrops;
+            state.lastPairBeforeDrops.set(pairKey, beforeDrops);
+          }
           await cdpClick(tabId, dropPos.x, dropPos.y);
         }
 
@@ -1577,6 +1683,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       }
       if (shouldStop()) { await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
       if (!placed) throw new Error(`Match row "${pair.rowText}" did not accept "${pair.optionText}".`);
+      state.completedPairs.add(pairKey);
     }
   } else if (parsed.type === 'order') {
     const want = parsed.orderedIds;
@@ -1697,7 +1804,10 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       if (!isOrdered && !passMoved) break;
     }
 
-    if (shouldStop()) return;
+    if (shouldStop()) {
+      await stopBail('Paused');
+      return;
+    }
     if (!isOrdered) {
       cur = await execInTab(tabId, getReorderIds);
       if (!cur) throw new Error('Question card disappeared during reorder.');
@@ -1710,11 +1820,13 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
 
   const fillMs = Date.now() - fillStartedAt;
   if (shouldStop()) {
+    preSubmitWatchHandle?.cancel();
     await stopBail('Paused before Submit');
     return;
   }
 
   if (!settings.autoSubmit) {
+    preSubmitWatchHandle?.cancel();
     const totalMs = Date.now() - questionStartedAt;
     await emitStatus({ step: 'done', text: 'Filled! Review & click Submit.', error: '', startedAt: null, frozenMs: totalMs, aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
     return;
@@ -1726,39 +1838,50 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     if (elapsed < minDelayMs) await sleep(minDelayMs - elapsed);
   }
   if (shouldStop()) {
+    preSubmitWatchHandle?.cancel();
     await emitStatus({ step: 'idle', text: 'Paused before Submit', startedAt: null, frozenMs: null }, tabId);
     return;
   }
 
-  const submitRes = preSubmitWatch ? await preSubmitWatch : await watchInTab(tabId, 'submit', null, 8000, shouldStop);
-  const submitPos = submitRes && submitRes.state === 'ready' ? submitRes : null;
-  const lastSubState = submitRes && submitRes.state ? submitRes.state : 'missing';
-
-  if (shouldStop()) {
-    await stopBail('Paused before Submit');
-    return;
-  }
-  if (!submitPos) {
-    throw new Error(
-      lastSubState === 'disabled'
-        ? 'Submit button stayed disabled after filling answer.'
-        : 'Submit button not found.'
-    );
-  }
   const currentQNum = question?.questionNumber?.current ?? null;
-  const preNextWatch = (settings.autoNext && !submitRes.hasNext)
-    ? watchInTab(tabId, 'next', currentQNum, currentQNum != null ? 7500 : 20000, shouldStop)
-    : null;
-  if (preNextWatch) preNextWatch.catch(() => {});
-  await cdpClick(tabId, submitPos.x, submitPos.y);
-  emitStatus({ step: 'checking', text: 'Checking answer…', error: '', aiMs, fillMs }, tabId);
+  let preNextWatchHandle = null;
+  if (!state.submitted) {
+    const submitRes = preSubmitWatchHandle ? await preSubmitWatchHandle.promise : await watchInTab(tabId, 'submit', null, 8000, shouldStop);
+    const submitPos = submitRes && submitRes.state === 'ready' ? submitRes : null;
+    const lastSubState = submitRes && submitRes.state ? submitRes.state : 'missing';
+
+    if (shouldStop()) {
+      await stopBail('Paused before Submit');
+      return;
+    }
+    if (!submitPos) {
+      throw new Error(
+        lastSubState === 'disabled'
+          ? 'Submit button stayed disabled after filling answer.'
+          : 'Submit button not found.'
+      );
+    }
+    if (settings.autoNext && !submitRes.hasNext) {
+      preNextWatchHandle = createTabWatch(tabId, 'next', currentQNum, currentQNum != null ? 7500 : 20000, shouldStop);
+      preNextWatchHandle.promise.catch(() => {});
+    }
+    try {
+      await cdpClick(tabId, submitPos.x, submitPos.y);
+    } catch (err) {
+      preNextWatchHandle?.cancel();
+      throw err;
+    }
+    state.submitted = true;
+    emitStatus({ step: 'checking', text: 'Checking answer…', error: '', aiMs, fillMs }, tabId);
+  }
 
   if (!settings.autoNext) {
+    preNextWatchHandle?.cancel();
     const totalMs = Date.now() - questionStartedAt;
     emitStatus({ step: 'done', text: 'Submitted!', error: '', startedAt: null, frozenMs: totalMs, aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
     return;
   }
-  let nextRes = preNextWatch ? await preNextWatch : await watchInTab(tabId, 'next', currentQNum, currentQNum != null ? 7500 : 20000, shouldStop);
+  let nextRes = preNextWatchHandle ? await preNextWatchHandle.promise : await watchInTab(tabId, 'next', currentQNum, currentQNum != null ? 7500 : 20000, shouldStop);
   if (!nextRes && currentQNum != null && !shouldStop()) {
     const subAgain = await execInTab(tabId, getExactButtonState, ['Submit', true]);
     if (subAgain && subAgain.state === 'ready' && !shouldStop()) {
@@ -1785,14 +1908,20 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   await cdpClick(tabId, nextRes.x, nextRes.y);
   emitStatus({ step: 'checking', text: 'Loading next…', error: '', aiMs, ...recordQuestionDone(Date.now() - questionStartedAt, fillMs) }, tabId);
   // Confirm Next click actually took effect (cancelled immediately if NEW_QUESTION arrives!)
+  if (shouldStop() || lastQuestionByTab.get(tabId)?.signature !== question.signature) return;
   let superseded = false;
-  const nextGoneWaitId = ++nextWaitSeq;
-  nextGoneCancel = () => {
+  const nextGoneHandle = createTabWatch(tabId, 'next-gone', currentQNum, 900, () => shouldStop() || superseded);
+  const myNextCancel = () => {
     superseded = true;
-    execInTab(tabId, (id) => { try { if (window.__g3qWaitId === id) window.__g3qWaitCleanup?.(); } catch {} }, [nextGoneWaitId]).catch(() => {});
+    nextGoneHandle.cancel();
   };
-  const stillThere = await watchInTab(tabId, 'next-gone', currentQNum, 900, () => shouldStop() || superseded, nextGoneWaitId);
-  nextGoneCancel = null;
+  nextGoneCancel = myNextCancel;
+  let stillThere = null;
+  try {
+    stillThere = await nextGoneHandle.promise;
+  } finally {
+    if (nextGoneCancel === myNextCancel) nextGoneCancel = null;
+  }
   if (!stillThere && !superseded && !shouldStop() && lastQuestionByTab.get(tabId)?.signature === question.signature) {
     const retryNext = await execInTab(tabId, getNextOrAdvanceState, [currentQNum]);
     if (retryNext && retryNext.state === 'next' && !superseded && !shouldStop() && lastQuestionByTab.get(tabId)?.signature === question.signature) {
@@ -1933,6 +2062,7 @@ function watchQuizCondition(mode, arg, timeoutMs, waitId) {
   const blankRe = mode === 'blank' ? new RegExp('^___\\s*' + String(arg) + '$') : null;
   let lastSubState = 'missing';
   let lastBlankState = null;
+  let lastScrolledNext = null;
 
   const evalOnce = () => {
     const card = visibleCard();
@@ -1961,10 +2091,35 @@ function watchQuizCondition(mode, arg, timeoutMs, waitId) {
     if (!nextEl && card) nextEl = [...document.querySelectorAll('button')].find((b) => b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && nextRe.test(stripIcon(b.innerText)));
     if (mode === 'next-gone') return !nextEl ? true : null;
     if (nextEl) {
-      const r0 = nextEl.getBoundingClientRect();
-      if (r0.top < 0 || r0.bottom > window.innerHeight) nextEl.scrollIntoView({ block: 'center', behavior: 'instant' });
-      const r = nextEl.getBoundingClientRect();
-      return { state: 'next', x: r.left + r.width / 2, y: r.top + r.height / 2, label: stripIcon(nextEl.innerText) };
+      const hitPoint = () => {
+        const rect = nextEl.getBoundingClientRect();
+        const left = Math.max(0, rect.left);
+        const right = Math.min(window.innerWidth, rect.right);
+        const top = Math.max(0, rect.top);
+        const bottom = Math.min(window.innerHeight, rect.bottom);
+        if (right - left < 4 || bottom - top < 4) return null;
+        const midY = (top + bottom) / 2;
+        for (const fraction of [0.5, 0.25, 0.75]) {
+          const x = left + (right - left) * fraction;
+          const hit = document.elementFromPoint(x, midY);
+          if (hit && nextEl.contains(hit)) return { state: 'next', x, y: midY, label: stripIcon(nextEl.innerText) };
+        }
+        const midX = (left + right) / 2;
+        for (const yFrac of [0.25, 0.75]) {
+          const y = top + (bottom - top) * yFrac;
+          const hit = document.elementFromPoint(midX, y);
+          if (hit && nextEl.contains(hit)) return { state: 'next', x: midX, y, label: stripIcon(nextEl.innerText) };
+        }
+        return null;
+      };
+      const currentPoint = hitPoint();
+      if (currentPoint) return currentPoint;
+      if (lastScrolledNext !== nextEl) {
+        lastScrolledNext = nextEl;
+        nextEl.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+        return hitPoint();
+      }
+      return null;
     }
     if (/\/results?(?:\/|$)/.test(location.pathname)) return { state: 'result' };
     if (!card && /(?:Total\s*Time|Time\s*Taken|Quiz\s*Complete|કુલ\s*સમય|कुल\s*समय)/i.test(document.body?.textContent || '')) return { state: 'result' };
@@ -2004,10 +2159,11 @@ function watchQuizCondition(mode, arg, timeoutMs, waitId) {
   });
 }
 
-async function watchInTab(tabId, mode, arg, timeoutMs, shouldStop, explicitWaitId = null) {
-  if (shouldStop && shouldStop()) return null;
-  const waitId = explicitWaitId != null ? explicitWaitId : ++nextWaitSeq;
-  return await new Promise((resolve, reject) => {
+function createTabWatch(tabId, mode, arg, timeoutMs, shouldStop) {
+  if (shouldStop && shouldStop()) return { promise: Promise.resolve(null), cancel: () => {} };
+  const waitId = ++nextWaitSeq;
+  let cancelFn = () => {};
+  const promise = new Promise((resolve, reject) => {
     let done = false;
     const onStop = () => {
       if (!done) {
@@ -2017,12 +2173,18 @@ async function watchInTab(tabId, mode, arg, timeoutMs, shouldStop, explicitWaitI
         resolve(null);
       }
     };
+    cancelFn = onStop;
     stopWaiters.add(onStop);
     execInTab(tabId, watchQuizCondition, [mode, arg, timeoutMs, waitId]).then(
       (res) => { if (!done) { done = true; stopWaiters.delete(onStop); resolve(res); } },
       (err) => { if (!done) { done = true; stopWaiters.delete(onStop); reject(err); } }
     );
   });
+  return { promise, cancel: cancelFn };
+}
+
+function watchInTab(tabId, mode, arg, timeoutMs, shouldStop) {
+  return createTabWatch(tabId, mode, arg, timeoutMs, shouldStop).promise;
 }
 
 async function waitForTabComplete(tabId, timeoutMs = 10000, isCancelled = null) {
@@ -2059,7 +2221,7 @@ async function waitForTabComplete(tabId, timeoutMs = 10000, isCancelled = null) 
   });
 }
 
-async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, providerId) {
+async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, providerId, customAiUrl = settings.customAiUrl) {
   const throwIfCancelled = () => {
     if (isCancelled && isCancelled()) {
       const e = new Error('Cancelled');
@@ -2092,7 +2254,7 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
           e.retryable = false;
           throw e;
         }
-        if (!P.urlMatchesProvider(target.url || target.pendingUrl || '', providerId, settings.customAiUrl)) {
+        if (!P.urlMatchesProvider(target.url || target.pendingUrl || '', providerId, customAiUrl)) {
           throw new Error('AI tab changed. Select the tab again.');
         }
         await chrome.scripting.executeScript({ target: { tabId: aiTabId }, files: injectFiles }).catch(() => {});
@@ -2110,8 +2272,19 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
     try {
       await ensureDebugger(aiTabId, info.short || 'AI');
       throwIfCancelled();
-      // Refocus composer before pressing real Enter so Enter never hits document.body
-      await chrome.tabs.sendMessage(aiTabId, { type: 'GET_ENTER_TARGET' }).catch(() => {});
+      // Both adapters acknowledge focus. Verify ok before pressing real Enter so Enter never hits document.body or a changed draft.
+      const target = await chrome.tabs.sendMessage(aiTabId, {
+        type: 'GET_ENTER_TARGET',
+        requestId: res.requestId
+      }).catch(() => null);
+      if (!target?.ok) {
+        return {
+          ok: false,
+          error: target?.error || 'The AI input changed before sending. Check the draft and retry.',
+          retryable: target?.retryable
+        };
+      }
+      throwIfCancelled();
       await cdpEnter(aiTabId);
     } finally {
       if (!settings.enabled || !isAutoMode() || debuggerCanceled) {
@@ -2168,7 +2341,7 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
   }
   activeAiTabId = aiTab.id;
   try {
-    const res = await sendToAiTabWithFallback(aiTab.id, prompt, stopFirst, isCancelled, info.id);
+    const res = await sendToAiTabWithFallback(aiTab.id, prompt, stopFirst, isCancelled, info.id, customAiUrl);
     if (!res || !res.ok) {
       const errMsg = res?.error || `${info.short || info.label} returned no answer.`;
       const e = new Error(errMsg);
@@ -2220,6 +2393,7 @@ async function openOrFocusAiTab(providerId, customAiUrlOverride, fresh = false) 
     return { ok: true, isClipboard: true };
   }
   let targetUrl = info.launchUrl || '';
+  let customNorm = null;
   if (info.isCustom) {
     const raw = (typeof customAiUrlOverride === 'string' && customAiUrlOverride.trim())
       ? customAiUrlOverride
@@ -2230,15 +2404,15 @@ async function openOrFocusAiTab(providerId, customAiUrlOverride, fresh = false) 
     if (!P || typeof P.normalizeCustomUrl !== 'function') {
       return { ok: false, error: 'Provider helper unavailable — reload the extension.' };
     }
-    const norm = P.normalizeCustomUrl(raw);
-    if (!norm || !norm.ok) return { ok: false, error: norm?.error || 'Invalid Custom AI URL.' };
-    targetUrl = norm.url;
+    customNorm = P.normalizeCustomUrl(raw);
+    if (!customNorm || !customNorm.ok) return { ok: false, error: customNorm?.error || 'Invalid Custom AI URL.' };
+    targetUrl = customNorm.url;
   }
 
   const permOk = await hasHostPermissionForProvider(provId, targetUrl);
   if (!permOk) {
-    const matchPatterns = info.isCustom && P
-      ? (P.normalizeCustomUrl(targetUrl).matchPattern ? [P.normalizeCustomUrl(targetUrl).matchPattern] : [])
+    const matchPatterns = info.isCustom
+      ? (customNorm && customNorm.matchPattern ? [customNorm.matchPattern] : [])
       : (info.matchPatterns ? [...info.matchPatterns] : []);
     return {
       ok: false,
@@ -2282,7 +2456,9 @@ function drainPendingQuestion(failedSig = '', failedTabId = null) {
   }
   for (const [tabId, question] of pendingByTab.entries()) {
     pendingByTab.delete(tabId);
+    const latestSig = lastQuestionByTab.get(tabId)?.signature;
     if ((tabId !== failedTabId || question.signature !== failedSig) &&
+        (!latestSig || latestSig === question.signature) &&
         lastHandledByTab.get(tabId) !== question.signature) {
       handleAutoQuestion(tabId, question);
       return;
@@ -2359,7 +2535,7 @@ async function handleAutoQuestion(tabId, question) {
         askRetriesLeft--;
         const errText = String(askErr.message || '');
         // Only send buildRetryPrompt when the AI actually started answering; keep original prompt for mount/transport errors!
-        const transportErr = /input box not found|could not enter prompt|message port closed|receiving end|could not establish connection|still stopping/i.test(errText);
+        const transportErr = /input box not found|input changed before sending|could not enter prompt|message port closed|receiving end|could not establish connection|still stopping/i.test(errText);
         if (!transportErr) {
           promptToSend = self.G3QBridgeParser.buildRetryPrompt(question, errText);
         }
@@ -2388,16 +2564,24 @@ async function handleAutoQuestion(tabId, question) {
 
       if (isCancelled()) return;
       await emitStatus({ step: 'filling', text: `Filling ${qType}…`, error: '', progress, qType, startedAt, frozenMs: null, aiMs: lastAiMs, fillMs: null }, tabId);
+      const progressState = {
+        completedFills: new Set(),
+        seenFillBlanks: new Set(),
+        completedPairs: new Set(),
+        lastPairBeforeDrops: new Map(),
+        pickClicked: false,
+        submitted: false
+      };
       try {
-        await applyParsedAnswer(tabId, question, parsed, startedAt, true, myRunId, lastAiMs);
+        await applyParsedAnswer(tabId, question, parsed, startedAt, true, myRunId, lastAiMs, progressState);
       } catch (applyErr) {
         if (isCancelled()) return;
-        // One quiet retry on transient DOM/animation misses during fill
+        // One quiet retry on transient DOM/animation misses during fill (resuming from progressState so completed steps are skipped)
         const em = String(applyErr && applyErr.message || applyErr);
         if (/disappeared|stayed empty|did not accept|not ready|submit button not found/i.test(em) && !/already placed/i.test(em)) {
           await sleep(180);
           if (isCancelled()) return;
-          await applyParsedAnswer(tabId, question, parsed, startedAt, true, myRunId, lastAiMs);
+          await applyParsedAnswer(tabId, question, parsed, startedAt, true, myRunId, lastAiMs, progressState);
         } else {
           throw applyErr;
         }
@@ -2454,6 +2638,18 @@ async function resolveQuizTabId(candidateTabId) {
   return pool[0]?.id ?? null;
 }
 
+async function getCurrentQuestionWithInject(tabId) {
+  try {
+    return await chrome.tabs.sendMessage(tabId, { type: 'GET_CURRENT_QUESTION' });
+  } catch (err) {
+    if (/receiving end does not exist/i.test(String(err && err.message || err))) {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['shared/parser.js', 'quiz-content.js'] });
+      return await chrome.tabs.sendMessage(tabId, { type: 'GET_CURRENT_QUESTION' });
+    }
+    throw err;
+  }
+}
+
 async function handleFillFromClipboard(candidateTabId, clipboardTextOverride) {
   await stateReady;
   const targetTabId = await resolveQuizTabId(candidateTabId);
@@ -2486,17 +2682,7 @@ async function handleFillFromClipboard(candidateTabId, clipboardTextOverride) {
   activeInputRun = myRunId;
   const startedAt = Date.now();
   try {
-    let qRes;
-    try {
-      qRes = await chrome.tabs.sendMessage(targetTabId, { type: 'GET_CURRENT_QUESTION' });
-    } catch (err) {
-      if (/receiving end does not exist/i.test(String(err && err.message || err))) {
-        await chrome.scripting.executeScript({ target: { tabId: targetTabId }, files: ['shared/parser.js', 'quiz-content.js'] });
-        qRes = await chrome.tabs.sendMessage(targetTabId, { type: 'GET_CURRENT_QUESTION' });
-      } else {
-        throw err;
-      }
-    }
+    const qRes = await getCurrentQuestionWithInject(targetTabId);
     if (myRunId !== autoRunId || debuggerCanceled) return;
     const question = qRes?.question;
     if (!question) throw new Error('No active G3Q question found.');
@@ -2559,21 +2745,13 @@ async function handleRetryCurrentQuestion(candidateTabId, clipboardTextOverride)
 
   let q = null;
   try {
-    let qRes;
-    try {
-      qRes = await chrome.tabs.sendMessage(targetTabId, { type: 'GET_CURRENT_QUESTION' });
-    } catch (err) {
-      if (/receiving end does not exist/i.test(String(err && err.message || err))) {
-        await chrome.scripting.executeScript({ target: { tabId: targetTabId }, files: ['shared/parser.js', 'quiz-content.js'] });
-        qRes = await chrome.tabs.sendMessage(targetTabId, { type: 'GET_CURRENT_QUESTION' });
-      }
-    }
+    const qRes = await getCurrentQuestionWithInject(targetTabId);
     if (qRes?.question) q = qRes.question;
   } catch {}
   if (retryRun !== autoRunId) return;
   if (!q) {
     await emitStatus({ step: 'error', text: 'No question found', error: 'Open an active quiz question (or press F5) and try again.', progress: '', qType: '', startedAt: null, frozenMs: null }, targetTabId);
-    return;
+    return { ok: false, error: 'Open an active quiz question (or press F5) and try again.' };
   }
   lastQuestionByTab.set(targetTabId, q);
   if (!settings.enabled) {
@@ -2604,7 +2782,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         nextGoneCancel?.();
       }
     }
-    stateReady.then(() => {
+    Promise.all([stateReady, saveQueue]).then(() => {
       if (senderTabId != null && settings.enabled && isAutoMode()) {
         handleAutoQuestion(senderTabId, msg.question);
       }
@@ -2630,16 +2808,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'QUIZ_RESULT_PAGE') {
     if (!isQuizSender) return;
+    const detachedIds = new Set();
     if (senderTabId === activeRunTabId) {
       cancelRuns();
       stopActiveAiIfOpen();
-      for (const tid of [...attachedTabs]) detachTab(tid);
+      for (const tid of [...attachedTabs]) {
+        detachedIds.add(tid);
+        detachTab(tid);
+      }
     }
     if (senderTabId != null) {
       lastHandledByTab.delete(senderTabId);
       lastQuestionByTab.delete(senderTabId);
       pendingByTab.delete(senderTabId);
-      detachTab(senderTabId);
+      if (!detachedIds.has(senderTabId)) detachTab(senderTabId);
     }
     const frozenMs = typeof msg.frozenMs === 'number'
       ? msg.frozenMs
@@ -2651,8 +2833,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'SET_ENABLED') {
     if (!isPopup && !isQuizSender) return;
-    stateReady.then(() => {
-      if (msg.enabled) {
+    const myToggleSeq = ++enabledToggleSeq;
+    const nextEnabled = !!msg.enabled;
+    const applyState = () => {
+      if (myToggleSeq !== enabledToggleSeq) return;
+      if (nextEnabled) {
         debuggerCanceled = false;
         lastHandledByTab.clear();
         if (busy && activeInputRun === autoRunId && activeRunTabId != null && activeRunSig) {
@@ -2668,13 +2853,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         stopActiveAiIfOpen();
         for (const tid of [...attachedTabs]) detachTab(tid);
       }
-      return saveSettings({ enabled: !!msg.enabled }).then((s) => {
-        if (!settings.enabled) {
+    };
+    stateReady.then(applyState).catch(() => {});
+    saveSettings({ enabled: nextEnabled })
+      .then((s) => {
+        if (myToggleSeq === enabledToggleSeq && !s.enabled) {
           emitStatus({ step: 'idle', text: 'Paused', error: '', startedAt: null, frozenMs: null });
         }
         sendResponse({ ok: true, settings: s });
-      });
-    }).catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
+      })
+      .catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
     return true;
   }
 

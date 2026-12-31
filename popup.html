@@ -44,22 +44,22 @@
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: 0 0 auto; }
     .live-card[data-step="asking"] .dot { background: transparent; border: 2px solid rgba(199,210,254,.32); border-top-color: var(--accent); width: 10px; height: 10px; animation: spin .8s linear infinite; }
     .live-card[data-step="copying"] .dot, .live-card[data-step="retrying"] .dot, .live-card[data-step="filling"] .dot, .live-card[data-step="checking"] .dot { animation: pulse 1.2s ease-in-out infinite; }
-    .live-step { font-weight: 700; font-size: 13px; }
-    .live-badges { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+    .live-step { font-weight: 700; font-size: 13px; min-width: 0; }
+    .live-badges { margin-left: auto; display: flex; align-items: center; gap: 4px; flex-shrink: 0; white-space: nowrap; }
     .chip { padding: 1px 6px; border-radius: 5px; font-size: 10.5px; font-weight: 700; background: rgba(255,255,255,.12); color: #f1f5f9; }
     .chip.type { background: var(--accent-bg); color: var(--accent); }
     .chip:empty { display: none; }
     .live-timer { font-size: 11px; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
-    .live-detail { margin-top: 5px; min-height: 1.4em; font-size: 11.5px; color: #cbd5e1; word-break: break-word; }
+    .live-detail { margin-top: 5px; min-height: 1.4em; font-size: 11.5px; color: #cbd5e1; overflow-wrap: anywhere; }
     .live-speed { margin-top: 3px; font-size: 10.5px; font-weight: 500; color: #94a3b8; font-variant-numeric: tabular-nums; }
     .live-speed:empty { display: none; }
-    .live-err { margin-top: 6px; padding: 6px 8px; border-radius: 7px; background: rgba(127,29,29,.48); border: 1px solid rgba(248,113,113,.45); color: #fee2e2; font-size: 11px; word-break: break-word; }
+    .live-err { margin-top: 6px; padding: 6px 8px; border-radius: 7px; background: rgba(127,29,29,.48); border: 1px solid rgba(248,113,113,.45); color: #fee2e2; font-size: 11px; overflow-wrap: anywhere; }
     .live-err[hidden] { display: none; }
     .retry-btn { margin-top: 6px; min-height: 28px; background: #b91c1c; color: #fff; border: 0; border-radius: 6px; padding: 5px 10px; font: 600 11px system-ui, sans-serif; cursor: pointer; }
     .retry-btn:hover { background: #991b1b; }
     @keyframes pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.85); } }
     @keyframes spin { to { transform: rotate(360deg); } }
-    @media (prefers-reduced-motion: reduce) { .dot { animation: none !important; } *, *::before, *::after { transition-duration: 0.01ms !important; } }
+    @media (prefers-reduced-motion: reduce) { .dot { animation: none !important; } *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; } }
 
     .card {
       background: #fff;
@@ -112,7 +112,6 @@
     .url-msg:empty { display: none; }
     .url-msg.err { color: #991b1b; font-weight: 600; }
     .url-msg.ok { color: #166534; font-weight: 600; }
-    .url-help { margin-top: 4px; font-size: 11px; color: #475569; line-height: 1.3; }
     .fast-tip { margin-top: 6px; padding: 4px 8px; border-radius: 6px; background: #f0fdf4; font-size: 11px; font-weight: 600; color: #166534; line-height: 1.3; }
     .fast-tip[hidden] { display: none; }
     .preset-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
@@ -169,7 +168,7 @@
     button:not(:disabled):active { transform: translateY(1px); }
     button:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
     button[aria-busy="true"] { cursor: progress; }
-    #toggleAuto:disabled { background: #64748b; opacity: 0.78; }
+    #toggleAuto:disabled { background: #475569; opacity: 0.85; }
 
     .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     button.action {
@@ -201,10 +200,12 @@
       font-size: 12px;
       font-weight: 600;
       color: #334155;
+      border-radius: 6px;
       cursor: pointer;
       list-style-position: inside;
       user-select: none;
     }
+    details.more summary:hover { color: #0f172a; }
     details.more[open] .more-body { padding: 2px 0 9px; border-top: 1px solid #f1f5f9; }
     .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; }
     label { color: #334155; cursor: pointer; font-size: 12.5px; }
@@ -267,8 +268,8 @@
         <input id="customAiUrl" type="url" placeholder="https://grok.com or http://localhost:3000" autocomplete="off" spellcheck="false" aria-describedby="customUrlMsg">
         <button id="connectAiBtn" class="connect-btn" type="button">Save &amp; Connect</button>
       </div>
-      <div id="customUrlMsg" class="url-msg" aria-live="polite"></div>
-      <div class="preset-row" aria-label="Quick presets">
+      <div id="customUrlMsg" class="url-msg" role="status" aria-live="polite"></div>
+      <div class="preset-row" role="group" aria-label="Quick presets">
         <button class="preset-chip" type="button" data-url="https://grok.com/" aria-pressed="false">Grok</button>
         <button class="preset-chip" type="button" data-url="https://chat.qwen.ai/" aria-pressed="false">Qwen</button>
         <button class="preset-chip" type="button" data-url="http://localhost:3000/" aria-pressed="false">OpenWebUI</button>

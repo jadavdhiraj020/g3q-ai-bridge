@@ -101,6 +101,14 @@
   const PROVIDER_BY_ID = new Map(PROVIDERS.map((p) => [p.id, p]));
   const BLOCKED_SCHEME_RE = /^(?:javascript|chrome|chrome-extension|edge|about|file|data|blob|view-source|devtools|chrome-search|chrome-untrusted):/i;
   const EXPLICIT_SCHEME_RE = /^([a-z][a-z0-9+.-]*):/i;
+  const HOST_PORT_RE = /^[a-z0-9.-]+:\d+(?:[/?#]|$)/i;
+  const BARE_HOST_RE = /^[a-z0-9.-]+(?::\d+)?(?:[/?#]|$)/i;
+  const LOCAL_LIKE_RE = /^(?:localhost|127(?:\.\d{1,3}){3}|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|[a-z0-9.-]+\.(?:local|localhost|lan))(?:[:/?#]|$)/i;
+  const IPV4_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+  const SLDS_RE = /^(?:co|com|org|net|edu|gov|ac|nic)\.[a-z]{2}$/i;
+  const AUTH_PATH_RE = /(?:^|\/)(?:auth|oauth2?|sso|login|log-in|logout|log-out|signin|sign-in|sign_in|signup|sign-up|sign_up|share|shared|sorry|captcha)(?:\/|$)/i;
+  const GOOGLE_BAD_UDM = new Set(['2', '6', '7', '12', '14', '18', '28', '36', '39', '48']);
+  const GOOGLE_BAD_TBM = new Set(['isch', 'vid', 'nws', 'shop', 'bks', 'lcl']);
 
   function getProvider(id) {
     if (typeof id !== 'string') return null;
@@ -124,7 +132,7 @@
     }
 
     let candidate = trimmed;
-    const isHostPort = /^[a-z0-9.-]+:\d+(?:[/?#]|$)/i.test(trimmed);
+    const isHostPort = HOST_PORT_RE.test(trimmed);
     const schemeMatch = isHostPort ? null : trimmed.match(EXPLICIT_SCHEME_RE);
     if (schemeMatch) {
       const scheme = schemeMatch[1].toLowerCase();
@@ -132,11 +140,10 @@
         return { ok: false, url: '', origin: '', matchPattern: '', error: 'Only http:// and https:// URLs are supported.' };
       }
     } else {
-      if (!/^[a-z0-9.-]+(?::\d+)?(?:[/?#]|$)/i.test(trimmed)) {
+      if (!BARE_HOST_RE.test(trimmed)) {
         return { ok: false, url: '', origin: '', matchPattern: '', error: 'Enter a valid domain or https:// URL.' };
       }
-      const isLocalLike = /^(?:localhost|127(?:\.\d{1,3}){3}|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|[a-z0-9.-]+\.(?:local|localhost|lan))(?:[:/?#]|$)/i.test(trimmed);
-      candidate = `${isLocalLike ? 'http' : 'https'}://${trimmed}`;
+      candidate = `${LOCAL_LIKE_RE.test(trimmed) ? 'http' : 'https'}://${trimmed}`;
     }
 
     let parsed;
@@ -154,7 +161,7 @@
       return { ok: false, url: '', origin: '', matchPattern: '', error: 'Enter one specific website hostname.' };
     }
     const isLocalhost = hostname === 'localhost' || hostname === '127.0.0.1';
-    const isIpv4 = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(hostname);
+    const isIpv4 = IPV4_RE.test(hostname);
     if (isIpv4) {
       if (!hostname.split('.').every((o) => Number(o) >= 0 && Number(o) <= 255) || hostname === '0.0.0.0' || hostname === '255.255.255.255') {
         return { ok: false, url: '', origin: '', matchPattern: '', error: 'Invalid IPv4 address.' };
@@ -185,24 +192,27 @@
     };
   }
 
+  function isLocalOrIpHost(h) {
+    return !h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.lan') || IPV4_RE.test(h);
+  }
+
   function getCustomSiblingHost(hostname) {
     const h = String(hostname || '').toLowerCase();
-    const SLDS = /^(?:co|com|org|net|edu|gov|ac|nic)\.[a-z]{2}$/i;
-    if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.lan') || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(h)) return '';
+    if (isLocalOrIpHost(h)) return '';
     if (h.startsWith('www.')) {
       const bare = h.slice(4);
-      if (!bare || bare === 'localhost' || bare.endsWith('.localhost') || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(bare)) return '';
-      if (bare.split('.').length < 2 || SLDS.test(bare)) return '';
+      if (isLocalOrIpHost(bare) || bare.split('.').length < 2 || SLDS_RE.test(bare)) return '';
       return bare;
     }
     const labels = h.split('.');
-    return (labels.length === 2 || (labels.length === 3 && SLDS.test(`${labels[1]}.${labels[2]}`))) ? `www.${h}` : '';
+    return (labels.length === 2 || (labels.length === 3 && SLDS_RE.test(`${labels[1]}.${labels[2]}`))) ? `www.${h}` : '';
   }
 
-  let _customParseCache = { raw: null, result: null };
+  const CUSTOM_PARSE_CACHE_MAX = 16;
+  const _customParseCache = new Map();
   function getParsedCustomMeta(customAiUrl) {
     const key = String(customAiUrl ?? '');
-    if (_customParseCache.raw === key) return _customParseCache.result;
+    if (_customParseCache.has(key)) return _customParseCache.get(key);
     const norm = normalizeCustomUrl(key);
     let result = { ok: false };
     if (norm.ok) {
@@ -223,7 +233,11 @@
         result = { ok: false };
       }
     }
-    _customParseCache = { raw: key, result };
+    if (_customParseCache.size >= CUSTOM_PARSE_CACHE_MAX) {
+      const oldestKey = _customParseCache.keys().next().value;
+      _customParseCache.delete(oldestKey);
+    }
+    _customParseCache.set(key, result);
     return result;
   }
 
@@ -285,7 +299,7 @@
     // Never select auth, login, share, or CAPTCHA /sorry/ pages (unless user explicitly saved that exact custom path)
     const cleanTargetPath = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, '') : parsed.pathname;
     const isExactCustomPath = Boolean(customMeta && customMeta.ok && cleanTargetPath === customMeta.expectedPath);
-    if (!isExactCustomPath && /(?:^|\/)(?:auth|oauth2?|sso|login|log-in|logout|log-out|signin|sign-in|sign_in|signup|sign-up|sign_up|share|shared|sorry|captcha)(?:\/|$)/i.test(parsed.pathname)) return 0;
+    if (!isExactCustomPath && AUTH_PATH_RE.test(parsed.pathname)) return 0;
 
     if (provider.id === 'google-ai') {
       const params = [parsed.searchParams];
@@ -297,8 +311,8 @@
       }
       // Never pick Google Images, Videos, News, Shopping, Books, Maps, Flights, Web-only, Forums, or Short videos
       for (const source of params) {
-        if (source.getAll('udm').some(value => ['2', '6', '7', '12', '14', '18', '28', '36', '39', '48'].includes(value))) return 0;
-        if (source.getAll('tbm').some(value => ['isch', 'vid', 'nws', 'shop', 'bks', 'lcl'].includes(value.toLowerCase()))) return 0;
+        if (source.getAll('udm').some((value) => GOOGLE_BAD_UDM.has(value))) return 0;
+        if (source.getAll('tbm').some((value) => GOOGLE_BAD_TBM.has(value.toLowerCase()))) return 0;
       }
 
       const hasAiUdm = params.some((source) => source.getAll('udm').includes('50'));

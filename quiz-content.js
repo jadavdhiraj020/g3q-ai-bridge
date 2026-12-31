@@ -89,24 +89,70 @@
     'Reorder': 'Order'
   };
 
-  const CONTROLS_SPLIT_RE = /\n(?:Select (?:a word|an option)|Choose (?:a word|an option)|Tap (?:a word|an option|to)|Drag (?:to rearrange|and drop)|Submit(?:\s+answer)?|સબમિટ|નીચેમાંથી\s*(?:પસંદ|વિકલ્પ)|નીચેથી\s*પસંદ|ખેંચીને|ક્રમમાં\s*ગોઠવો|सबमिट|नीचे से\s*(?:चुनें|विकल्प)|खींचकर|क्रम\s*में\s*लगाएं)/i;
+  const CONTROLS_SPLIT_RE = /\n[ \t]*(?:Select (?:a word|an option)|Choose (?:a word|an option)|Tap (?:a word|an option|to)|Drag (?:to rearrange|and drop)|Submit(?:\s+answer)?|સબમિટ|નીચેમાંથી\s*(?:પસંદ|વિકલ્પ)|નીચેથી\s*પસંદ|ખેંચીને|ક્રમમાં\s*ગોઠવો|सबमिट|नीचे से\s*(?:चुनें|विकल्प)|खींचकर|क्रम\s*में\s*लगाएं)/i;
   const INSTRUCTION_RE = /^(?:Select (?:a word|an option|the correct)|Choose (?:a word|an option|the correct)|Tap (?:a word|an option|on the left|to\b)|Match\s+(?:the\s+following|columns|pairs)|Drop here|Drag (?:to rearrange|and drop|\b)|Submit(?:\s+answer)?|સબમિટ|નીચેમાંથી\s*(?:પસંદ|વિકલ્પ)|નીચેથી\s*પસંદ|ડાબી બાજુ|જોડકાં\s*જોડો|અહીં\s*(?:મૂકો|ડ્રોપ)|ખેંચીને|सबमिट|नीचे से\s*(?:चुनें|विकल्प)|बाईं ओर|सही\s*जोड़ी|यहा[ँं]\s*(?:छोड़ें|डालें|रखें)|खींचकर)/i;
   const CHECKING_RE = /(?:Checking Answer\.\.\.|જવાબ\s*ચકાસી|उत्तर\s*जांच)/i;
   const FEEDBACK_RE = /^(?:\s*(?:Correct|Incorrect)(?:\s*Answer)?[!.:]?\s*$|\s*(?:Your answer is|સાચો\s*જવાબ|ખોટો\s*જવાબ|सही\s*उत्तर|गलत\s*उत्तर|સાચું\s*!|ખોટું\s*!))/im;
   const BADGE_ONLY_RE = /^(?:[\d૦-૯०-९]{1,3}[.)]?|[⋮⠿☰≡⇅↕]+)$/;
+  const BADGE_CLASS_RE = /\b(?:badge|index|idx|num|step-?num|rank)\b/i;
   const HANDLE_ONLY_RE = /^[⋮⠿☰≡⇅↕]+$/;
+  const REORDER_NUM_LABEL_RE = /(?:^|[\s(\-:/])(?:phase|step|part|stage|level|tier|version|ver\.?|v|round|chapter|ch\.?|unit|module|section|sec\.?|article|art\.?|rule|grade|class|gen|generation|year|fig\.?|figure|no\.?|#|item|rank|priority|quarter|week|day|month|semester|sem\.?|term|act|scene|volume|vol\.?|book|type|group|batch|set|rev\.?|release|iteration|cycle|era|age|period|wave|sprint|floor|block|ward|zone|sector|track|lane|port|channel|tab|તબક્કો|ભાગ|અધ્યાય|કલમ|चरण|भाग|अध्याय|धारा)$/i;
   const BLOCK_CHILD_TAGS = new Set(['DIV', 'P', 'UL', 'OL', 'LI', 'TABLE', 'TBODY', 'THEAD', 'TR', 'TD', 'TH', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'BUTTON', 'H1', 'H2', 'H3']);
+  const SR_ONLY_SEL = '.sr-only, [class*="sr-only" i], [class*="visually-hidden" i]';
+  const SR_EXCLUDE_SEL = `svg, [aria-hidden="true"], [hidden], [role="status"], .feedback, [data-feedback], ${SR_ONLY_SEL}`;
+  const NON_LABEL_SEL = `button, ${SR_EXCLUDE_SEL}`;
+  const BLANK_BTN_RE = /^(?:(?:\(?[\d૦-૯०-९]+\)?[.)]?\s*)?_{2,}(?:\s*\(?[\d૦-૯०-९]+\)?)?|\[blank(?:\s*#?\s*[\d૦-૯०-९]+)?\]|\(blank(?:\s*#?\s*[\d૦-૯०-९]+)?\)|blank\s*#?\s*[\d૦-૯०-९]+)$/i;
+  const BLANK_ARIA_RE = /^(?:fill\s+)?blank(?:\s*#?\s*[\d૦-૯०-९]+)?$/i;
+  const BLANK_PLACEHOLDER_RE = /^(?:[?_…—–\-\s]*)$/;
+  const BLANK_INLINE_SRC = '(?:(?<![\\p{L}\\p{M}])_{2,}(?:\\s*\\(?[\\d૦-૯०-९]+\\)?|(?![\\p{L}\\p{M}_]))|\\[blank(?:\\s*#?\\s*[\\d૦-૯०-९]+)?\\]|\\(blank(?:\\s*#?\\s*[\\d૦-૯०-९]+)?\\))';
+  const BLANK_INLINE_RE = new RegExp(BLANK_INLINE_SRC, 'iu');
+  const BLANK_INLINE_GLOBAL_RE = new RegExp(BLANK_INLINE_SRC, 'giu');
+  const BLANK_STEM_RE = /(?:(?:\(?[\d૦-૯०-९]+\)?[.)]?\s*)?(?<![\p{L}\p{M}])_{2,}(?:\s*\(?[\d૦-૯०-९]+\)?|(?![\p{L}\p{M}_]))|\[blank(?:\s*#?\s*[\d૦-૯०-९]+)?\]|\(blank(?:\s*#?\s*[\d૦-૯०-९]+)?\))/giu;
+  const RESULT_PATH_RE = /\/results?(?:\/|$)/;
+  const RESULT_SUMMARY_RE = /(?:Time\s*Taken|Quiz\s*Complete)/i;
+  const RESULT_BODY_RE = /(?:\b\d{1,3}(?:\.\d+)?%|\bScore\b|\bCorrect\b|\bIncorrect\b|સાચા\s*જવાબ|ખોટા\s*જવાબ|સ્કોર|પરિણામ|सही\s*उत्तर|गलत\s*उत्तर|स्कोर|अंक|परिणाम)/i;
+  const HEADER_DEDICATED_SEL = '[data-question-progress], [data-question-counter], [data-quiz-header]';
+  const HIDDEN_DESCENDANT_SEL = '[hidden], [aria-hidden="true"], [style*="display:none"], [style*="display: none"]';
+  const ACTIVE_BG_STEPS = new Set(['asking', 'retrying', 'filling', 'checking']);
+  const isSendingText = (t) => /^Sending to /i.test(String(t || ''));
+  let cachedHeaderEl = null;
+  let lastBgStatusSeq = 0;
+  let lastBgStatusProgress = '';
+  let lastBgStatusStep = '';
 
   const getText = (el) => {
     if (!el) return '';
+    if (!el.firstElementChild) return el.textContent || '';
     return typeof el.innerText === 'string' ? el.innerText : (el.textContent || '');
   };
+  const getHeaderTextFast = (el) => {
+    if (!el) return '';
+    if (!el.firstElementChild || !el.querySelector(HIDDEN_DESCENDANT_SEL)) return el.textContent || '';
+    return getText(el);
+  };
   const cleanText = (s) => String(s || '').replace(/[\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+  const getVisibleTextNoSrOnly = (el, excludeButtons = true) => {
+    if (!el) return '';
+    if (!el.firstElementChild) return cleanText(el.textContent);
+    if (!el.querySelector(SR_ONLY_SEL)) return cleanText(getText(el));
+    const sel = excludeButtons ? NON_LABEL_SEL : SR_EXCLUDE_SEL;
+    const out = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const p = node.parentElement;
+        if (!p || p.closest(sel)) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    let n;
+    while ((n = walker.nextNode())) out.push(n.nodeValue);
+    return cleanText(out.join(' '));
+  };
   const isVisible = (el) => {
     if (!el || el.offsetParent === null) return false;
     return !el.closest || !el.closest('[aria-hidden="true"]');
   };
-  const btnLabel = (b) => P.stripTrailingIconText(getText(b));
+  const btnLabel = (b) => P.stripTrailingIconText(b && b.firstElementChild && b.querySelector(SR_ONLY_SEL) ? getVisibleTextNoSrOnly(b, false) : getText(b));
   const isTfOptions = (opts) => {
     if (opts.length !== 2) return false;
     const a = cleanText(opts[0]).normalize('NFC').toLowerCase();
@@ -122,16 +168,19 @@
   };
 
   const getVisibleCard = () => {
-    const cards = [...document.querySelectorAll('[data-quiz-question-card]')];
-    return cards.find(isVisible) || null;
+    const cards = document.querySelectorAll('[data-quiz-question-card]');
+    for (let i = 0; i < cards.length; i++) {
+      if (isVisible(cards[i])) return cards[i];
+    }
+    return null;
   };
 
   const getQuestionNumber = () => {
     const parseHeader = (el) => {
       if (!el) return null;
-      const ascii = P.toAsciiDigits(cleanText(getText(el)));
+      const ascii = P.toAsciiDigits(cleanText(getHeaderTextFast(el)));
       let m = ascii.match(/(?:Question|Q|પ્રશ્ન|प्रश्न)\s*[:.\-]?\s*(\d+)\s*(?:\/|of|માંથી|में\s*से)\s*(\d+)/i);
-      if (!m && el.matches && el.matches('[data-question-progress], [data-question-counter], [data-quiz-header]')) {
+      if (!m && el.matches && el.matches(HEADER_DEDICATED_SEL)) {
         const sanitized = ascii
           .replace(/\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/g, '')
           .replace(/(?:score|pts?|points?|સ્કોર|अंक)\s*[:=-]?\s*\d+\s*\/\s*\d+/gi, '');
@@ -141,9 +190,17 @@
       const current = Number(m[1]), total = Number(m[2]);
       return (current >= 1 && total >= current && total <= 200) ? { current, total } : null;
     };
-    const dedicated = [...document.querySelectorAll('[data-question-progress], [data-question-counter], [data-quiz-header]')].find(isVisible);
+    if (cachedHeaderEl && cachedHeaderEl.isConnected && isVisible(cachedHeaderEl)) {
+      const cachedHit = parseHeader(cachedHeaderEl);
+      if (cachedHit) return cachedHit;
+    }
+    cachedHeaderEl = null;
+    const dedicated = [...document.querySelectorAll(HEADER_DEDICATED_SEL)].find(isVisible);
     const hit = parseHeader(dedicated);
-    if (hit) return hit;
+    if (hit) {
+      cachedHeaderEl = dedicated;
+      return hit;
+    }
     const generic = [...document.querySelectorAll('header, [role="banner"]')].find(isVisible);
     return parseHeader(generic);
   };
@@ -153,7 +210,7 @@
     const walker = document.createTreeWalker(li, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         const p = node.parentElement;
-        if (!p || p.closest('svg, button, [aria-hidden="true"]')) return NodeFilter.FILTER_REJECT;
+        if (!p || p.closest(NON_LABEL_SEL)) return NodeFilter.FILTER_REJECT;
         const val = cleanText(node.nodeValue);
         if (!val || HANDLE_ONLY_RE.test(val)) return NodeFilter.FILTER_REJECT;
         if (p !== li && p.childNodes.length > 1 && HANDLE_ONLY_RE.test(cleanText(p.textContent))) return NodeFilter.FILTER_REJECT;
@@ -169,7 +226,6 @@
 
   const getReorderItemsClean = (liItems) => {
     const allParts = liItems.map(getReorderItemParts);
-    const BADGE_CLASS_RE = /\b(?:badge|index|idx|num|step-?num|rank)\b/i;
     const isExactPerm = (vals) => {
       if (vals.length !== liItems.length || vals.length < 2) return false;
       const seen = new Set();
@@ -181,13 +237,43 @@
       }
       return seen.size === liItems.length;
     };
-    const isNumContinue = (parts) => parts.length > 1 && (
-      (/^(?:st|nd|rd|th)\b/i.test(parts[1].val) && !/[.)]$/.test(parts[0].val)) ||
-      (/^\.\d+/.test(parts[1].val) && !/[.)]$/.test(parts[0].val)) ||
-      (/\.$/.test(parts[0].val) && /^\d/.test(parts[1].val))
-    );
-    const leadNums = allParts.map((parts, idx) => (parts.length > 1 && parts[0].parent !== liItems[idx] && !isNumContinue(parts) && BADGE_ONLY_RE.test(parts[0].val) ? P.toAsciiDigits(parts[0].val).replace(/[.)]$/, '') : ''));
-    const trailNums = allParts.map((parts, idx) => (parts.length > 1 && parts[parts.length - 1].parent !== liItems[idx] && BADGE_ONLY_RE.test(parts[parts.length - 1].val) ? P.toAsciiDigits(parts[parts.length - 1].val).replace(/[.)]$/, '') : ''));
+    const isLeadNumContinue = (parts, firstHasBadgeClass) => {
+      if (parts.length <= 1) return false;
+      const p0 = P.toAsciiDigits(parts[0].val);
+      const p1 = P.toAsciiDigits(parts[1].val);
+      const p2 = parts.length > 2 ? P.toAsciiDigits(parts[2].val) : '';
+      return (
+        (/^(?:st|nd|rd|th)\b/i.test(p1) && !/[.)]$/.test(p0)) ||
+        (/^[.,]\d+/.test(p1) && !/[.)]$/.test(p0)) ||
+        ((p1 === '.' || p1 === ',') && parts.length > 2 && /^\d/.test(p2) && !/[.)]$/.test(p0)) ||
+        (!firstHasBadgeClass && /\.$/.test(p0) && /^\d/.test(p1))
+      );
+    };
+    const isTrailNumContinue = (parts, lastHasBadgeClass) => {
+      if (parts.length < 2) return false;
+      const last = parts[parts.length - 1];
+      const prev = parts[parts.length - 2];
+      const prevVal = P.toAsciiDigits(prev.val);
+      const prevPrevVal = parts.length >= 3 ? P.toAsciiDigits(parts[parts.length - 3].val) : '';
+      if (/\d[.,]$/.test(prevVal)) return true;
+      if ((prevVal === '.' || prevVal === ',') && parts.length >= 3 && /\d$/.test(prevPrevVal)) return true;
+      if (!lastHasBadgeClass && /^\d+$/.test(P.toAsciiDigits(last.val)) && REORDER_NUM_LABEL_RE.test(prev.val)) return true;
+      return false;
+    };
+    const leadNums = allParts.map((parts, idx) => {
+      if (parts.length <= 1 || parts[0].parent === liItems[idx]) return '';
+      const cls = String(parts[0].parent.className || '');
+      if (isLeadNumContinue(parts, BADGE_CLASS_RE.test(cls)) || !BADGE_ONLY_RE.test(parts[0].val)) return '';
+      return P.toAsciiDigits(parts[0].val).replace(/[.)]$/, '');
+    });
+    const trailNums = allParts.map((parts, idx) => {
+      if (parts.length <= 1) return '';
+      const last = parts[parts.length - 1];
+      if (last.parent === liItems[idx]) return '';
+      const cls = String(last.parent.className || '');
+      if (isTrailNumContinue(parts, BADGE_CLASS_RE.test(cls)) || !BADGE_ONLY_RE.test(last.val)) return '';
+      return P.toAsciiDigits(last.val).replace(/[.)]$/, '');
+    });
     const origSet = new Set(allParts.map((ps) => cleanText(ps.map((p) => p.val).join(' '))));
     const strippedLeadSet = new Set(allParts.map((ps) => cleanText(ps.slice(1).map((p) => p.val).join(' '))));
     const strippedTrailSet = new Set(allParts.map((ps) => cleanText(ps.slice(0, -1).map((p) => p.val).join(' '))));
@@ -199,25 +285,34 @@
       if (textNodes.length > 1) {
         const first = textNodes[0];
         const firstCls = first.parent !== li ? String(first.parent.className || '') : '';
-        const firstIsBadge = !isNumContinue(textNodes) && (stripAllLead || (first.parent !== li && (BADGE_CLASS_RE.test(firstCls) || /[.)]$/.test(first.val))));
+        const firstHasBadgeClass = BADGE_CLASS_RE.test(firstCls);
+        const firstIsBadge = !isLeadNumContinue(textNodes, firstHasBadgeClass) && (stripAllLead || (first.parent !== li && (firstHasBadgeClass || /[.)]$/.test(first.val))));
         if (firstIsBadge && BADGE_ONLY_RE.test(first.val) && BADGE_ONLY_RE.test(cleanText(first.parent.textContent))) {
           textNodes.shift();
         } else {
           const last = textNodes[textNodes.length - 1];
           const lastCls = last.parent !== li ? String(last.parent.className || '') : '';
-          const lastIsBadge = last.parent !== li && (stripAllTrail || BADGE_CLASS_RE.test(lastCls));
+          const lastHasBadgeClass = BADGE_CLASS_RE.test(lastCls);
+          const lastIsBadge = last.parent !== li && !isTrailNumContinue(textNodes, lastHasBadgeClass) && (stripAllTrail || lastHasBadgeClass);
           if (lastIsBadge && BADGE_ONLY_RE.test(last.val) && BADGE_ONLY_RE.test(cleanText(last.parent.textContent))) {
             textNodes.pop();
           }
         }
       }
-      const noSpaceBefore = /^(?:[.,;:!?%)\]]|\.\d+|(?:st|nd|rd|th)\b)/i;
-      const joined = cleanText(textNodes.reduce((acc, x, i) => (
-        acc + (i && !(noSpaceBefore.test(x.val) && (x.val[0] !== '.' || /^\d+$/.test(textNodes[i - 1].val))) ? ' ' : '') + x.val
-      ), ''));
+      const noSpaceBefore = /^(?:[.,;:!?%)\]]|[.,]\d+|(?:st|nd|rd|th)\b)/i;
+      const joined = cleanText(textNodes.reduce((acc, x, i) => {
+        if (!i) return x.val;
+        const prev = textNodes[i - 1].val;
+        const prevPrev = i >= 2 ? textNodes[i - 2].val : '';
+        const xAscii = P.toAsciiDigits(x.val);
+        const glueRight = (noSpaceBefore.test(xAscii) && (xAscii[0] !== '.' || /^\d+$/.test(P.toAsciiDigits(prev))) && (xAscii[0] !== ',' || /^\d+$/.test(P.toAsciiDigits(prev))))
+          || ((prev === '.' || prev === ',') && /^\d+$/.test(P.toAsciiDigits(prevPrev)) && /^\d/.test(xAscii))
+          || (/^\d+\.$/.test(P.toAsciiDigits(prev)) && /^\d/.test(xAscii));
+        return acc + (glueRight ? '' : ' ') + x.val;
+      }, ''));
       if (joined) return joined;
       const clone = li.cloneNode(true);
-      clone.querySelectorAll('svg, button, [aria-hidden="true"]').forEach((el) => el.remove());
+      clone.querySelectorAll(NON_LABEL_SEL).forEach((el) => el.remove());
       return cleanText(clone.textContent || '');
     });
   };
@@ -228,7 +323,7 @@
     const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         const p = node.parentElement;
-        if (!p || p.closest('svg, [role="status"], .feedback, [data-feedback], [aria-hidden="true"]')) {
+        if (!p || p.closest(SR_EXCLUDE_SEL)) {
           return NodeFilter.FILTER_REJECT;
         }
         const btn = p.closest('button');
@@ -239,7 +334,7 @@
     let n;
     while ((n = walker.nextNode())) {
       const p = n.parentElement;
-      const block = p ? p.closest('div, p, h1, h2, h3, li, section, header, footer') : card;
+      const block = p ? p.closest('div, p, h1, h2, h3, h4, h5, h6, li, tr, td, th, section, header, footer') : card;
       if (out.length && block !== lastBlock) out.push('\n');
       else if (out.length) out.push(' ');
       lastBlock = block;
@@ -256,7 +351,7 @@
       const walker = document.createTreeWalker(cur, NodeFilter.SHOW_TEXT, {
         acceptNode(node) {
           const p = node.parentElement;
-          if (!p || p.closest('button, svg, [aria-hidden="true"]')) return NodeFilter.FILTER_REJECT;
+          if (!p || p.closest(NON_LABEL_SEL)) return NodeFilter.FILTER_REJECT;
           return NodeFilter.FILTER_ACCEPT;
         }
       });
@@ -276,56 +371,123 @@
     return false;
   };
 
-  const SR_ONLY_SEL = '.sr-only, [class*="sr-only" i], [class*="visually-hidden" i]';
   const pairMatchRowsByY = (dropButtons, card) => {
     // Batch cheap DOM/text checks BEFORE layout/style/innerText reads!
     const rawCands = [];
     const styleCache = new Map();
+    const dirCache = new Map();
     const STACK_TAGS = new Set(['DIV', 'P', 'LABEL', 'TD', 'TH', 'SPAN', 'LI', 'DT', 'DD']);
-    const isRtl = getComputedStyle(card).direction === 'rtl';
-    const nodes = card.querySelectorAll('div, span, p, label, td, th, li, dt, dd');
-    for (let i = 0; i < nodes.length; i++) {
-      const el = nodes[i];
-      if (hasBlockChild(el)) continue;
-      if (el.closest(`button, svg, h1, h2, h3, header, [data-question-progress], [data-question-counter], [data-quiz-header], [role="status"], .feedback, [data-feedback], [aria-hidden="true"], ${SR_ONLY_SEL}`)) continue;
-      const tc = cleanText(el.textContent);
-      if (!tc || INSTRUCTION_RE.test(tc)) continue;
-      const p = el.parentElement;
-      const needStack = p && p !== card && !p.closest('button, h1, h2, h3') && STACK_TAGS.has(p.tagName)
-        && !hasBlockChild(p) && cleanText(p.textContent) !== tc;
-      rawCands.push({ el, p, tc, needStack });
-    }
-    const filtered = rawCands.filter(({ el, p, needStack }) => {
-      if (!isVisible(el)) return false;
-      if (!needStack) return true;
-      let ps = styleCache.get(p);
-      if (!ps) styleCache.set(p, (ps = getComputedStyle(p)));
-      return ((ps.display === 'flex' || ps.display === 'inline-flex') && ps.flexDirection.startsWith('column')) || ps.display === 'grid' || ps.display === 'inline-grid';
-    });
-    const innerOnly = filtered.filter((c, i) => !c.el.firstElementChild || !filtered.some((other, j) => i !== j && c.el.contains(other.el) && (other.tc === c.tc || other.needStack)));
-    const uniqueCandidates = innerOnly
-      .map(({ el, tc }) => ({ el, text: !el.firstElementChild ? tc : cleanText(getText(el)), r: el.getBoundingClientRect() }))
-      .filter((c) => c.text && !INSTRUCTION_RE.test(c.text));
+    const getIsRtl = (dropBtn) => {
+      const container = dropBtn.parentElement || card;
+      if (dirCache.has(container)) return dirCache.get(container);
+      const rtl = getComputedStyle(container).direction === 'rtl' || getComputedStyle(card).direction === 'rtl';
+      dirCache.set(container, rtl);
+      return rtl;
+    };
 
     const dropInfos = dropButtons.map((db, idx) => {
       const dr = db.getBoundingClientRect();
-      return { idx, dr, dy: dr.top + dr.height / 2 };
-    }).sort((a, b) => a.dy - b.dy);
+      return { idx, dr, dy: dr.top + dr.height / 2, isRtl: getIsRtl(db) };
+    }).filter((d) => d.dr.width > 0 && d.dr.height > 0).sort((a, b) => a.dy - b.dy);
+    if (!dropInfos.length) return new Array(dropButtons.length).fill('');
+
     let minPitch = Infinity;
     for (let i = 1; i < dropInfos.length; i++) {
       const pitch = dropInfos[i].dy - dropInfos[i - 1].dy;
       if (pitch > 8 && pitch < minPitch) minPitch = pitch;
     }
 
+    const isMultiRowStack = (parentEl) => {
+      if (styleCache.has(parentEl)) return styleCache.get(parentEl);
+      const ps = getComputedStyle(parentEl);
+      const isStackLayout = ((ps.display === 'flex' || ps.display === 'inline-flex') && ps.flexDirection.startsWith('column'))
+        || ps.display === 'grid' || ps.display === 'inline-grid';
+      if (!isStackLayout) {
+        styleCache.set(parentEl, false);
+        return false;
+      }
+      // Only split a flex-column/grid container when it actually spans multiple drop rows
+      // (keeps a single stacked cell like "Water" + "H2O" intact as one row label!)
+      const pr = parentEl.getBoundingClientRect();
+      let covered = 0;
+      for (let i = 0; i < dropInfos.length; i++) {
+        if (dropInfos[i].dy >= pr.top - 12 && dropInfos[i].dy <= pr.bottom + 12) covered++;
+      }
+      const multi = covered > 1 || (Number.isFinite(minPitch) && pr.height > minPitch * 1.4);
+      styleCache.set(parentEl, multi);
+      return multi;
+    };
+
+    const singleRowBoxCache = new Map();
+    const isSingleRowCell = (el) => {
+      if (singleRowBoxCache.has(el)) return singleRowBoxCache.get(el);
+      if (el === card || el.querySelector(`button, h1, h2, h3, header, ${HEADER_DEDICATED_SEL}`)) {
+        singleRowBoxCache.set(el, false);
+        return false;
+      }
+      const er = el.getBoundingClientRect();
+      if (er.width === 0 || er.height === 0) {
+        singleRowBoxCache.set(el, false);
+        return false;
+      }
+      let covered = 0;
+      let minDropH = Infinity;
+      for (let i = 0; i < dropInfos.length; i++) {
+        const d = dropInfos[i];
+        if (d.dr.height < minDropH) minDropH = d.dr.height;
+        if (d.dy >= er.top - 12 && d.dy <= er.bottom + 12) covered++;
+      }
+      const maxH = Number.isFinite(minPitch) ? Math.min(minPitch * 1.15, Math.max(88, minDropH * 2.2)) : Math.max(88, minDropH * 2.2);
+      const ok = covered === 1 && er.height <= maxH;
+      singleRowBoxCache.set(el, ok);
+      return ok;
+    };
+
+    const nodes = card.querySelectorAll('div, span, p, label, td, th, li, dt, dd');
+    const candExcludeSel = `button, h1, h2, h3, header, ${HEADER_DEDICATED_SEL}, ${SR_EXCLUDE_SEL}`;
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i];
+      if (el.closest(candExcludeSel)) continue;
+      if (hasBlockChild(el)) {
+        // Keep a single-row stacked block cell (e.g. <div>Water</div><div>H2O</div>) intact!
+        if (!isVisible(el) || !isSingleRowCell(el)) continue;
+        const tcBlock = getVisibleTextNoSrOnly(el);
+        if (!tcBlock || INSTRUCTION_RE.test(tcBlock)) continue;
+        rawCands.push({ el, p: el.parentElement, tc: tcBlock, needStack: false, isBlockCell: true });
+        continue;
+      }
+      const tc = getVisibleTextNoSrOnly(el);
+      if (!tc || INSTRUCTION_RE.test(tc)) continue;
+      const p = el.parentElement;
+      const needStack = p && p !== card && !p.closest('button, h1, h2, h3') && STACK_TAGS.has(p.tagName)
+        && !hasBlockChild(p) && getVisibleTextNoSrOnly(p) !== tc;
+      rawCands.push({ el, p, tc, needStack, isBlockCell: false });
+    }
+    const filtered = rawCands.filter(({ el, p, needStack, isBlockCell }) => {
+      if (!isBlockCell && !isVisible(el)) return false;
+      if (!needStack) return true;
+      return isMultiRowStack(p);
+    });
+    const blockCells = filtered.filter((c) => c.isBlockCell);
+    const innerOnly = filtered.filter((c, i) => {
+      // If a single-row stacked block cell wraps this element (and isn't identical text), prefer the full block cell!
+      if (!c.isBlockCell && blockCells.some((bc) => bc.el !== c.el && bc.el.contains(c.el))) return false;
+      if (c.isBlockCell && blockCells.some((bc) => bc.el !== c.el && bc.el.contains(c.el))) return false;
+      return !c.el.firstElementChild || !filtered.some((other, j) => i !== j && !other.isBlockCell && c.el.contains(other.el) && (other.tc === c.tc || other.needStack));
+    });
+    const uniqueCandidates = innerOnly
+      .map(({ el, tc }) => ({ el, text: tc, r: el.getBoundingClientRect() }))
+      .filter((c) => c.text && c.r.width > 0 && c.r.height > 0 && !INSTRUCTION_RE.test(c.text));
+
     const pairs = [];
     for (const d of dropInfos) {
       for (const c of uniqueCandidates) {
         const er = c.r;
-        if (isRtl ? er.left < d.dr.right - 8 : er.right > d.dr.left + 8) continue;
+        if (d.isRtl ? er.left < d.dr.right - 8 : er.right > d.dr.left + 8) continue;
         const baseMax = Math.max(48, Math.max(d.dr.height, er.height) * 1.15);
         const maxDist = Number.isFinite(minPitch) ? Math.min(baseMax, Math.max(24, minPitch * 0.65)) : baseMax;
         const dist = Math.abs((er.top + er.height / 2) - d.dy);
-        const gap = isRtl ? Math.max(0, er.left - d.dr.right) : Math.max(0, d.dr.left - er.right);
+        const gap = d.isRtl ? Math.max(0, er.left - d.dr.right) : Math.max(0, d.dr.left - er.right);
         if (dist <= maxDist) pairs.push({ dIdx: d.idx, c, dist, gap });
       }
     }
@@ -343,8 +505,18 @@
     return result;
   };
 
-  const isBlankBtn = (lbl) => P.BLANK_TOKEN_RE.test(lbl)
-    || /^(?:(?:\(?[\d૦-૯०-९]+\)?[.)]?\s*)?_{2,}(?:\s*[\d૦-૯०-९]+)?|\[blank\]|\(blank\)|blank\s*[\d૦-૯०-९]+)$/i.test(lbl);
+  const isBlankBtn = (lbl, btn) => {
+    if (P.BLANK_TOKEN_RE.test(lbl) || BLANK_BTN_RE.test(lbl)) return true;
+    if (btn && BLANK_PLACEHOLDER_RE.test(lbl)) {
+      const aria = cleanText(btn.getAttribute('aria-label') || '');
+      if (aria && BLANK_ARIA_RE.test(aria)) return true;
+    }
+    return false;
+  };
+  const countSafeInlineBlanks = (text) => {
+    const matches = String(text || '').match(BLANK_INLINE_GLOBAL_RE);
+    return matches ? matches.length : 0;
+  };
 
   const extractQuestion = (card, prefetchedQNum) => {
     if (!card) return null;
@@ -360,16 +532,17 @@
 
     if (buttons.some((b) => P.NEXT_RE.test(cachedLabel(b)))) return null;
     if (!buttons.some((b) => P.SUBMIT_RE.test(cachedLabel(b)))) return null;
-    const feedbackBanner = [...card.querySelectorAll('[role="status"], .feedback, [data-feedback]')].some(
-      (el) => isVisible(el) && FEEDBACK_RE.test(getText(el))
-    );
+    const feedbackBanner = [...card.querySelectorAll('[role="status"], .feedback, [data-feedback]')].some((el) => {
+      if (!FEEDBACK_RE.test(el.textContent || '')) return false;
+      return isVisible(el) && FEEDBACK_RE.test(getText(el));
+    });
     if (feedbackBanner) return null;
     const rawText = getText(card);
     if (CHECKING_RE.test(rawText)) return null;
 
     const liItems = [...card.querySelectorAll('li[data-item-id]')].filter(isVisible);
     const dropButtons = buttons.filter((b) => P.DROP_RE.test(cachedLabel(b)));
-    const blankButtons = buttons.filter((b) => isBlankBtn(cachedLabel(b)));
+    const blankButtons = buttons.filter((b) => isBlankBtn(cachedLabel(b), b));
     const draggables = buttons.filter((b) => b.getAttribute('draggable') === 'true');
 
     const isReorder = liItems.length > 0;
@@ -379,7 +552,7 @@
     );
     const isFill = !isReorder && !isMatch && (
       blankButtons.length > 0 ||
-      (draggables.length > 0 && (/___/.test(rawText) || /(?:Select a word|tap the blank|ખાલી જગ્યા|रिक्त स्थान)/i.test(rawText)))
+      (draggables.length > 0 && (BLANK_INLINE_RE.test(rawText) || /(?:Select a word|tap the blank|ખાલી જગ્યા|रिक्त स्थान)/i.test(rawText)))
     );
 
     const GENERIC_HEADING_RE = /^(?:(?:question|q\.?|#)\s*[\d૦-૯०-९]+(?:\s*(?:\/|of)\s*[\d૦-૯०-९]+)?\s*[:.\-]?|multiple\s*choice|single\s*choice|true\s*(?:\/|or)\s*false|match(?:\s+the\s+following|\s+columns|\s+pairs)?|reorder(?:\s+the\s+steps|\s+in\s+order)?|arrange\s+in\s+order|put\s+in\s+order|complete\s+the\s+sentence|choose\s+the\s+correct\s+(?:answer|option)|select\s+the\s+correct\s+(?:answer|option)|fill\s+in\s+the\s+blanks?|પ્રશ્ન\s*[\d૦-૯०-९]+(?:\s*(?:\/|માંથી)\s*[\d૦-૯०-९]+)?\s*[:.\-]?|જોડકાં\s*જોડો|ખાલી\s*જગ્યા\s*પૂરો|ક્રમમાં\s*ગોઠવો|યોગ્ય\s*ક્રમમાં\s*ગોઠવો|જવાબ\s*પસંદ\s*કરો|प्रश्न\s*[\d૦-૯०-९]+(?:\s*(?:\/|में से)\s*[\d૦-૯०-९]+)?\s*[:.\-]?|सही\s*जोड़ी\s*मिलाएं|रिक्त\s*स्थान\s*भरें|सही\s*उत्तर\s*चुनें|क्रम\s*में\s*लगाएं)$/i;
@@ -429,24 +602,25 @@
       }
       const poolButtons = draggables.length
         ? draggables
-        : buttons.filter((b) => !P.SUBMIT_RE.test(cachedLabel(b)) && !P.DROP_RE.test(cachedLabel(b)) && !isBlankBtn(cachedLabel(b)) && !isUtilityBtn(b, cachedLabel(b)));
-      options = poolButtons.map((b) => cleanText(cachedLabel(b)));
+        : buttons.filter((b) => !P.SUBMIT_RE.test(cachedLabel(b)) && !P.DROP_RE.test(cachedLabel(b)) && !isBlankBtn(cachedLabel(b), b) && !isUtilityBtn(b, cachedLabel(b)));
+      options = poolButtons.map((b) => cleanText(cachedLabel(b))).filter(Boolean);
       question = getVisibleStemHeading() || firstStemLine();
     } else if (isFill) {
       type = 'Fill in the blank';
       const poolButtons = draggables.length
         ? draggables
-        : buttons.filter((b) => !P.SUBMIT_RE.test(cachedLabel(b)) && !P.DROP_RE.test(cachedLabel(b)) && !isBlankBtn(cachedLabel(b)) && !isUtilityBtn(b, cachedLabel(b)));
-      options = poolButtons.map((b) => cleanText(cachedLabel(b)));
+        : buttons.filter((b) => !P.SUBMIT_RE.test(cachedLabel(b)) && !P.DROP_RE.test(cachedLabel(b)) && !isBlankBtn(cachedLabel(b), b) && !isUtilityBtn(b, cachedLabel(b)));
+      options = poolButtons.map((b) => cleanText(cachedLabel(b))).filter(Boolean);
       const poolSet = new Set([...poolButtons, ...buttons.filter((b) => P.SUBMIT_RE.test(cachedLabel(b)) || isUtilityBtn(b, cachedLabel(b)))]);
       const fullFillQ = getCardQuestionText(card, poolSet);
       const splitFillQ = fullFillQ.split(CONTROLS_SPLIT_RE)[0] || '';
-      const rawQ = /_{2,}|\[blank\]|\(blank\)/i.test(splitFillQ) ? splitFillQ : (fullFillQ || textBeforeControls);
+      const rawQ = BLANK_INLINE_RE.test(splitFillQ) ? splitFillQ : (fullFillQ || textBeforeControls);
       question = cleanText(rawQ.replace(/\n+/g, ' ')) || cleanText(textBeforeControls.replace(/\n+/g, ' '));
-      expectedBlankCount = blankButtons.length ? Math.max(blankButtons.length, P.countBlanksInQuestion({ question })) : P.countBlanksInQuestion({ question });
+      const inlineBlanks = countSafeInlineBlanks(question);
+      expectedBlankCount = blankButtons.length ? Math.max(blankButtons.length, inlineBlanks) : Math.max(1, inlineBlanks);
     } else {
-      const optButtons = buttons.filter((b) => !P.SUBMIT_RE.test(cachedLabel(b)) && !P.DROP_RE.test(cachedLabel(b)) && !isBlankBtn(cachedLabel(b)) && !isUtilityBtn(b, cachedLabel(b)));
-      options = optButtons.map((b) => cleanText(cachedLabel(b)));
+      const optButtons = buttons.filter((b) => !P.SUBMIT_RE.test(cachedLabel(b)) && !P.DROP_RE.test(cachedLabel(b)) && !isBlankBtn(cachedLabel(b), b) && !isUtilityBtn(b, cachedLabel(b)));
+      options = optButtons.map((b) => cleanText(cachedLabel(b))).filter(Boolean);
       type = isTfOptions(options) ? 'True/False' : 'Multiple choice';
       const stemH = getVisibleStemHeading();
       if (stemH) {
@@ -471,6 +645,7 @@
     // A partial drag changes the DOM order. Keep numbers tied to the prompt
     // already copied or sent, but only while every ID still has its original label.
     if (type === 'Reorder' && currentQuestion?.type === 'Reorder' &&
+        Array.isArray(currentQuestion.itemIds) &&
         currentQuestion.questionNumber?.current === qNum?.current &&
         currentQuestion.questionNumber?.total === qNum?.total &&
         currentQuestion.itemIds.length === itemIds.length) {
@@ -678,52 +853,75 @@
     root.setAttribute('role', 'region');
     root.setAttribute('aria-label', 'G3Q AI Bridge');
 
-    root.innerHTML = `
-      <div class="hud-header" id="hudToggle" role="button" tabindex="0" aria-expanded="${!hudCollapsed}" aria-controls="hudBody" title="Expand/collapse HUD">
-        <span class="dot" aria-hidden="true"></span>
-        <span class="step-label" id="hudStep" role="status" aria-live="polite">Idle</span>
-        <span class="pill-meta" id="hudPillMeta"></span>
-        <span class="timer" id="hudTimer" aria-hidden="true"></span>
-        <span class="chevron" aria-hidden="true">▾</span>
-      </div>
-      <div class="hud-body" id="hudBody">
-        <div class="meta-row">
-          <span class="chip progress" id="hudProgress"></span>
-          <span class="chip qtype" id="hudQType"></span>
-          <span class="subtext" id="hudSubtext"></span>
-        </div>
-        <div class="timing-row" id="hudTiming"></div>
-        <div class="error-box" id="hudErrorBox" hidden>
-          <p class="error-text" id="hudErrorText" role="alert" aria-atomic="true"></p>
-          <button class="btn btn-retry" id="hudRetryBtn" type="button" aria-label="Retry current question">↻ Retry</button>
-        </div>
-        <div class="controls">
-          <button class="btn btn-toggle" id="hudAutoBtn" type="button" aria-label="Start or pause G3Q Auto" aria-pressed="${!!settings.enabled}">Start</button>
-          <button class="btn btn-copy" id="hudCopyBtn" type="button" aria-label="Copy quiz prompt" aria-keyshortcuts="Alt+Shift+C" title="Copy prompt (Alt+Shift+C)">Copy</button>
-          <button class="btn btn-fill" id="hudFillBtn" type="button" aria-label="Fill answer from clipboard" aria-keyshortcuts="Alt+Shift+F" title="Fill answer from clipboard (Alt+Shift+F)">Fill</button>
-        </div>
-      </div>
-    `;
+    const makeEl = (tag, attrs, text) => {
+      const node = document.createElement(tag);
+      if (attrs) {
+        for (const [k, v] of Object.entries(attrs)) {
+          if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+        }
+      }
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+
+    const toggle = makeEl('div', {
+      class: 'hud-header',
+      id: 'hudToggle',
+      role: 'button',
+      tabindex: '0',
+      'aria-expanded': String(!hudCollapsed),
+      'aria-controls': 'hudBody',
+      title: 'Expand/collapse HUD'
+    });
+    const dot = makeEl('span', { class: 'dot', 'aria-hidden': 'true' });
+    const step = makeEl('span', { class: 'step-label', id: 'hudStep', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, 'Idle');
+    const pillMeta = makeEl('span', { class: 'pill-meta', id: 'hudPillMeta' });
+    const timer = makeEl('span', { class: 'timer', id: 'hudTimer', 'aria-hidden': 'true' });
+    const chevron = makeEl('span', { class: 'chevron', 'aria-hidden': 'true' }, '▾');
+    toggle.append(dot, step, pillMeta, timer, chevron);
+
+    const body = makeEl('div', { class: 'hud-body', id: 'hudBody' });
+    const metaRow = makeEl('div', { class: 'meta-row' });
+    const progress = makeEl('span', { class: 'chip progress', id: 'hudProgress' });
+    const qType = makeEl('span', { class: 'chip qtype', id: 'hudQType' });
+    const subtext = makeEl('span', { class: 'subtext', id: 'hudSubtext' });
+    metaRow.append(progress, qType, subtext);
+
+    const timing = makeEl('div', { class: 'timing-row', id: 'hudTiming' });
+
+    const errorBox = makeEl('div', { class: 'error-box', id: 'hudErrorBox', hidden: '' });
+    const errorText = makeEl('p', { class: 'error-text', id: 'hudErrorText', role: 'alert', 'aria-atomic': 'true' });
+    const retryBtn = makeEl('button', { class: 'btn btn-retry', id: 'hudRetryBtn', type: 'button', 'aria-label': 'Retry current question' }, '↻ Retry');
+    errorBox.append(errorText, retryBtn);
+
+    const controls = makeEl('div', { class: 'controls' });
+    const autoBtn = makeEl('button', { class: 'btn btn-toggle', id: 'hudAutoBtn', type: 'button', 'aria-label': 'Start or pause G3Q Auto', 'aria-pressed': String(!!settings.enabled) }, 'Start');
+    const copyBtn = makeEl('button', { class: 'btn btn-copy', id: 'hudCopyBtn', type: 'button', 'aria-label': 'Copy quiz prompt', 'aria-keyshortcuts': 'Alt+Shift+C', title: 'Copy prompt (Alt+Shift+C)' }, 'Copy');
+    const fillBtn = makeEl('button', { class: 'btn btn-fill', id: 'hudFillBtn', type: 'button', 'aria-label': 'Fill answer from clipboard', 'aria-keyshortcuts': 'Alt+Shift+F', title: 'Fill answer from clipboard (Alt+Shift+F)' }, 'Fill');
+    controls.append(autoBtn, copyBtn, fillBtn);
+
+    body.append(metaRow, timing, errorBox, controls);
+    root.append(toggle, body);
 
     shadow.append(style, root);
     document.body.appendChild(hudHost);
 
     hudRefs = {
       root,
-      toggle: shadow.getElementById('hudToggle'),
-      step: shadow.getElementById('hudStep'),
-      pillMeta: shadow.getElementById('hudPillMeta'),
-      timer: shadow.getElementById('hudTimer'),
-      progress: shadow.getElementById('hudProgress'),
-      qType: shadow.getElementById('hudQType'),
-      subtext: shadow.getElementById('hudSubtext'),
-      timing: shadow.getElementById('hudTiming'),
-      errorBox: shadow.getElementById('hudErrorBox'),
-      errorText: shadow.getElementById('hudErrorText'),
-      retryBtn: shadow.getElementById('hudRetryBtn'),
-      autoBtn: shadow.getElementById('hudAutoBtn'),
-      copyBtn: shadow.getElementById('hudCopyBtn'),
-      fillBtn: shadow.getElementById('hudFillBtn')
+      toggle,
+      step,
+      pillMeta,
+      timer,
+      progress,
+      qType,
+      subtext,
+      timing,
+      errorBox,
+      errorText,
+      retryBtn,
+      autoBtn,
+      copyBtn,
+      fillBtn
     };
 
     const toggleCollapse = () => {
@@ -739,7 +937,9 @@
       hudCollapsed = !hudCollapsed;
       hudRefs.root.dataset.collapsed = String(hudCollapsed);
       hudRefs.toggle.setAttribute('aria-expanded', String(!hudCollapsed));
-      try { chrome.storage.local.set({ g3qHudCollapsed: hudCollapsed }); } catch {}
+      if (!tornDown) {
+        try { chrome.storage.local.set({ g3qHudCollapsed: hudCollapsed }); } catch {}
+      }
     };
     hudRefs.toggle.addEventListener('click', toggleCollapse);
     hudRefs.toggle.addEventListener('keydown', (e) => {
@@ -779,7 +979,7 @@
     if (isWorking) {
       hudRefs.timer.classList.remove('is-last');
       const tick = () => {
-        if (hudRefs && !document.hidden) setHudText(hudRefs.timer, formatDuration(Date.now() - statusObj.startedAt));
+        if (!tornDown && hudRefs && !document.hidden) setHudText(hudRefs.timer, formatDuration(Date.now() - statusObj.startedAt));
       };
       tick();
       timerInterval = setInterval(tick, 250);
@@ -814,9 +1014,14 @@
       const tParts = [];
       if (typeof s.aiMs === 'number' && s.aiMs >= 0) tParts.push(`AI ${formatDuration(s.aiMs)}`);
       if (typeof s.fillMs === 'number' && s.fillMs >= 0) tParts.push(`Fill ${formatDuration(s.fillMs)}`);
-      if (!tParts.length && typeof s.lastTotalMs === 'number' && s.lastTotalMs >= 0 && s.step === 'idle') tParts.push(`Last ${formatDuration(s.lastTotalMs)}`);
+      if (!tParts.length && typeof s.lastTotalMs === 'number' && s.lastTotalMs >= 0 && (s.step === 'idle' || s.step === 'done')) tParts.push(`Last ${formatDuration(s.lastTotalMs)}`);
       if (s.qDone > 0 && typeof s.avgMs === 'number' && s.avgMs >= 0) tParts.push(`Avg ${formatDuration(s.avgMs)}`);
       setHudText(hudRefs.timing, tParts.join(' · '));
+      const tipParts = [];
+      if (typeof s.lastTotalMs === 'number' && s.lastTotalMs >= 0) tipParts.push(`Last: ${formatDuration(s.lastTotalMs)}`);
+      if (s.qDone > 0) tipParts.push(`${s.qDone} done`);
+      const timingTitle = tipParts.join(' · ');
+      if (hudRefs.timing.title !== timingTitle) hudRefs.timing.title = timingTitle;
     }
 
     const hasError = s.step === 'error';
@@ -913,6 +1118,7 @@
   };
 
   const copyCurrentPrompt = async (notifyBg) => {
+    if (tornDown) return null;
     const card = getVisibleCard();
     const q = extractQuestion(card);
     if (!q) {
@@ -941,6 +1147,7 @@
   let settingsReady = false;
   let copyGen = 0;
   let lastCardEl = null;
+  let lastResultPath = '';
 
   const getFillStabilityKey = (q) => {
     if (!q) return '';
@@ -948,42 +1155,63 @@
       return `Match::${q.rows.map((r) => P.norm(r)).join('|')}`;
     }
     if (q.type === 'Fill in the blank') {
-      return `Fill::${P.norm(String(q.question || '').replace(/(?:\(?[\d૦-૯०-९]+\)?[.)]?\s*)?_{2,}(?:\s*[\d૦-૯०-९]+)?|\[blank\]|\(blank\)/gi, 'BLANK'))}`;
+      return `Fill::${P.norm(String(q.question || '').replace(BLANK_STEM_RE, 'BLANK'))}`;
     }
     return '';
   };
 
-  const getStemKey = (q) => P.norm(String(q?.question || '').replace(/(?:\(?[\d૦-૯०-९]+\)?[.)]?\s*)?_{2,}(?:\s*[\d૦-૯०-९]+)?|\[blank\]|\(blank\)/gi, 'BLANK'));
+  const getStemKey = (q) => P.norm(String(q?.question || '').replace(BLANK_STEM_RE, 'BLANK'));
+
+  const hasAdvancedBgStatus = (progress) => {
+    if (!ACTIVE_BG_STEPS.has(statusObj.step) || isSendingText(statusObj.text)) return false;
+    if (progress && statusObj.progress && progress !== statusObj.progress) return false;
+    return lastBgStatusSeq > 0 && lastBgStatusStep === statusObj.step
+      && (!progress || !lastBgStatusProgress || lastBgStatusProgress === progress);
+  };
 
   const checkForNewQuestion = (forceNotify = false) => {
     if (tornDown) return;
     if (!forceNotify && !settingsReady) return;
-    if (lastSignature === 'RESULT_PAGE' && !document.querySelector('[data-quiz-question-card]')) return;
+    if (lastSignature === 'RESULT_PAGE') {
+      const hasAnyCard = !!document.querySelector('[data-quiz-question-card]');
+      if (!hasAnyCard) {
+        if (lastResultPath && location.pathname !== lastResultPath && !RESULT_PATH_RE.test(location.pathname)) {
+          lastSignature = '';
+          lastResultPath = '';
+          cachedHeaderEl = null;
+          updateStatus({ step: 'idle', text: settings.enabled ? 'Watching questions…' : 'Ready (click Start)', error: '', progress: '', qType: '', startedAt: null, frozenMs: null });
+        }
+        return;
+      }
+    }
     const card = getVisibleCard();
     if (!card) {
       if (lastSignature === 'RESULT_PAGE') return;
       // Result-page early exit: read document.body text ONCE (avoids double layout flush!)
-      let isResultPage = /\/results?(?:\/|$)/.test(location.pathname);
+      let isResultPage = RESULT_PATH_RE.test(location.pathname);
       if (!isResultPage && (lastQKey || lastSignature)) {
         const bodyText = getText(document.body);
-        isResultPage = (P.RESULT_RE.test(bodyText) || /(?:Time\s*Taken|Quiz\s*Complete)/i.test(bodyText))
-          && /(?:\b\d{1,3}(?:\.\d+)?%|\bScore\b|\bCorrect\b|\bIncorrect\b|સાચા\s*જવાબ|ખોટા\s*જવાબ|સ્કોર|પરિણામ|सही\s*उत्तर|गलत\s*उत्तर|स्कोर|अंक|परिणाम)/i.test(bodyText);
+        isResultPage = (P.RESULT_RE.test(bodyText) || RESULT_SUMMARY_RE.test(bodyText)) && RESULT_BODY_RE.test(bodyText);
       }
       if (isResultPage) {
         const frozenMs = statusObj.startedAt ? Date.now() - statusObj.startedAt : statusObj.frozenMs;
         lastSignature = 'RESULT_PAGE';
+        lastResultPath = location.pathname;
         lastQKey = '';
         lastFillKey = '';
         lastCardEl = null;
+        cachedHeaderEl = null;
         currentQuestion = null;
         updateStatus({ step: 'done', text: 'Quiz complete!', error: '', startedAt: null, frozenMs });
         safeSend({ type: 'QUIZ_RESULT_PAGE', frozenMs });
       } else if (lastQKey || lastSignature) {
         // Left a quiz mid-way back to lobby/loading screen — reset so Q1 of next quiz runs!
         lastSignature = '';
+        lastResultPath = '';
         lastQKey = '';
         lastFillKey = '';
         lastCardEl = null;
+        cachedHeaderEl = null;
         currentQuestion = null;
         if (statusObj.step !== 'idle' && statusObj.step !== 'done') {
           updateStatus({ step: 'idle', text: settings.enabled ? 'Watching questions…' : 'Ready (click Start)', error: '', progress: '', qType: '', startedAt: null, frozenMs: null });
@@ -1023,6 +1251,7 @@
     }
 
     lastSignature = q.signature;
+    lastResultPath = '';
     lastQKey = curQKey;
     lastFillKey = curFillKey;
     lastCardEl = card;
@@ -1030,21 +1259,25 @@
     const progress = curQKey ? `Q${curQKey}` : '';
 
     // Dispatch NEW_QUESTION immediately ahead of Shadow DOM HUD paint for ~1-15ms faster IPC!
+    const bgSeqBefore = lastBgStatusSeq;
     safeSend({ type: 'NEW_QUESTION', question: q, copied: false });
 
     const isAutoActive = settings.enabled && settings.mode === 'auto-chatgpt' && settings.provider !== 'clipboard';
     if (isAutoActive) {
-      updateStatus({
-        step: 'asking',
-        text: `Sending to ${activeAiName()}…`,
-        error: '',
-        progress,
-        qType: q.type,
-        startedAt: Date.now(),
-        frozenMs: null,
-        aiMs: null,
-        fillMs: null
-      });
+      // Never overwrite an active background step (e.g. "Waiting for ChatGPT…") that already arrived for this question!
+      if (lastBgStatusSeq === bgSeqBefore && !hasAdvancedBgStatus(progress)) {
+        updateStatus({
+          step: 'asking',
+          text: `Sending to ${activeAiName()}…`,
+          error: '',
+          progress,
+          qType: q.type,
+          startedAt: Date.now(),
+          frozenMs: null,
+          aiMs: null,
+          fillMs: null
+        });
+      }
     } else if (settings.autoCopy) {
       updateStatus({
         step: 'copying',
@@ -1082,6 +1315,7 @@
 
   const onMessage = (msg, sender, sendResponse) => {
     if (tornDown) return;
+    if (!msg || typeof msg !== 'object') return;
     if (sender && sender.id && chrome.runtime?.id && sender.id !== chrome.runtime.id) return;
     if (msg.type === 'SETTINGS_UPDATED') {
       const wasEnabled = settings.enabled;
@@ -1093,9 +1327,11 @@
       settings = { ...settings, ...sanitizeSettingsPatch(msg.settings) };
       const providerChanged = settings.provider !== wasProvider || settings.customAiUrl !== wasCustomUrl;
       const isProtectedStep = ['copying', 'asking', 'retrying', 'filling', 'checking', 'done', 'error'].includes(statusObj.step);
-      if (lastSignature === 'RESULT_PAGE' && !document.querySelector('[data-quiz-question-card]')) {
+      if (lastSignature === 'RESULT_PAGE' && !document.querySelector('[data-quiz-question-card]')
+          && (!lastResultPath || location.pathname === lastResultPath || RESULT_PATH_RE.test(location.pathname))) {
         updateStatus({ step: 'done', text: 'Quiz complete!', error: '', startedAt: null });
       } else if (settings.enabled !== wasEnabled || providerChanged || (!isProtectedStep && settings.enabled)) {
+        lastBgStatusStep = 'idle';
         updateStatus({
           step: 'idle',
           text: settings.enabled ? 'Watching questions…' : 'Paused',
@@ -1113,11 +1349,22 @@
       return;
     }
     if (msg.type === 'BRIDGE_STATUS') {
-      if (msg.status && typeof msg.status === 'object') {
+      const hasObj = msg.status && typeof msg.status === 'object';
+      const incomingStep = hasObj ? (msg.status.step || '') : inferStatusFromText(msg.text || '').step;
+      const incomingText = hasObj ? (msg.status.text || '') : (msg.text || '');
+      const incomingProgress = hasObj ? (msg.status.progress ?? statusObj.progress ?? '') : (statusObj.progress || '');
+      if (incomingStep === 'asking' && isSendingText(incomingText) && hasAdvancedBgStatus(incomingProgress)) {
+        sendResponse({ ok: true });
+        return;
+      }
+      if (hasObj) {
         updateStatus(msg.status);
       } else {
         setStatus(msg.text || '');
       }
+      lastBgStatusSeq++;
+      lastBgStatusProgress = statusObj.progress || '';
+      lastBgStatusStep = statusObj.step || '';
       sendResponse({ ok: true });
       return;
     }
@@ -1227,6 +1474,8 @@
       attributes: true,
       attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'draggable']
     });
+    // Catch any Q1 card that mounted while document.body was still null (avoids up to 1s poll wait)
+    if (settingsReady) runCheck();
     pollIntervalId = setInterval(() => {
       if (tornDown || (document.hidden && !settings.enabled)) return;
       runCheck();
