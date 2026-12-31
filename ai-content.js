@@ -1644,6 +1644,11 @@
               const completeCode = lastExtracted.fromCodeBlock || closedFence;
               const unclosedCode = hasUnclosedCodeFence(lastExtracted.text, lastExtracted.fromCodeBlock);
               const explicitComplete = hasExplicitCompleteState(last);
+              if (unclosedCode && !explicitComplete) {
+                if (finalPassDone) break;
+                await domWake.wait(45);
+                continue;
+              }
               const geminiFinishedCode = hostKind === 'gemini' && sawCandidateStopButton &&
                 lastExtracted.fromCodeBlock && lastExtracted.text === candidate;
               const explicitDone = explicitComplete || sawStreaming || geminiFinishedCode;

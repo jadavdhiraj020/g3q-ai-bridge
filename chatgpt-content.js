@@ -583,6 +583,12 @@
     return hasValidInner && count * 2 === allFences.length;
   };
 
+  const hasUnclosedCodeFence = (text, fromCodeBlock) => {
+    if (fromCodeBlock) return false;
+    const fences = String(text || '').match(/(?:^|\r?\n)```/g);
+    return !!fences && fences.length % 2 === 1;
+  };
+
   const collectCleanText = (root, isProse = false) => {
     if (!root) return '';
     const out = [];
@@ -1142,6 +1148,10 @@
             if (lastExtracted.text && !isPlaceholderOnly(lastExtracted.text, lastExtracted.fromCodeBlock, isComplete)) {
               const closedFence = !lastExtracted.fromCodeBlock && hasClosedFencedCodeBlock(lastExtracted.text);
               if (!isStreaming) {
+                if (!isComplete && hasUnclosedCodeFence(lastExtracted.text, lastExtracted.fromCodeBlock)) {
+                  await wake.wait(45);
+                  continue;
+                }
                 const hasCodeControls = lastExtracted.fromCodeBlock && !!last.querySelector('[data-code-block-controls="true"], button[aria-label*="Copy" i]');
                 const requiredStableMs = isComplete
                   ? ((hasCodeControls || closedFence) ? 20 : 40)
