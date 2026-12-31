@@ -2436,6 +2436,44 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
   }
 }
 
+let prewarmPromise = null;
+async function prewarmAiTab(providerId = null, customAiUrl = null) {
+  if (prewarmPromise) return prewarmPromise;
+  prewarmPromise = (async () => {
+    try {
+      await stateReady;
+      if (!settings.enabled || !isAutoMode() || debuggerCanceled) return { action: 'skipped', reason: 'disabled' };
+      const effectiveProviderId = providerId || getActiveProviderId();
+      const effectiveCustomUrl = customAiUrl ?? settings.customAiUrl;
+      const info = getProviderInfo(effectiveProviderId);
+      if (!info || info.isClipboard) return { action: 'skipped', reason: 'clipboard' };
+      if (typeof chrome?.tabs?.create !== 'function') return { action: 'skipped', reason: 'no-tabs-api' };
+      const permOk = await hasHostPermissionForProvider(info.id, effectiveCustomUrl);
+      if (!permOk) return { action: 'skipped', reason: 'no-permission' };
+      const existing = await findAiTab(info.id, effectiveCustomUrl);
+      if (existing) {
+        if (existing.discarded && typeof chrome.tabs.reload === 'function') {
+          await chrome.tabs.reload(existing.id).catch(() => {});
+          return { action: 'woke', tabId: existing.id };
+        }
+        return { action: 'reused', tabId: existing.id };
+      }
+      if (selectedTabs.has(info.id)) return { action: 'skipped', reason: 'pinned-missing' };
+      const url = info.isCustom ? P.normalizeCustomUrl(effectiveCustomUrl)?.url : info.launchUrl;
+      if (!url || !P.scoreTabForProvider(url, info.id, effectiveCustomUrl)) return { action: 'skipped', reason: 'invalid-url' };
+      if (!settings.enabled || !isAutoMode() || debuggerCanceled) return { action: 'skipped', reason: 'disabled' };
+      const created = await chrome.tabs.create({ url, active: false });
+      if (created && created.id != null) setLastAiTabId(info.id, created.id);
+      return { action: 'created', tabId: created?.id ?? null };
+    } catch {
+      return { action: 'skipped', reason: 'error' };
+    } finally {
+      prewarmPromise = null;
+    }
+  })();
+  return prewarmPromise;
+}
+
 async function rememberTabChoice(provider, tabId) {
   await chrome.storage.local.set({ [PIN_PREFIX + provider]: tabId != null });
   if (tabId == null) selectedTabs.delete(provider);
@@ -2999,8 +3037,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     stateReady.then(applyState).catch(() => {});
     saveSettings({ enabled: nextEnabled })
       .then((s) => {
-        if (myToggleSeq === enabledToggleSeq && !s.enabled) {
-          emitStatus({ step: 'idle', text: 'Paused', error: '', startedAt: null, frozenMs: null });
+        if (myToggleSeq === enabledToggleSeq) {
+          if (!s.enabled) {
+            emitStatus({ step: 'idle', text: 'Paused', error: '', startedAt: null, frozenMs: null });
+          } else {
+            prewarmAiTab(getActiveProviderId(s), s.customAiUrl).catch(() => {});
+          }
         }
         sendResponse({ ok: true, settings: s });
       })
