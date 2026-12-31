@@ -208,7 +208,7 @@
   // Unbiased, low-token format specs (zero real-option anchoring bias!)
   function buildFormatSpec(q) {
     if (q.type === 'True/False' || q.type === 'Multiple choice') {
-      return 'Copy the exact text of the single correct option (no bullet, no quotes, no label).';
+      return 'Copy the exact text of the single correct option (no added bullet, quotes, or label).';
     }
     if (q.type === 'Fill in the blank') {
       const blankCount = q.expectedBlankCount || countBlanksInQuestion(q);
@@ -216,8 +216,8 @@
       const hasCommaOpt = opts.some((o) => String(o || '').includes(','));
       if (blankCount === 1) {
         return hasCommaOpt
-          ? '1 line: Blank 1: <exact option> (copy option verbatim including commas; no bullet, no quotes).'
-          : '1 line: Blank 1: <exact option> (no bullet, no quotes).';
+          ? '1 line: Blank 1: <exact option> (copy option verbatim including commas; no added bullet or quotes).'
+          : '1 line: Blank 1: <exact option> (no added bullet or quotes).';
       }
       const commaNote = hasCommaOpt ? ', keeping commas inside options verbatim' : '';
       const reuseNote = opts.length >= blankCount ? ' Use each option chip once.' : ' You may reuse an option chip if needed.';
@@ -251,7 +251,7 @@
         ? `Only ASCII numbers 1-${count} in correct order, separated by " -> " (no item text, use each once)${digitHint}.`
         : 'Only ASCII item numbers in correct order, separated by " -> " (no item text, use each once).';
     }
-    return 'Copy the exact text of the single correct option (no bullet, no quotes, no label).';
+    return 'Copy the exact text of the single correct option (no added bullet, quotes, or label).';
   }
 
   function appendPromptLists(lines, q) {
@@ -277,7 +277,7 @@
 
   function formatPrompt(q) {
     const lines = [
-      'Reply immediately with the final answer in ONE plain-text code block only. Do not restate the question. No explanation, no [1] citations, no URLs, no Source:, no follow-up text.',
+      'Reply immediately with the final answer in ONE plain-text code block only. Do not restate the question. Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text.',
       `Format: ${buildFormatSpec(q)}`,
       `Type: ${q.type}`,
       `Q: ${q.question}`
@@ -292,8 +292,8 @@
     const isNoAnswer = /empty\s+answer|no\s+answer|timed?\s*out|timeout|aborted|no\s+response/i.test(raw);
     const cleanReason = truncateReason(raw || (isNoAnswer ? 'no answer received' : 'invalid format'));
     const header = isNoAnswer
-      ? `Previous attempt returned no usable answer (${cleanReason}). Answer in ONE code block only. No explanation, no [1] citations, no URLs, no Source:, no follow-up text.`
-      : `Previous reply was invalid (${cleanReason}). Answer in ONE code block only. No explanation, no [1] citations, no URLs, no Source:, no follow-up text.`;
+      ? `Previous attempt returned no usable answer (${cleanReason}). Answer in ONE code block only. Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text.`
+      : `Previous reply was invalid (${cleanReason}). Answer in ONE code block only. Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text.`;
     const lines = [
       header,
       `Format: ${buildFormatSpec(q)}`,
@@ -309,7 +309,7 @@
     return [
       'I will send quiz questions one at a time.',
       'For every question: think carefully for maximum accuracy, then reply as fast as possible in ONE plain-text code block only.',
-      'No explanation, no [1] citations, no URLs, no Source:, no restating the question, and no follow-up text.',
+      'Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve these and punctuation if they are part of the exact required answer text. Do not restate the question.',
       'Copy option/row text verbatim in the original script. For Reorder, output ASCII digits only.',
       '',
       'Examples:',

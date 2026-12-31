@@ -114,6 +114,7 @@ node tests/live-parser-bugs-test.cjs   # 28 simulated AI noise/citation/URL/reor
 node tests/multiple-answer-safety-test.cjs # conflicting blocks and search-only replies
 node tests/negation-accuracy-test.cjs  # ambiguous double negatives
 node tests/parser-speed-safety-test.cjs # Match table and duplicate-option checks
+node tests/prompt-literal-accuracy-test.cjs # preserve literal answer text in prompts
 node tests/provider-selection-test.cjs  # provider tab scoring
 node tests/worker-reload-test.cjs      # queued messages and Enter fallback
 node tests/provider-send-race-test.cjs # edited prompts, changed chats and cancellation
@@ -172,7 +173,7 @@ The ten-question Chromium simulation used the same quiz and scripted ChatGPT rep
 
 To reproduce the isolated reorder comparison from a Git checkout with history, run `node tests/benchmark-reorder.cjs --baseline`. The test simulates a visible tab and checks the returned order. Timing and polling counts vary with the machine. Run `node tests/browser-bridge-test.cjs` for end-to-end timing and set `TRACE_QUIZ=1` to trace the simulated questions.
 
-The release workflow runs 18 Node suites and controlled browser checks before packaging. A failed check blocks that release. Live provider logins and the live G3Q site are outside this test coverage.
+The release workflow runs 19 Node suites and controlled browser checks before packaging. A failed check blocks that release. Live provider logins and the live G3Q site are outside this test coverage.
 
 ### Historical baseline
 | Suite | Score | Speed | Errors |
