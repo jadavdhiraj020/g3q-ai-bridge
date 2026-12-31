@@ -24,6 +24,7 @@ jobs:
           node tests/delay-cancellation-test.cjs
           node tests/enter-draft-safety-test.cjs
           node tests/live-parser-bugs-test.cjs
+          node tests/parser-speed-safety-test.cjs
           node tests/prewarm-ai-tab-test.cjs
           node tests/provider-conversation-test.cjs
           node tests/provider-selection-test.cjs

@@ -111,6 +111,7 @@ node -e "JSON.parse(require('fs').readFileSync('manifest.json','utf8')); console
 node tests/stress-test-parser.cjs      # 104 parser & prompt stress tests
 node tests/r3-repro-verify.cjs         # 15 edge-case regressions (Indic, bold, arrows, versions)
 node tests/live-parser-bugs-test.cjs   # 28 simulated AI noise/citation/URL/reorder cases
+node tests/parser-speed-safety-test.cjs # Match table and duplicate-option checks
 node tests/provider-selection-test.cjs  # provider tab scoring
 node tests/worker-reload-test.cjs      # queued messages and Enter fallback
 node tests/provider-send-race-test.cjs # edited prompts, changed chats and cancellation
@@ -169,7 +170,7 @@ The ten-question Chromium simulation used the same quiz and scripted ChatGPT rep
 
 To reproduce the isolated reorder comparison from a Git checkout with history, run `node tests/benchmark-reorder.cjs --baseline`. The test simulates a visible tab and checks the returned order. Timing and polling counts vary with the machine. Run `node tests/browser-bridge-test.cjs` for end-to-end timing and set `TRACE_QUIZ=1` to trace the simulated questions.
 
-The release workflow runs 13 Node suites and controlled browser checks before packaging. A failed check blocks that release. Live provider logins and the live G3Q site are outside this test coverage.
+The release workflow runs 15 Node suites and controlled browser checks before packaging. A failed check blocks that release. Live provider logins and the live G3Q site are outside this test coverage.
 
 ### Historical baseline
 | Suite | Score | Speed | Errors |

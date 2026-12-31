@@ -1248,6 +1248,9 @@
         const trimmed = list.map((o) => String(o ?? '').trim());
         const exactMap = new Map();
         const lowerMap = new Map();
+        // Split candidates recur within this answer. Used indices change the
+        // result, so only cache lookups without that constraint.
+        const unrestrictedCache = new Map();
         for (let i = 0; i < trimmed.length; i++) {
           if (!exactMap.has(trimmed[i])) exactMap.set(trimmed[i], []);
           exactMap.get(trimmed[i]).push(i);
@@ -1269,7 +1272,10 @@
             if (hit >= 0) return hit;
             const lHit = firstUnused(lowerMap.get(raw.toLowerCase()), used);
             if (lHit >= 0) return lHit;
-            return findExactMatchIndex(raw, trimmed, used);
+            if (!used && unrestrictedCache.has(raw)) return unrestrictedCache.get(raw);
+            const result = findExactMatchIndex(raw, trimmed, used);
+            if (!used) unrestrictedCache.set(raw, result);
+            return result;
           }
         };
       };
