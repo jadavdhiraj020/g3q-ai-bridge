@@ -1438,7 +1438,9 @@
       maxSeenQNum = liveHdr.current;
     }
     // Detect visible Correct/Incorrect feedback modal and recover if View Result gets stuck on Checking.
-    if (lastSignature !== 'RESULT_PAGE') {
+    // Never scrape stale feedback badges while actively asking/filling/retrying or showing an error.
+    const canScrapeFeedback = !['asking', 'copying', 'retrying', 'filling', 'error'].includes(statusObj.step);
+    if (lastSignature !== 'RESULT_PAGE' && canScrapeFeedback) {
       const fb = detectQuestionFeedback();
       if (fb.result) {
         recordQuizScore(fb.result);
@@ -1457,6 +1459,8 @@
       } else {
         resultModalSeenAt = 0;
       }
+    } else if (!canScrapeFeedback) {
+      resultModalSeenAt = 0;
     }
     const QUIZ_OR_RESULT_PATH_RE = /\/(?:practice-quiz|quiz|results?)(?:\/|$)/i;
     const hideStaleHudIfOutsideQuiz = () => {
@@ -1569,7 +1573,7 @@
       }
     }
 
-    if (q.questionNumber?.current === 1 && maxSeenQNum > 1) {
+    if ((q.questionNumber?.current === 1 && maxSeenQNum > 1) || (lastSignature === 'RESULT_PAGE' && q.questionNumber?.current === 1)) {
       resetQuizScore(true);
     }
     if (q.questionNumber?.current > maxSeenQNum) {
@@ -1689,7 +1693,7 @@
         const patch = { ...msg.status };
         if (patch.result === undefined) {
           const sameProg = !patch.progress || !statusObj.progress || patch.progress === statusObj.progress;
-          if (!sameProg || patch.step === 'asking' || patch.step === 'copying') {
+          if (!sameProg || /^(?:idle|copying|asking|retrying|filling|error)$/.test(patch.step || '')) {
             patch.result = '';
           }
         }

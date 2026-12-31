@@ -597,7 +597,11 @@ function questionProgress(q) {
 
 function emitStatus(patch, tabId = lastQuizTabId) {
   statusMutated = true;
-  lastStatusObj = { ...lastStatusObj, ...patch, manualReview: patch.text === 'Check submission' };
+  const nextPatch = { ...patch };
+  if (nextPatch.result === undefined && /^(?:idle|copying|asking|retrying|filling|error)$/.test(nextPatch.step || '')) {
+    nextPatch.result = '';
+  }
+  lastStatusObj = { ...lastStatusObj, ...nextPatch, manualReview: nextPatch.text === 'Check submission' };
   persistSessionStatus(lastStatusObj);
   if (tabId != null) {
     chrome.tabs.sendMessage(tabId, { type: 'BRIDGE_STATUS', status: lastStatusObj, text: lastStatusObj.text }).catch(() => {});
@@ -1705,6 +1709,46 @@ async function waitReorderChange(tabId, prevIds, timeoutMs, shouldStop) {
   return null;
 }
 
+async function isMatchRowFilledWith(tabId, rowText, optionText) {
+  try {
+    return await execInTab(tabId, (rowT, optT) => {
+      const toAscii = (s) => String(s ?? '').replace(/[૦-૯०-९]/g, (ch) => {
+        const g = '૦૧૨૩૪૫૬૭૮૯'.indexOf(ch); if (g >= 0) return String(g);
+        const d = '०१२३४५६७८९'.indexOf(ch); return d >= 0 ? String(d) : ch;
+      });
+      const norm = (s) => toAscii(s).normalize('NFC').toLowerCase().replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+      const clean = (s) => String(s || '').replace(/[\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+      const stripIcon = (s) => clean(s).replace(/[\u2190-\u21FF\u2794-\u27BF\u2039\u203A›»→←\u2713\u2714\u25B6\u25BC\u2B05-\u2B07\uFE0F]+$/g, '').trim();
+      const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
+      if (!card) return false;
+      const wantRow = norm(rowT);
+      const wantOpt = norm(stripIcon(optT));
+      if (!wantRow || !wantOpt) return false;
+      const btns = [...card.querySelectorAll('button')].filter((b) => b.offsetParent !== null && norm(stripIcon(b.innerText)) === wantOpt);
+      if (!btns.length) return false;
+      const labels = [...card.querySelectorAll('div, span, p, label, td, th, li, dt, dd')].filter((el) => {
+        if (el.offsetParent === null || el.closest('button, h1, h2, h3, [aria-hidden="true"]')) return false;
+        if (el.querySelector('button')) return false;
+        return norm(clean(el.innerText || el.textContent)) === wantRow;
+      });
+      const leaves = labels.filter((el) => !labels.some((o) => o !== el && el.contains(o)));
+      for (const l of leaves) {
+        const lr = l.getBoundingClientRect();
+        const ly = lr.top + lr.height / 2;
+        for (const b of btns) {
+          const br = b.getBoundingClientRect();
+          if (lr.right > br.left + 8) continue;
+          const dist = Math.abs((br.top + br.height / 2) - ly);
+          if (dist <= Math.max(28, Math.min(180, Math.max(lr.height, br.height) * 0.85))) return true;
+        }
+      }
+      return false;
+    }, [rowText, optionText]);
+  } catch {
+    return false;
+  }
+}
+
 async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isAuto = true, runId = autoRunId, aiMs = null, progressState = null) {
   if (submittedQuestionByTab.get(tabId) === question.signature) {
     throw new Error('This question may already have been submitted. Check the quiz and advance manually before retrying.');
@@ -1891,6 +1935,12 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
             }
           }
           const step = await execInTab(tabId, getMatchStepState, [pair.optionText, pair.rowText, pair.rowIndex, totalRows]);
+          if (!step || !step.drop) {
+            if (await isMatchRowFilledWith(tabId, pair.rowText, pair.optionText)) {
+              placed = true;
+              break;
+            }
+          }
           if (step && step.opt && step.opt.alreadyPlacedOnly) {
             throw new Error(`Match option "${pair.optionText}" is already placed (refusing to yank).`);
           }
@@ -1898,14 +1948,19 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           if (!step.drop) throw new Error(`Drop slot not found for row "${pair.rowText}"`);
           beforeDrops = step.drop.remainingDrops;
           state.lastPairBeforeDrops.set(pairKey, beforeDrops);
+          const hasDupOpt = parsed.pairs.filter((x) => x.optionText === pair.optionText).length > 1;
           if (!step.opt.isSelected) {
             await cdpClick(tabId, step.opt.x, step.opt.y);
             await sleep(4);
           }
-          let dropTarget = ((step.opt.isSelected || !step.opt.didScroll) && step.drop.inView) ? step.drop : null;
+          let dropTarget = ((step.opt.isSelected || (!step.opt.didScroll && !hasDupOpt)) && step.drop.inView) ? step.drop : null;
           if (!dropTarget) {
             const freshDrop = await execInTab(tabId, getMatchDropCoords, [pair.rowText, pair.rowIndex, totalRows]);
             if (!freshDrop) {
+              if (await isMatchRowFilledWith(tabId, pair.rowText, pair.optionText)) {
+                placed = true;
+                break;
+              }
               const afterNow = await execInTab(tabId, countEmptyMatchDrops);
               if (beforeDrops >= 0 && afterNow >= 0 && afterNow < beforeDrops) {
                 placed = true;
@@ -2040,17 +2095,17 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     };
 
     const directStrategies = [
-      // Strategy 1: fast crisp edge drag (fewer steps jump cleanly past tall/short overlap band without ping-ponging!)
-      { mode: 'edge', steps: 2, holdMs: 12, stepMs: 4, holdEndMs: 10, waitMs: 85 },
-      // Strategy 2: overshoot past outer edge (for picky sites requiring pointer past edge)
-      { mode: 'overshoot', steps: 3, holdMs: 18, stepMs: 5, holdEndMs: 14, waitMs: 115 },
-      // Strategy 3: grip handle drag (if handle/grab icon owns pointer drag)
-      { mode: 'handle', steps: 3, holdMs: 18, stepMs: 5, holdEndMs: 14, waitMs: 115 }
+      // Strategy 1: fast crisp edge drag
+      { mode: 'edge', steps: 3, holdMs: 18, stepMs: 6, holdEndMs: 14, waitMs: 110 },
+      // Strategy 2: overshoot past outer edge (steadier hold for picky React drags)
+      { mode: 'overshoot', steps: 5, holdMs: 32, stepMs: 10, holdEndMs: 24, waitMs: 160 },
+      // Strategy 3: grip handle drag (steadier hold when handle owns drag)
+      { mode: 'handle', steps: 5, holdMs: 32, stepMs: 10, holdEndMs: 24, waitMs: 160 }
     ];
     const adjStrategies = [
-      { mode: 'edge', steps: 2, holdMs: 14, stepMs: 5, holdEndMs: 10, waitMs: 90 },
-      { mode: 'overshoot', steps: 3, holdMs: 18, stepMs: 5, holdEndMs: 14, waitMs: 115 },
-      { mode: 'handle', steps: 3, holdMs: 18, stepMs: 5, holdEndMs: 14, waitMs: 115 }
+      { mode: 'edge', steps: 3, holdMs: 24, stepMs: 8, holdEndMs: 18, waitMs: 130 },
+      { mode: 'overshoot', steps: 5, holdMs: 32, stepMs: 10, holdEndMs: 24, waitMs: 160 },
+      { mode: 'handle', steps: 5, holdMs: 32, stepMs: 10, holdEndMs: 24, waitMs: 160 }
     ];
 
     let isOrdered = sameOrder(cur, want);
@@ -3403,10 +3458,37 @@ async function handleAutoQuestion(tabId, question) {
 
           const pOpts = { preferShortFollowUp: promptToSend === question.prompt, question, forcedTab: tabA, quietStatus: true };
           const sOpts = tabB ? { preferShortFollowUp: promptToSend === question.prompt, question, forcedTab: tabB, role: 'secondary', quietStatus: true } : null;
-          const [r1, r2] = await Promise.allSettled([
-            askAiTab(promptToSend, stopFirst, isCancelled, provId, runCustomUrl, pOpts),
-            tabB ? askAiTab(promptToSend, false, isCancelled, secInfo.id, secCustomUrl, sOpts) : Promise.reject(new Error('Secondary tab unavailable'))
-          ]);
+          const runPrimary = askAiTab(promptToSend, stopFirst, isCancelled, provId, runCustomUrl, pOpts)
+            .then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason }));
+          const runSecondary = tabB
+            ? askAiTab(promptToSend, false, isCancelled, secInfo.id, secCustomUrl, sOpts)
+              .then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason }))
+            : Promise.resolve({ status: 'rejected', reason: new Error('Secondary tab unavailable') });
+          // Straggler guard: once one AI returns a valid answer, give the other max 6.5s so one hung tab never stalls for 45s.
+          const STRAGGLER_MS = 6500;
+          const [r1, r2] = await new Promise((resolve) => {
+            let res1 = null;
+            let res2 = null;
+            let stragglerTimer = null;
+            let done = false;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              if (stragglerTimer) clearTimeout(stragglerTimer);
+              if (!res1 && tabA?.id != null) chrome.tabs.sendMessage(tabA.id, { type: 'STOP_CHATGPT' }).catch(() => {});
+              if (!res2 && tabB?.id != null) chrome.tabs.sendMessage(tabB.id, { type: 'STOP_CHATGPT' }).catch(() => {});
+              resolve([
+                res1 || { status: 'rejected', reason: new Error('Primary timed out waiting for straggler') },
+                res2 || { status: 'rejected', reason: new Error('Secondary timed out waiting for straggler') }
+              ]);
+            };
+            const maybeStartTimer = (r) => {
+              if (stragglerTimer || done || r.status !== 'fulfilled') return;
+              stragglerTimer = setTimeout(finish, STRAGGLER_MS);
+            };
+            runPrimary.then((r) => { res1 = r; if (res2) finish(); else maybeStartTimer(r); });
+            runSecondary.then((r) => { res2 = r; if (res1) finish(); else maybeStartTimer(r); });
+          });
           lastAiMs = Date.now() - askStartedAt;
           if (isCancelled()) return;
           adoptSameQuestionReload();
