@@ -4095,6 +4095,63 @@ function readPracticeKey(tabId, q) {
 
 const quizReloadRecoverMap = new Map();
 
+// Keep transport failures distinct from invalid answers. The first usable
+// answer starts the grace period. Results always retain primary/secondary order.
+function collectAiReplies({ question, prompt, stopFirst, fastDual, providers, cancelled, onFirst }) {
+  const pairToken = globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2);
+  const replies = [null, null];
+  let finished = false;
+  let timer;
+  const stopped = () => finished || cancelled();
+
+  async function ask({ id, url, tab }, index) {
+    if (!tab) return { reason: new Error('AI tab unavailable') };
+    const options = {
+      pairToken, question, forcedTab: tab, quietStatus: true,
+      role: index === 0 ? 'primary' : 'secondary',
+      preferShortFollowUp: prompt === question.prompt
+    };
+    try {
+      const raw = await askAiTab(prompt, index === 0 && stopFirst, stopped, id, url, options);
+      if (stopped()) return null;
+      try {
+        return { parsed: self.G3QBridgeParser.parseAnswer(question, raw, { strictAuto: true }) };
+      } catch (parseError) {
+        return { parseError };
+      }
+    } catch (reason) {
+      return { reason };
+    }
+  }
+
+  return new Promise(resolve => {
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      stopWaiters.delete(finish);
+      for (const [index, { tab }] of providers.entries()) {
+        if (replies[index]) continue;
+        if (tab?.id != null) chrome.tabs.sendMessage(tab.id, { type: 'STOP_CHATGPT', pairToken }).catch(() => {});
+        replies[index] = { reason: Object.assign(new Error('AI reply timed out'), { retryable: true }) };
+      }
+      resolve(replies);
+    };
+    stopWaiters.add(finish);
+    if (cancelled()) return finish();
+    providers.forEach((provider, index) => {
+      ask(provider, index).then(reply => {
+        if (finished) return;
+        replies[index] = reply;
+        if (cancelled() || replies[1 - index]) return finish();
+        if (!reply?.parsed) return;
+        timer = setTimeout(finish, fastDual ? 350 : 6500);
+        onFirst(index, reply.parsed);
+      });
+    });
+  });
+}
+
 async function handleAutoQuestion(tabId, question) {
   await stateReady;
   if (tabId == null || !question || lastQuestionByTab.get(tabId) !== question) return;
@@ -4222,68 +4279,20 @@ async function handleAutoQuestion(tabId, question) {
           }
           if (isCancelled()) return;
 
-          const pairToken = globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2);
-          const pOpts = { pairToken, preferShortFollowUp: promptToSend === question.prompt, question, forcedTab: tabA, quietStatus: true };
-          const sOpts = tabB ? { pairToken, preferShortFollowUp: promptToSend === question.prompt, question, forcedTab: tabB, role: 'secondary', quietStatus: true } : null;
-          let pairFinished = false;
-          const pairCancelled = () => pairFinished || isCancelled();
-          const runPrimary = askAiTab(promptToSend, stopFirst, pairCancelled, provId, runCustomUrl, pOpts)
-            .then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason }));
-          const runSecondary = tabB
-            ? askAiTab(promptToSend, false, pairCancelled, secInfo.id, secCustomUrl, sOpts)
-              .then((value) => ({ status: 'fulfilled', value }), (reason) => ({ status: 'rejected', reason }))
-            : Promise.resolve({ status: 'rejected', reason: new Error('Secondary tab unavailable') });
-          // Start the grace period only after a complete, parseable reply.
-          // Hook stopWaiters so Stop/Restart immediately unblocks without waiting for the hung tab.
-          const STRAGGLER_MS = fastDual ? 350 : 6500;
-          const parseCache = new WeakMap();
-          const parseOnce = (r) => {
-            if (!r || r.status !== 'fulfilled') return { parsed: null, err: null };
-            if (parseCache.has(r)) return parseCache.get(r);
-            let out;
-            try {
-              out = { parsed: self.G3QBridgeParser.parseAnswer(question, r.value, { strictAuto: true }), err: null };
-            } catch (e) {
-              out = { parsed: null, err: e };
-            }
-            parseCache.set(r, out);
-            return out;
-          };
-          const [r1, r2] = await new Promise((resolve) => {
-            let res1 = null;
-            let res2 = null;
-            let stragglerTimer = null;
-            let done = false;
-            const onStop = () => finish();
-            const finish = () => {
-              if (done) return;
-              done = true;
-              pairFinished = true;
-              if (stragglerTimer) clearTimeout(stragglerTimer);
-              stopWaiters.delete(onStop);
-              if (!res1 && tabA?.id != null) chrome.tabs.sendMessage(tabA.id, { type: 'STOP_CHATGPT', pairToken }).catch(() => {});
-              if (!res2 && tabB?.id != null) chrome.tabs.sendMessage(tabB.id, { type: 'STOP_CHATGPT', pairToken }).catch(() => {});
-              const mkErr = (msg) => Object.assign(new Error(msg), { retryable: true, straggler: true });
-              resolve([
-                res1 || { status: 'rejected', reason: mkErr('Primary timed out waiting for straggler') },
-                res2 || { status: 'rejected', reason: mkErr('Secondary timed out waiting for straggler') }
-              ]);
-            };
-            const maybeStartTimer = (r, name, other) => {
-              if (stragglerTimer || done || r.status !== 'fulfilled') return;
-              const firstAnswer = parseOnce(r).parsed;
-              if (!firstAnswer) return;
-              if (isCancelled()) { finish(); return; }
-              stragglerTimer = setTimeout(finish, STRAGGLER_MS);
+          const [r1, r2] = await collectAiReplies({
+            question, prompt: promptToSend, stopFirst, fastDual,
+            cancelled: () => isCancelled() || lastQuestionByTab.get(tabId)?.signature !== question.signature,
+            providers: [
+              { id: provId, url: runCustomUrl, tab: tabA },
+              { id: secInfo.id, url: secCustomUrl, tab: tabB }
+            ],
+            onFirst(index, firstAnswer) {
+              const [name, other] = index === 0 ? [provShort, secShort] : [secShort, provShort];
               emitStatus({
                 text: fastDual ? 'Fast · first reply ready' : 'Waiting for ' + other + ' to compare…',
                 answerLine: previewAnswer(name, firstAnswer)
               }, tabId);
-            };
-            stopWaiters.add(onStop);
-            if (isCancelled()) { finish(); return; }
-            runPrimary.then((r) => { res1 = r; if (res2) finish(); else maybeStartTimer(r, provShort, secShort); });
-            runSecondary.then((r) => { res2 = r; if (res1) finish(); else maybeStartTimer(r, secShort, provShort); });
+            }
           });
           lastAiMs = Date.now() - askStartedAt;
           if (isCancelled()) return;
@@ -4293,12 +4302,8 @@ async function handleAutoQuestion(tabId, question) {
             return;
           }
 
-          const c1 = parseOnce(r1);
-          const c2 = parseOnce(r2);
-          let p1 = c1.parsed;
-          let p2 = c2.parsed;
-          let p1ParseErr = c1.err;
-          let p2ParseErr = c2.err;
+          const { parsed: p1, parseError: p1ParseErr } = r1;
+          const { parsed: p2, parseError: p2ParseErr } = r2;
 
           if (p1 && p2) {
             if (self.G3QBridgeParser.isSameParsedAnswer(question, p1, p2)) {
@@ -4356,9 +4361,9 @@ async function handleAutoQuestion(tabId, question) {
           } else {
             const unresolved = [r1, r2].find(r => r.reason?.awaitingReply);
             if (unresolved) throw unresolved.reason;
-            const firstErr = r1.status === 'rejected' ? r1.reason : (p1ParseErr || p2ParseErr || (r2.status === 'rejected' ? r2.reason : new Error('No usable answer')));
+            const firstErr = r1.reason || p1ParseErr || p2ParseErr || r2.reason || new Error('No usable answer');
             if (firstErr?.cancelled) throw new Error('AI request interrupted. Check the chat before retrying.');
-            if (firstErr && (r1.status === 'rejected' && (firstErr.fatal || !firstErr.retryable))) throw firstErr;
+            if (r1.reason && (firstErr.fatal || !firstErr.retryable)) throw firstErr;
             if (p1ParseErr || p2ParseErr) {
               if (parseRetriesLeft <= 0) throw (p1ParseErr || p2ParseErr);
               parseRetriesLeft--;
