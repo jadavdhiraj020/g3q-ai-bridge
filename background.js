@@ -2184,11 +2184,12 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     emitStatus({ step: 'idle', text: 'Loading next…', error: '', startedAt: null, frozenMs: null, aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
     return;
   }
+  const isResultBtn = /^(?:view\s*result|see\s*result|પરિણામ\s*જુઓ|પરિણામ|परिणाम\s*देखें|परिणाम)$/i.test(String(nextRes.label || '').trim());
   await cdpClick(tabId, nextRes.x, nextRes.y);
   const totalMs = Date.now() - questionStartedAt;
   logTiming(totalMs);
-  emitStatus({ step: 'checking', text: 'Loading next…', error: '', aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
-  // Confirm Next click actually took effect (cancelled immediately if NEW_QUESTION arrives!)
+  emitStatus({ step: 'checking', text: isResultBtn ? 'Opening result…' : 'Loading next…', error: '', aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
+  // Confirm Next / View Result click actually took effect (cancelled immediately if NEW_QUESTION arrives!)
   if (shouldStop() || lastQuestionByTab.get(tabId)?.signature !== question.signature) return;
   let superseded = false;
   const nextGoneHandle = createTabWatch(tabId, 'next-gone', currentQNum, 450, () => shouldStop() || superseded);
@@ -2205,8 +2206,41 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   }
   if (!stillThere && !superseded && !shouldStop() && lastQuestionByTab.get(tabId)?.signature === question.signature) {
     const retryNext = await execInTab(tabId, getNextOrAdvanceState, [currentQNum]);
+    if (retryNext && retryNext.state === 'result') {
+      emitStatus({ step: 'done', text: 'Quiz complete!', error: '', startedAt: null, frozenMs: totalMs, aiMs }, tabId);
+      return;
+    }
     if (retryNext && retryNext.state === 'next' && !superseded && !shouldStop() && lastQuestionByTab.get(tabId)?.signature === question.signature) {
       await cdpClick(tabId, retryNext.x, retryNext.y);
+      // Confirm retry click resolved; never leave the timer spinning indefinitely on Loading next…
+      let retrySuperseded = false;
+      const retryGoneHandle = createTabWatch(tabId, 'next-gone', currentQNum, 900, () => shouldStop() || retrySuperseded);
+      const myRetryCancel = () => {
+        retrySuperseded = true;
+        retryGoneHandle.cancel();
+      };
+      nextGoneCancel = myRetryCancel;
+      let retryGone = null;
+      try {
+        retryGone = await retryGoneHandle.promise;
+      } finally {
+        if (nextGoneCancel === myRetryCancel) nextGoneCancel = null;
+      }
+      if (!retryGone && !retrySuperseded && !shouldStop() && lastQuestionByTab.get(tabId)?.signature === question.signature) {
+        const finalState = await execInTab(tabId, getNextOrAdvanceState, [currentQNum]).catch(() => null);
+        if (finalState?.state === 'result') {
+          emitStatus({ step: 'done', text: 'Quiz complete!', error: '', startedAt: null, frozenMs: totalMs, aiMs }, tabId);
+        } else if (finalState?.state === 'next') {
+          emitStatus({
+            step: 'done',
+            text: isResultBtn ? 'Click View Result' : 'Click Next to continue',
+            error: '',
+            startedAt: null,
+            frozenMs: totalMs,
+            aiMs
+          }, tabId);
+        }
+      }
     }
   }
 }
@@ -3298,6 +3332,24 @@ async function startAutoOnTab(candidateTabId) {
   return { ok: true };
 }
 
+let lastCommandKey = '';
+let lastCommandAt = 0;
+
+async function stopAuto() {
+  await stateReady;
+  const myToggleSeq = ++enabledToggleSeq;
+  settings.enabled = false;
+  pendingByTab.clear();
+  cancelRuns();
+  stopActiveAiIfOpen();
+  for (const tid of [...attachedTabs]) detachTab(tid);
+  const s = await saveSettings({ enabled: false });
+  if (myToggleSeq === enabledToggleSeq) {
+    emitStatus({ step: 'idle', text: 'Paused', error: '', startedAt: null, frozenMs: null });
+  }
+  return s;
+}
+
 async function restartAutoOnTab(candidateTabId) {
   await stateReady;
   const quizTabId = await resolveQuizTabId(candidateTabId);
@@ -3332,8 +3384,8 @@ async function restartAutoOnTab(candidateTabId) {
   }
   if (restartRun !== autoRunId) return { ok: true };
   if (!q) {
-    await emitStatus({ step: 'error', text: 'No question found', error: 'Open an active quiz question (or press F5) and press Restart (Alt+Shift+R).', progress: '', qType: '', startedAt: null, frozenMs: null }, quizTabId);
-    return { ok: false, error: 'Open an active quiz question (or press F5) and press Restart (Alt+Shift+R).' };
+    await emitStatus({ step: 'error', text: 'No question found', error: 'Open an active quiz question (or press F5) and press Restart (Alt+C).', progress: '', qType: '', startedAt: null, frozenMs: null }, quizTabId);
+    return { ok: false, error: 'Open an active quiz question (or press F5) and press Restart (Alt+C).' };
   }
   // Protect against duplicate submit if Restart is pressed right after a question already answered.
   if (submittedQuestionByTab.get(quizTabId) === q.signature && typeof execInTab === 'function' && typeof getNextOrAdvanceState === 'function') {
@@ -3448,6 +3500,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'SET_ENABLED') {
     if (!isPopup && !isQuizSender) return;
+    const now = Date.now();
+    const cmdKey = msg.enabled ? 'start-auto' : 'stop-auto';
+    if (lastCommandKey === cmdKey && now - lastCommandAt < 250) {
+      sendResponse({ ok: true, settings, deduped: true });
+      return;
+    }
+    lastCommandKey = cmdKey;
+    lastCommandAt = now;
     const myToggleSeq = ++enabledToggleSeq;
     const nextEnabled = !!msg.enabled;
     const applyState = () => {
@@ -3604,6 +3664,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'RESTART_AUTO') {
     if (!isPopup && !isQuizSender) return;
+    const now = Date.now();
+    if (lastCommandKey === 'restart-auto' && now - lastCommandAt < 250) {
+      sendResponse({ ok: true, deduped: true });
+      return;
+    }
+    lastCommandKey = 'restart-auto';
+    lastCommandAt = now;
     const targetId = isPopup ? msg.tabId : senderTabId;
     restartAutoOnTab(targetId)
       .then((res) => sendResponse(res && res.ok === false ? res : { ok: true }))
@@ -3722,6 +3789,14 @@ chrome.runtime.onConnect?.addListener?.((port) => {
 chrome.commands.onCommand.addListener(async (command) => {
   try {
     await stateReady;
+    const now = Date.now();
+    if (command === lastCommandKey && now - lastCommandAt < 250) return;
+    lastCommandKey = command;
+    lastCommandAt = now;
+    if (command === 'stop-auto') {
+      await stopAuto();
+      return;
+    }
     const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
     const quizTabId = await resolveQuizTabId(activeTab?.id);
     if (!quizTabId) return;
@@ -3730,10 +3805,6 @@ chrome.commands.onCommand.addListener(async (command) => {
       await startAutoOnTab(quizTabId);
     } else if (command === 'restart-auto') {
       await restartAutoOnTab(quizTabId);
-    } else if (command === 'fill-from-clipboard') {
-      await handleFillFromClipboard(quizTabId);
-    } else if (command === 'copy-current-question') {
-      chrome.tabs.sendMessage(quizTabId, { type: 'COPY_CURRENT_QUESTION' }).catch(() => {});
     }
   } catch (err) {
     emitStatus({ step: 'error', text: 'Shortcut failed', error: toUserError(err), startedAt: null, frozenMs: null });

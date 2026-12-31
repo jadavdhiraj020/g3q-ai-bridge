@@ -57,10 +57,11 @@
 
   let statusObj = {
     step: 'idle',
-    text: 'Ready (click Start)',
+    text: 'Ready (Alt+Z to Start)',
     error: '',
     progress: '',
     qType: '',
+    result: '',
     startedAt: null,
     frozenMs: null,
     aiMs: null,
@@ -773,6 +774,7 @@
     if (startObserverTimer) { clearTimeout(startObserverTimer); startObserverTimer = null; }
     try { observer.disconnect(); } catch {}
     try { chrome.runtime.onMessage.removeListener(onMessage); } catch {}
+    try { window.removeEventListener('keydown', onShortcutKeyDown, true); } catch {}
     if (hudHost && hudHost.isConnected) {
       updateStatus({ step: 'error', text: 'Extension reloaded', error: 'Extension reloaded — press F5!' });
     }
@@ -789,11 +791,31 @@
     if (startObserverTimer) { clearTimeout(startObserverTimer); startObserverTimer = null; }
     try { observer.disconnect(); } catch {}
     try { chrome.runtime.onMessage.removeListener(onMessage); } catch {}
+    try { window.removeEventListener('keydown', onShortcutKeyDown, true); } catch {}
     try { hudHost?.remove(); } catch {}
     hudHost = null;
     hudRefs = null;
   };
   connectBridgePort();
+
+  // Simple 2-key shortcuts that override page keyboard handlers on the quiz tab.
+  const onShortcutKeyDown = (e) => {
+    if (tornDown || e.repeat) return;
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const code = e.code;
+    if (code !== 'KeyZ' && code !== 'KeyX' && code !== 'KeyC') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+    if (code === 'KeyZ') {
+      if (!settings.enabled) safeSend({ type: 'SET_ENABLED', enabled: true });
+    } else if (code === 'KeyX') {
+      if (settings.enabled) safeSend({ type: 'SET_ENABLED', enabled: false });
+    } else if (code === 'KeyC') {
+      safeSend({ type: 'RESTART_AUTO' });
+    }
+  };
+  window.addEventListener('keydown', onShortcutKeyDown, true);
 
   const safeSend = (msg) => {
     if (tornDown) return;
@@ -821,16 +843,19 @@
   };
 
   const HUD_CSS = `
-    :host { all: initial; position: fixed; left: 12px; bottom: 12px; z-index: 2147483647; color-scheme: dark; -webkit-font-smoothing: antialiased; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+    :host { all: initial; position: fixed; top: 16px; right: 16px; z-index: 2147483647; color-scheme: dark; -webkit-font-smoothing: antialiased; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
     *, *::before, *::after { box-sizing: border-box; }
     .hud {
       --accent: #cbd5e1; --accent-bg: rgba(148,163,184,0.2);
-      width: min(280px, calc(100vw - 24px));
-      background: #0f172a; color: #f8fafc;
-      border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 12px;
-      box-shadow: 0 10px 28px rgba(2, 6, 23, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      width: min(352px, calc(100vw - 24px));
+      background: rgba(15, 23, 42, 0.94);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      color: #f8fafc;
+      border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 14px;
+      box-shadow: 0 12px 32px rgba(2, 6, 23, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
       overflow: hidden; font-size: 12px; line-height: 1.35;
-      transition: border-color 160ms ease;
+      transition: border-color 160ms ease, box-shadow 160ms ease;
       contain: layout style;
     }
     .hud[data-step="idle"]     { --accent: #cbd5e1; --accent-bg: rgba(148,163,184,0.2); }
@@ -839,47 +864,50 @@
     .hud[data-step="retrying"] { --accent: #fde68a; --accent-bg: rgba(251,191,36,0.22); }
     .hud[data-step="filling"]  { --accent: #bfdbfe; --accent-bg: rgba(96,165,250,0.24); }
     .hud[data-step="checking"] { --accent: #67e8f9; --accent-bg: rgba(34,211,238,0.22); }
-    .hud[data-step="done"]     { --accent: #86efac; --accent-bg: rgba(74,222,128,0.22); }
+    .hud[data-step="done"]     { --accent: #86efac; --accent-bg: rgba(74,222,128,0.22); border-color: rgba(74,222,128,0.42); }
     .hud[data-step="error"]    { --accent: #fecaca; --accent-bg: rgba(248,113,113,0.22); border-color: rgba(248,113,113,0.65); }
-    .hud[data-collapsed="true"] { width: auto; max-width: min(276px, calc(100vw - 24px)); border-radius: 999px; }
+    .hud[data-collapsed="true"] { width: auto; max-width: min(320px, calc(100vw - 24px)); border-radius: 999px; }
     .hud[data-collapsed="true"] .hud-body { display: none; }
     .hud[data-collapsed="true"] .chevron { transform: rotate(-90deg); }
     .hud[data-collapsed="false"] .pill-meta { display: none; }
-    .hud-header { display: flex; align-items: center; gap: 7px; padding: 8px 10px; cursor: pointer; user-select: none; }
+    .hud-header { display: flex; align-items: center; gap: 8px; padding: 9px 12px; cursor: pointer; user-select: none; }
     .hud-header:hover { background: rgba(255,255,255,0.05); }
     .hud-header:focus-visible, .btn:focus-visible { outline: 2px solid #93c5fd; outline-offset: -2px; }
-    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); flex: 0 0 auto; transform: scale(0.8); contain: paint; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); flex: 0 0 auto; transform: scale(0.82); contain: paint; }
     .hud[data-step="asking"] .dot { background: transparent; border: 2px solid rgba(199,210,254,0.32); border-top-color: var(--accent); transform: none; animation: spin .8s linear infinite; will-change: transform; }
     .hud[data-step="copying"] .dot, .hud[data-step="retrying"] .dot, .hud[data-step="filling"] .dot, .hud[data-step="checking"] .dot { animation: pulse 1.2s ease-in-out infinite; }
-    .step-label { font-weight: 700; white-space: nowrap; }
+    .step-label { font-weight: 700; font-size: 12.5px; white-space: nowrap; }
     .pill-meta { font-size: 11px; color: #cbd5e1; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-    .timer { margin-left: auto; min-width: 3.6ch; text-align: right; font-size: 11px; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .timer { margin-left: auto; min-width: 3.6ch; text-align: right; font-size: 11.5px; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap; }
     .timer.is-last { color: #94a3b8; font-weight: 500; }
     .timer:empty { display: none; min-width: 0; }
-    .timing-row { font-size: 10.5px; color: #94a3b8; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 14px; }
-    .timing-row:empty { display: none; }
     .chevron { font-size: 11px; color: #cbd5e1; transition: transform 140ms ease; }
-    .hud-body { padding: 0 10px 9px; display: flex; flex-direction: column; gap: 8px; border-top: 1px solid rgba(148,163,184,0.16); }
-    .meta-row { display: flex; align-items: center; gap: 5px; padding-top: 7px; min-width: 0; }
-    .chip { padding: 2px 6px; border-radius: 6px; font-size: 10.5px; font-weight: 700; white-space: nowrap; flex: 0 0 auto; }
+    .hud-body { padding: 0 12px 11px; display: flex; flex-direction: column; gap: 7px; border-top: 1px solid rgba(148,163,184,0.16); }
+    .meta-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-top: 8px; min-width: 0; }
+    .chip { padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 700; white-space: nowrap; flex: 0 0 auto; }
     .chip:empty { display: none; }
-    .chip.progress { background: rgba(255,255,255,0.12); color: #f1f5f9; font-variant-numeric: tabular-nums; }
+    .chip.progress { background: rgba(255,255,255,0.13); color: #f8fafc; font-variant-numeric: tabular-nums; }
     .chip.qtype { background: var(--accent-bg); color: var(--accent); }
-    .subtext { font-size: 11px; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-    .error-box { background: rgba(127,29,29,0.48); border: 1px solid rgba(248,113,113,0.45); border-radius: 8px; padding: 7px 8px; display: flex; flex-direction: column; gap: 6px; }
+    .chip.result { font-weight: 700; }
+    .chip.result.is-correct { background: rgba(22, 163, 74, 0.28); color: #86efac; border: 1px solid rgba(74, 222, 128, 0.35); }
+    .chip.result.is-incorrect { background: rgba(220, 38, 38, 0.28); color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.35); }
+    .subtext { font-size: 11.5px; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .subtext:empty { display: none; }
+    .timing-row { font-size: 10.5px; color: #94a3b8; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .timing-row:empty { display: none; }
+    .error-box { background: rgba(127,29,29,0.52); border: 1px solid rgba(248,113,113,0.45); border-radius: 9px; padding: 7px 9px; display: flex; flex-direction: column; gap: 6px; }
     .error-box[hidden] { display: none; }
     .error-text { margin: 0; font-size: 11px; color: #fee2e2; max-height: 76px; overflow-y: auto; word-break: break-word; }
-    .controls { display: grid; grid-template-columns: 1.25fr 1fr 1fr; gap: 6px; }
-    .btn { appearance: none; border: 0; border-radius: 7px; padding: 7px 8px; min-height: 28px; font: 600 11px/1 system-ui, sans-serif; color: #fff; cursor: pointer; white-space: nowrap; transition: background-color 140ms ease, transform 100ms ease; }
-    .btn:active { transform: translateY(1px); }
-    .btn-toggle { background: #15803d; }
-    .btn-toggle:hover { background: #166534; }
-    .btn-toggle.on { background: #b91c1c; }
-    .btn-toggle.on:hover { background: #991b1b; }
-    .btn-copy { background: #334155; }
-    .btn-copy:hover { background: #475569; }
-    .btn-fill { background: #1d4ed8; }
-    .btn-fill:hover { background: #1e40af; }
+    .controls { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding-top: 2px; }
+    .btn { appearance: none; border: 0; border-radius: 8px; padding: 8px 6px; min-height: 32px; font: 700 11px/1 system-ui, sans-serif; color: #fff; cursor: pointer; white-space: nowrap; text-align: center; transition: background-color 140ms ease, color 140ms ease, transform 80ms ease; }
+    .btn:not(:disabled):active { transform: translateY(1px); }
+    .btn-start { background: #15803d; }
+    .btn-start:hover:not(:disabled) { background: #166534; }
+    .btn-stop { background: #b91c1c; }
+    .btn-stop:hover:not(:disabled) { background: #991b1b; }
+    .btn-restart { background: #1d4ed8; }
+    .btn-restart:hover:not(:disabled) { background: #1e40af; }
+    .btn:disabled { background: rgba(148, 163, 184, 0.2); color: #94a3b8; cursor: not-allowed; }
     @keyframes pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.85); } }
     @keyframes spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) {
@@ -940,22 +968,23 @@
     const metaRow = makeEl('div', { class: 'meta-row' });
     const progress = makeEl('span', { class: 'chip progress', id: 'hudProgress' });
     const qType = makeEl('span', { class: 'chip qtype', id: 'hudQType' });
-    const subtext = makeEl('span', { class: 'subtext', id: 'hudSubtext' });
-    metaRow.append(progress, qType, subtext);
+    const resultBadge = makeEl('span', { class: 'chip result', id: 'hudResult' });
+    metaRow.append(progress, qType, resultBadge);
 
+    const subtext = makeEl('div', { class: 'subtext', id: 'hudSubtext' });
     const timing = makeEl('div', { class: 'timing-row', id: 'hudTiming' });
 
     const errorBox = makeEl('div', { class: 'error-box', id: 'hudErrorBox', hidden: '' });
     const errorText = makeEl('p', { class: 'error-text', id: 'hudErrorText', role: 'alert', 'aria-atomic': 'true' });
     errorBox.append(errorText);
 
-    const controls = makeEl('div', { class: 'controls' });
-    const autoBtn = makeEl('button', { class: 'btn btn-toggle', id: 'hudAutoBtn', type: 'button', 'aria-label': settings.enabled ? 'Restart G3Q Auto' : 'Start G3Q Auto', 'aria-keyshortcuts': settings.enabled ? 'Alt+Shift+R' : 'Alt+Shift+S', title: settings.enabled ? 'Restart Auto on current question (Alt+Shift+R)' : 'Start Auto (Alt+Shift+S)', 'aria-pressed': String(!!settings.enabled) }, settings.enabled ? 'Restart' : 'Start');
-    const copyBtn = makeEl('button', { class: 'btn btn-copy', id: 'hudCopyBtn', type: 'button', 'aria-label': 'Copy quiz prompt', 'aria-keyshortcuts': 'Alt+Shift+C', title: 'Copy prompt (Alt+Shift+C)' }, 'Copy');
-    const fillBtn = makeEl('button', { class: 'btn btn-fill', id: 'hudFillBtn', type: 'button', 'aria-label': 'Fill answer from clipboard', 'aria-keyshortcuts': 'Alt+Shift+F', title: 'Fill answer from clipboard (Alt+Shift+F)' }, 'Fill');
-    controls.append(autoBtn, copyBtn, fillBtn);
+    const controls = makeEl('div', { class: 'controls', role: 'group', 'aria-label': 'Auto controls' });
+    const startBtn = makeEl('button', { class: 'btn btn-start', id: 'hudStartBtn', type: 'button', 'aria-label': 'Start G3Q Auto (Alt+Z)', 'aria-keyshortcuts': 'Alt+Z', title: 'Start Auto (Alt+Z)' }, 'Start (Alt+Z)');
+    const stopBtn = makeEl('button', { class: 'btn btn-stop', id: 'hudStopBtn', type: 'button', 'aria-label': 'Stop G3Q Auto (Alt+X)', 'aria-keyshortcuts': 'Alt+X', title: 'Stop Auto (Alt+X)' }, 'Stop (Alt+X)');
+    const restartBtn = makeEl('button', { class: 'btn btn-restart', id: 'hudRestartBtn', type: 'button', 'aria-label': 'Restart G3Q Auto (Alt+C)', 'aria-keyshortcuts': 'Alt+C', title: 'Restart Auto on current question (Alt+C)' }, 'Restart (Alt+C)');
+    controls.append(startBtn, stopBtn, restartBtn);
 
-    body.append(metaRow, timing, errorBox, controls);
+    body.append(metaRow, subtext, timing, errorBox, controls);
     root.append(toggle, body);
 
     shadow.append(style, root);
@@ -969,13 +998,14 @@
       timer,
       progress,
       qType,
+      resultBadge,
       subtext,
       timing,
       errorBox,
       errorText,
-      autoBtn,
-      copyBtn,
-      fillBtn
+      startBtn,
+      stopBtn,
+      restartBtn
     };
 
     const toggleCollapse = () => {
@@ -999,11 +1029,13 @@
     hudRefs.toggle.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleCollapse(); }
     });
-    hudRefs.autoBtn.addEventListener('click', () => safeSend(
-      settings.enabled ? { type: 'RESTART_AUTO' } : { type: 'SET_ENABLED', enabled: true }
-    ));
-    hudRefs.copyBtn.addEventListener('click', () => { if (!tornDown) copyCurrentPrompt(true); });
-    hudRefs.fillBtn.addEventListener('click', () => safeSend({ type: 'FILL_FROM_CLIPBOARD' }));
+    hudRefs.startBtn.addEventListener('click', () => {
+      if (!settings.enabled) safeSend({ type: 'SET_ENABLED', enabled: true });
+    });
+    hudRefs.stopBtn.addEventListener('click', () => {
+      if (settings.enabled) safeSend({ type: 'SET_ENABLED', enabled: false });
+    });
+    hudRefs.restartBtn.addEventListener('click', () => safeSend({ type: 'RESTART_AUTO' }));
     lastTimerKey = '';
     renderHud();
   };
@@ -1050,11 +1082,15 @@
     const prevStep = hudRefs.root.dataset.step;
     if (prevStep !== s.step) hudRefs.root.dataset.step = s.step;
     setHudText(hudRefs.step, label);
+    const resultText = s.result === 'correct' ? '✓ Correct' : (s.result === 'incorrect' ? '✗ Incorrect' : '');
     setHudText(hudRefs.pillMeta, s.step === 'error'
       ? [s.progress, 'View error'].filter(Boolean).join(' · ')
-      : [s.progress, shortType].filter(Boolean).join(' · '));
+      : [s.progress, resultText || shortType].filter(Boolean).join(' · '));
     setHudText(hudRefs.progress, s.progress || '');
     setHudText(hudRefs.qType, shortType);
+    setHudText(hudRefs.resultBadge, resultText);
+    hudRefs.resultBadge.classList.toggle('is-correct', s.result === 'correct');
+    hudRefs.resultBadge.classList.toggle('is-incorrect', s.result === 'incorrect');
     setHudText(hudRefs.subtext, s.text || '');
     if (hudRefs.subtext.title !== (s.text || '')) hudRefs.subtext.title = s.text || '';
     if (hudRefs.timing) {
@@ -1087,15 +1123,9 @@
     if (hudRefs.toggle.getAttribute('aria-expanded') !== String(!collapsedNow)) hudRefs.toggle.setAttribute('aria-expanded', String(!collapsedNow));
 
     const isOn = !!settings.enabled;
-    setHudText(hudRefs.autoBtn, isOn ? 'Restart' : 'Start');
-    const nextTitle = isOn ? 'Restart Auto on current question (Alt+Shift+R)' : 'Start Auto (Alt+Shift+S)';
-    if (hudRefs.autoBtn.title !== nextTitle) hudRefs.autoBtn.title = nextTitle;
-    const nextAria = isOn ? 'Restart G3Q Auto' : 'Start G3Q Auto';
-    if (hudRefs.autoBtn.getAttribute('aria-label') !== nextAria) hudRefs.autoBtn.setAttribute('aria-label', nextAria);
-    const nextShortcut = isOn ? 'Alt+Shift+R' : 'Alt+Shift+S';
-    if (hudRefs.autoBtn.getAttribute('aria-keyshortcuts') !== nextShortcut) hudRefs.autoBtn.setAttribute('aria-keyshortcuts', nextShortcut);
-    if (hudRefs.autoBtn.getAttribute('aria-pressed') !== String(isOn)) hudRefs.autoBtn.setAttribute('aria-pressed', String(isOn));
-    if (hudRefs.autoBtn.classList.contains('on') !== isOn) hudRefs.autoBtn.classList.toggle('on', isOn);
+    hudRefs.startBtn.disabled = isOn;
+    hudRefs.stopBtn.disabled = !isOn;
+    hudRefs.restartBtn.disabled = false;
     syncTimer();
   };
 
@@ -1211,9 +1241,65 @@
       && (!progress || !lastBgStatusProgress || lastBgStatusProgress === progress);
   };
 
+  const RESULT_BTN_UI_RE = /^(?:view\s*result|see\s*result|પરિણામ\s*જુઓ|પરિણામ|परिणाम\s*देखें|परिणाम)$/i;
+  const NEXT_OR_RESULT_BTN_RE = /^(?:next\s*question|view\s*result|see\s*result|આગળ(?:નો\s*પ્રશ્ન)?|પરિણામ\s*જુઓ|પરિણામ|अगला\s*प्रश्न|परिणाम\s*देखें|अगला|परिणाम)$/i;
+  const CORRECT_BADGE_RE = /^(?:correct|right(?:\s+answer)?|સાચો\s*જવાબ|સાચું|सही\s*उत्तर|सही)[!.:]?$/i;
+  const INCORRECT_BADGE_RE = /^(?:incorrect|wrong(?:\s+answer)?|ખોટો\s*જવાબ|ખોટું|गलत\s*उत्तर|गलत)[!.:]?$/i;
+  const ANSWER_FEEDBACK_HINT_RE = /(?:correct\s*answer|your\s*answer\s*is|did\s*you\s*know|સાચો\s*જવાબ|सही\s*उत्तर)/i;
+  let resultModalSeenAt = 0;
+
+  const detectQuestionFeedback = () => {
+    if (!document.body) return { result: '', hasResultBtn: false };
+    const btns = document.querySelectorAll('button');
+    let hasNextOrResult = false;
+    let hasResultBtn = false;
+    for (let i = 0; i < btns.length; i++) {
+      const b = btns[i];
+      if (!isVisible(b)) continue;
+      const label = cleanText(P.stripTrailingIconText(getText(b)));
+      if (NEXT_OR_RESULT_BTN_RE.test(label)) {
+        hasNextOrResult = true;
+        if (RESULT_BTN_UI_RE.test(label)) hasResultBtn = true;
+      }
+    }
+    if (!hasNextOrResult && !ANSWER_FEEDBACK_HINT_RE.test(getText(document.body).slice(0, 4000))) {
+      return { result: '', hasResultBtn: false };
+    }
+    const candidates = document.querySelectorAll('p, div, span, h1, h2, h3, h4, strong, b');
+    let result = '';
+    for (let i = 0; i < candidates.length; i++) {
+      const el = candidates[i];
+      if (el.children.length > 0 || !isVisible(el)) continue;
+      if (hudHost && hudHost.contains(el)) continue;
+      const txt = cleanText(el.textContent || '');
+      if (!txt || txt.length > 24) continue;
+      if (INCORRECT_BADGE_RE.test(txt)) { result = 'incorrect'; break; }
+      if (CORRECT_BADGE_RE.test(txt)) { result = 'correct'; }
+    }
+    return { result, hasResultBtn };
+  };
+
   const checkForNewQuestion = (forceNotify = false) => {
     if (tornDown) return;
     if (!forceNotify && !settingsReady) return;
+    // Detect visible Correct/Incorrect feedback modal and recover if View Result gets stuck on Checking.
+    if (lastSignature !== 'RESULT_PAGE') {
+      const fb = detectQuestionFeedback();
+      if (fb.result && statusObj.result !== fb.result) {
+        updateStatus({ result: fb.result });
+      }
+      if (fb.hasResultBtn && statusObj.step === 'checking' && /Loading next|Opening result/i.test(statusObj.text || '')) {
+        if (!resultModalSeenAt) {
+          resultModalSeenAt = Date.now();
+        } else if (Date.now() - resultModalSeenAt >= 2500) {
+          resultModalSeenAt = 0;
+          const frozenMs = statusObj.startedAt ? Date.now() - statusObj.startedAt : statusObj.frozenMs;
+          updateStatus({ step: 'done', text: 'Click View Result', error: '', startedAt: null, frozenMs, result: fb.result || statusObj.result });
+        }
+      } else {
+        resultModalSeenAt = 0;
+      }
+    }
     if (lastSignature === 'RESULT_PAGE') {
       const hasAnyCard = !!document.querySelector('[data-quiz-question-card]');
       if (!hasAnyCard) {
@@ -1221,7 +1307,7 @@
           lastSignature = '';
           lastResultPath = '';
           cachedHeaderEl = null;
-          updateStatus({ step: 'idle', text: settings.enabled ? 'Watching questions…' : 'Ready (click Start)', error: '', progress: '', qType: '', startedAt: null, frozenMs: null });
+          updateStatus({ step: 'idle', text: settings.enabled ? 'Watching questions…' : 'Ready (Alt+Z to Start)', error: '', progress: '', qType: '', result: '', startedAt: null, frozenMs: null });
         }
         return;
       }
@@ -1256,7 +1342,7 @@
         cachedHeaderEl = null;
         currentQuestion = null;
         if (statusObj.step !== 'idle' && statusObj.step !== 'done') {
-          updateStatus({ step: 'idle', text: settings.enabled ? 'Watching questions…' : 'Ready (click Start)', error: '', progress: '', qType: '', startedAt: null, frozenMs: null });
+          updateStatus({ step: 'idle', text: settings.enabled ? 'Watching questions…' : 'Ready (Alt+Z to Start)', error: '', progress: '', qType: '', result: '', startedAt: null, frozenMs: null });
         }
       }
       return;
@@ -1307,6 +1393,7 @@
     lastFillKey = curFillKey;
     lastCardEl = card;
     currentQuestion = q;
+    resultModalSeenAt = 0;
     const progress = curQKey ? `Q${curQKey}` : '';
 
     // Dispatch NEW_QUESTION immediately ahead of Shadow DOM HUD paint for ~1-15ms faster IPC!
@@ -1323,6 +1410,7 @@
           error: '',
           progress,
           qType: q.type,
+          result: '',
           startedAt: Date.now(),
           frozenMs: null,
           aiMs: null,
@@ -1336,13 +1424,14 @@
         error: '',
         progress,
         qType: q.type,
+        result: '',
         startedAt: Date.now(),
         frozenMs: null,
         aiMs: null,
         fillMs: null
       });
     } else {
-      updateStatus({ step: 'idle', text: 'Detected', error: '', progress, qType: q.type, startedAt: null, frozenMs: null, aiMs: null, fillMs: null });
+      updateStatus({ step: 'idle', text: 'Detected', error: '', progress, qType: q.type, result: '', startedAt: null, frozenMs: null, aiMs: null, fillMs: null });
     }
 
     if (settings.autoCopy && !isAutoActive) {
@@ -1385,7 +1474,7 @@
         lastBgStatusStep = 'idle';
         updateStatus({
           step: 'idle',
-          text: settings.enabled ? 'Watching questions…' : 'Ready (click Start)',
+          text: settings.enabled ? 'Watching questions…' : 'Ready (Alt+Z to Start)',
           error: '',
           startedAt: null,
           frozenMs: null
@@ -1409,7 +1498,14 @@
         return;
       }
       if (hasObj) {
-        updateStatus(msg.status);
+        const patch = { ...msg.status };
+        if (patch.result === undefined) {
+          const sameProg = !patch.progress || !statusObj.progress || patch.progress === statusObj.progress;
+          if (!sameProg || patch.step === 'asking' || patch.step === 'copying') {
+            patch.result = '';
+          }
+        }
+        updateStatus(patch);
       } else {
         setStatus(msg.text || '');
       }
@@ -1492,7 +1588,7 @@
     if (!settingsLoadedFromMessage && statusObj.step === 'idle') {
       updateStatus({
         step: 'idle',
-        text: settings.enabled ? 'Watching questions…' : 'Ready (click Start)',
+        text: settings.enabled ? 'Watching questions…' : 'Ready (Alt+Z to Start)',
         error: '',
         startedAt: null,
         frozenMs: null

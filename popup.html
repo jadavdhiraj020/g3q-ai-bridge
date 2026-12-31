@@ -8,7 +8,7 @@
     :root { color-scheme: light; }
     * { box-sizing: border-box; }
     body {
-      width: 336px;
+      width: 372px;
       margin: 0;
       padding: 12px;
       font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -48,6 +48,8 @@
     .live-badges { margin-left: auto; display: flex; align-items: center; gap: 4px; flex-shrink: 0; white-space: nowrap; }
     .chip { padding: 1px 6px; border-radius: 5px; font-size: 10.5px; font-weight: 700; background: rgba(255,255,255,.12); color: #f1f5f9; }
     .chip.type { background: var(--accent-bg); color: var(--accent); }
+    .chip.result.is-correct { background: rgba(22, 163, 74, .28); color: #86efac; }
+    .chip.result.is-incorrect { background: rgba(220, 38, 38, .28); color: #fca5a5; }
     .chip:empty { display: none; }
     .live-timer { font-size: 11px; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
     .live-detail { margin-top: 5px; min-height: 1.4em; font-size: 11.5px; color: #cbd5e1; overflow-wrap: anywhere; }
@@ -166,68 +168,39 @@
     button:not(:disabled):active { transform: translateY(1px); }
     button:disabled, select:disabled { opacity: 0.55; cursor: not-allowed; }
     button[aria-busy="true"] { cursor: progress; }
-    #automationSummary { margin: 6px 0 8px; font-size: 12px; font-weight: 600; }
-    #toggleAuto:disabled { background: #475569; opacity: 0.85; }
 
-    .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .action-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
     button.action {
       border: 0;
       border-radius: 9px;
-      padding: 10px 12px;
-      font: 700 13.5px system-ui, sans-serif;
+      padding: 10px 6px;
+      font: 700 12px system-ui, sans-serif;
       cursor: pointer;
       color: #fff;
+      text-align: center;
+      white-space: nowrap;
     }
-    #toggleAuto { width: 100%; margin-bottom: 8px; background: #15803d; }
-    #toggleAuto:hover { background: #166534; }
-    #toggleAuto.on { background: #b91c1c; }
-    #toggleAuto.on:hover { background: #991b1b; }
-    #copyBtn { background: #334155; padding: 8px 10px; font-size: 12.5px; }
-    #copyBtn:hover { background: #475569; }
-    #fillBtn { background: #1d4ed8; padding: 8px 10px; font-size: 12.5px; }
-    #fillBtn:hover { background: #1e40af; }
+    #startBtn { background: #15803d; }
+    #startBtn:hover:not(:disabled) { background: #166534; }
+    #stopBtn { background: #b91c1c; }
+    #stopBtn:hover:not(:disabled) { background: #991b1b; }
+    #restartBtn { background: #1d4ed8; }
+    #restartBtn:hover:not(:disabled) { background: #1e40af; }
+    #startBtn:disabled, #stopBtn:disabled, #restartBtn:disabled {
+      background: #e2e8f0;
+      color: #64748b;
+      opacity: 1;
+      cursor: not-allowed;
+    }
 
-    details.more {
-      margin-top: 10px;
-      background: #fff;
-      border: 1px solid #e2e8f0;
-      border-radius: 10px;
-      padding: 0 10px;
-    }
-    details.more summary {
-      padding: 8px 0;
-      font-size: 12px;
-      font-weight: 600;
-      color: #334155;
-      border-radius: 6px;
-      cursor: pointer;
-      list-style-position: inside;
-      user-select: none;
-    }
-    details.more summary:hover { color: #0f172a; }
-    details.more[open] .more-body { padding: 2px 0 9px; border-top: 1px solid #f1f5f9; }
-    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; }
-    label { color: #334155; cursor: pointer; font-size: 12.5px; }
-    select.compact, input[type="number"] {
-      border: 1px solid #cbd5e1;
-      border-radius: 6px;
-      padding: 3px 6px;
-      font: inherit;
-      font-size: 12px;
-      background: #fff;
-      color: #0f172a;
-    }
-    input[type="number"] { width: 60px; }
-    .hint { font-size: 11px; color: #475569; margin: 7px 0 0; }
-
-    button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+    button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
     .live-card button:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
   </style>
 </head>
 <body>
   <div class="header">
     <h1>G3Q AI Bridge</h1>
-    <span class="ver">Pick AI → Start Auto</span>
+    <span class="ver">Pick AI → Start</span>
   </div>
 
   <div id="liveCard" class="live-card" data-step="idle" role="region" aria-label="Live quiz status">
@@ -237,6 +210,7 @@
       <div class="live-badges">
         <span id="liveProgress" class="chip"></span>
         <span id="liveType" class="chip type"></span>
+        <span id="liveResult" class="chip result"></span>
         <span id="liveTimer" class="live-timer" aria-hidden="true"></span>
       </div>
     </div>
@@ -287,48 +261,15 @@
     </div>
     <select id="aiTabSelect" class="ai-select" aria-label="AI tab for prompts" aria-describedby="accountHint" hidden></select>
     <div id="accountHint" class="manual-hint" hidden>Pick a tab to pin it. Changing tabs stops the current run.</div>
-    <div id="manualHint" class="manual-hint" hidden>Copy Prompt → paste into your AI → copy its answer → return to the quiz and click Fill Answer.</div>
+    <div id="manualHint" class="manual-hint" hidden>Clipboard mode is selected. Pick an AI provider above to use Start, Stop, and Restart.</div>
     <div id="fastTip" class="fast-tip" hidden>Keep the AI tab signed in while Auto runs.</div>
   </div>
 
-  <div id="automationSummary" class="manual-hint" role="status"></div>
-  <button aria-describedby="automationSummary" id="toggleAuto" class="action" type="button" disabled>Start Auto</button>
-  <div class="btns">
-    <button id="copyBtn" class="action" type="button">Copy Prompt</button>
-    <button id="fillBtn" class="action" type="button">Fill Answer</button>
+  <div class="action-row" role="group" aria-label="Auto controls">
+    <button id="startBtn" class="action" type="button" title="Start Auto (Alt+Z)" aria-keyshortcuts="Alt+Z" disabled>Start (Alt+Z)</button>
+    <button id="stopBtn" class="action" type="button" title="Stop Auto (Alt+X)" aria-keyshortcuts="Alt+X" disabled>Stop (Alt+X)</button>
+    <button id="restartBtn" class="action" type="button" title="Restart Auto on current question (Alt+C)" aria-keyshortcuts="Alt+C" disabled>Restart (Alt+C)</button>
   </div>
-
-  <details class="more" id="moreOptions">
-    <summary>More options</summary>
-    <div class="more-body">
-      <div class="row">
-        <label for="mode">Mode</label>
-        <select id="mode" class="compact">
-          <option value="auto-chatgpt">Full Auto (AI tab)</option>
-          <option value="clipboard-only">Clipboard / AI Sidebar</option>
-        </select>
-      </div>
-      <div class="row">
-        <label for="autoCopy">Auto-copy when AI Auto is off</label>
-        <input id="autoCopy" type="checkbox">
-      </div>
-      <div class="row">
-        <label for="autoSubmit">Auto-submit</label>
-        <input id="autoSubmit" type="checkbox">
-      </div>
-      <div class="row">
-        <label for="autoNext">Auto-next after submit</label>
-        <input id="autoNext" type="checkbox">
-      </div>
-      <div class="row">
-        <label for="delaySec">Min time before submit (sec)</label>
-        <input id="delaySec" type="number" min="0" max="60" step="0.5">
-      </div>
-      <p class="hint">
-        Shortcuts: <b>Alt+Shift+S</b> start · <b>Alt+Shift+R</b> restart · <b>Alt+Shift+C</b> copy · <b>Alt+Shift+F</b> fill.
-      </p>
-    </div>
-  </details>
 
   <script src="shared/providers.js"></script>
   <script src="popup.js"></script>

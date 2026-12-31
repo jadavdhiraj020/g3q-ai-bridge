@@ -62,27 +62,21 @@
   "commands": {
     "start-auto": {
       "suggested_key": {
-        "default": "Alt+Shift+S"
+        "default": "Alt+Z"
       },
       "description": "Start G3Q Auto on the current quiz tab"
     },
+    "stop-auto": {
+      "suggested_key": {
+        "default": "Alt+X"
+      },
+      "description": "Stop G3Q Auto"
+    },
     "restart-auto": {
       "suggested_key": {
-        "default": "Alt+Shift+R"
+        "default": "Alt+C"
       },
       "description": "Restart G3Q Auto on the current question using the existing AI tab"
-    },
-    "fill-from-clipboard": {
-      "suggested_key": {
-        "default": "Alt+Shift+F"
-      },
-      "description": "Fill current G3Q question using the answer in clipboard"
-    },
-    "copy-current-question": {
-      "suggested_key": {
-        "default": "Alt+Shift+C"
-      },
-      "description": "Copy formatted prompt for the current G3Q question"
     }
   }
 }

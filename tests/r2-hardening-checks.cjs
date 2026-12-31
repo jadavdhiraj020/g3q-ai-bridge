@@ -296,7 +296,7 @@ function mustThrow(fn) {
       await new Promise((r) => setTimeout(r, 120));
       const host = document.getElementById('g3q-ai-bridge-widget');
       const sr = host && host.shadowRoot;
-      const reqIds = ['hudToggle', 'hudStep', 'hudPillMeta', 'hudTimer', 'hudProgress', 'hudQType', 'hudSubtext', 'hudErrorBox', 'hudErrorText', 'hudAutoBtn', 'hudCopyBtn', 'hudFillBtn'];
+      const reqIds = ['hudToggle', 'hudStep', 'hudPillMeta', 'hudTimer', 'hudProgress', 'hudQType', 'hudResult', 'hudSubtext', 'hudErrorBox', 'hudErrorText', 'hudStartBtn', 'hudStopBtn', 'hudRestartBtn'];
       const missingIds = sr ? reqIds.filter((id) => !sr.getElementById(id)) : reqIds;
 
       const gotQ = await new Promise((res) => window.__qh[0]({ type: 'GET_CURRENT_QUESTION' }, { id: 'ext1' }, res));

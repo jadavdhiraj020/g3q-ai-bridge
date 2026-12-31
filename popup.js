@@ -1,7 +1,8 @@
 const P = window.G3QProviders;
 
-const automationSummary = document.getElementById('automationSummary');
-const toggleAuto = document.getElementById('toggleAuto');
+const startBtn = document.getElementById('startBtn');
+const stopBtn = document.getElementById('stopBtn');
+const restartBtn = document.getElementById('restartBtn');
 const providerEl = document.getElementById('provider');
 const customUrlRow = document.getElementById('customUrlRow');
 const customAiUrlEl = document.getElementById('customAiUrl');
@@ -15,19 +16,13 @@ const aiTabSelect = document.getElementById('aiTabSelect');
 const accountHint = document.getElementById('accountHint');
 const manualHint = document.getElementById('manualHint');
 const fastTip = document.getElementById('fastTip');
-const modeEl = document.getElementById('mode');
-const autoCopyEl = document.getElementById('autoCopy');
-const autoSubmitEl = document.getElementById('autoSubmit');
-const autoNextEl = document.getElementById('autoNext');
-const delaySecEl = document.getElementById('delaySec');
-const copyBtn = document.getElementById('copyBtn');
-const fillBtn = document.getElementById('fillBtn');
 const chatBadge = document.getElementById('chatBadge');
 
 const liveCard = document.getElementById('liveCard');
 const liveStep = document.getElementById('liveStep');
 const liveProgress = document.getElementById('liveProgress');
 const liveType = document.getElementById('liveType');
+const liveResult = document.getElementById('liveResult');
 const liveTimer = document.getElementById('liveTimer');
 const liveDetail = document.getElementById('liveDetail');
 const liveSpeed = document.getElementById('liveSpeed');
@@ -183,6 +178,8 @@ function showLocalError(detailText, opts = {}) {
   liveStep.textContent = 'Error';
   liveProgress.textContent = '';
   liveType.textContent = '';
+  liveResult.textContent = '';
+  liveResult.className = 'chip result';
   liveTimer.textContent = '';
   setTextIfChanged(liveSpeed, '');
   liveDetail.textContent = detailText;
@@ -238,12 +235,18 @@ function updateDraftControls() {
     chip.disabled = connectPending;
   });
   // Starting while a provider change is being saved can start with the previous
-  // provider and bypass its access and tab checks. Restarting must remain available.
+  // provider and bypass its access and tab checks. Stop stays available while running.
+  const en = !!currentSettings?.enabled;
+  const isClipboard = providerEl.value === 'clipboard';
   const providerSettled = lastState && currentSettings && !pendingWrites && !choosingProvider
     && getEffectiveProvider(currentSettings) === providerEl.value
     && (!lastState.aiProvider || lastState.aiProvider === providerEl.value);
-  toggleAuto.disabled = togglePending || (!currentSettings?.enabled && (dirty || !providerSettled));
-  toggleAuto.setAttribute('aria-busy', String(togglePending));
+  startBtn.disabled = togglePending || en || isClipboard || dirty || !providerSettled;
+  stopBtn.disabled = togglePending || !en;
+  restartBtn.disabled = togglePending || isClipboard || (!en && (dirty || !providerSettled));
+  startBtn.setAttribute('aria-busy', String(togglePending));
+  stopBtn.setAttribute('aria-busy', String(togglePending));
+  restartBtn.setAttribute('aria-busy', String(togglePending));
 }
 
 function markDraft() {
@@ -366,29 +369,6 @@ function render(state) {
   const effectiveProvider = getEffectiveProvider(state.settings);
 
   if (providerEl.value !== effectiveProvider) providerEl.value = effectiveProvider;
-  if (modeEl.value !== state.settings.mode) modeEl.value = state.settings.mode;
-  const ac = !!state.settings.autoCopy;
-  const as = !!state.settings.autoSubmit;
-  const an = !!state.settings.autoNext;
-  if (autoCopyEl.checked !== ac) autoCopyEl.checked = ac;
-  if (autoSubmitEl.checked !== as) autoSubmitEl.checked = as;
-  autoNextEl.disabled = delaySecEl.disabled = !as;
-  if (autoNextEl.checked !== (as && an)) autoNextEl.checked = as && an;
-  const action = !as ? 'Fill only. Review and submit manually.'
-    : an ? 'Fill, submit and advance automatically.' : 'Fill and submit. Click Next manually.';
-  setTextIfChanged(automationSummary, effectiveProvider === 'clipboard' ? 'After Fill Answer: ' + action : action);
-  if (document.activeElement !== delaySecEl) {
-    const dv = String(state.settings.delaySec ?? 0);
-    if (delaySecEl.value !== dv) delaySecEl.value = dv;
-  }
-
-  const en = !!state.settings.enabled;
-  setTextIfChanged(toggleAuto, en ? 'Restart Auto' : 'Start Auto');
-  toggleAuto.title = en
-    ? 'Restart G3Q Auto on the current question using the existing AI tab (Alt+Shift+R).'
-    : 'Start G3Q Auto on the current quiz tab (Alt+Shift+S).';
-  toggleAuto.hidden = effectiveProvider === 'clipboard' && !en;
-  toggleAuto.classList.toggle('on', en);
 
   renderAiConnection(state, effectiveProvider);
   updateDraftControls();
@@ -410,6 +390,10 @@ function render(state) {
   setTextIfChanged(liveStep, label);
   setTextIfChanged(liveProgress, s.progress || '');
   setTextIfChanged(liveType, s.qType ? (TYPE_BADGES[s.qType] || s.qType) : '');
+  const resultText = s.result === 'correct' ? '✓ Correct' : (s.result === 'incorrect' ? '✗ Incorrect' : '');
+  setTextIfChanged(liveResult, resultText);
+  liveResult.classList.toggle('is-correct', s.result === 'correct');
+  liveResult.classList.toggle('is-incorrect', s.result === 'incorrect');
   setTextIfChanged(liveDetail, s.text || 'Ready');
 
   let timerText = '';
@@ -791,127 +775,95 @@ openAiBtn.addEventListener('click', () => {
   });
 });
 
-toggleAuto.addEventListener('click', () => {
+function validateAutoReady() {
+  const provId = getEffectiveProvider(currentSettings);
+  const meta = getProviderMeta(provId);
+  if (meta.isClipboard) return false;
+  if (meta.isCustom && !(P ? P.normalizeCustomUrl(currentSettings.customAiUrl || '').ok : !!currentSettings.customAiUrl)) {
+    showLocalError('Enter a Custom AI URL and click Save & Connect first.');
+    return false;
+  }
+  if (lastState?.aiPermissionGranted === false) {
+    showLocalError(`Click Grant Access for ${meta.short} first.`);
+    return false;
+  }
+  if (lastState?.selectedAiTabId != null && !lastState.aiTabOpen && !lastState.aiTabDiscarded) {
+    showLocalError('Selected AI tab is missing — choose another or click Open.');
+    return false;
+  }
+  return true;
+}
+
+function runControlAction(kind) {
   if (togglePending) return;
   if (!currentSettings) {
     refresh();
     return;
   }
   localNoticeUntil = 0;
-  const isRestart = !!currentSettings.enabled;
+  const en = !!currentSettings.enabled;
   const settledSameProvider = lastState && !pendingWrites && !choosingProvider
     && getEffectiveProvider(currentSettings) === providerEl.value
     && (!lastState.aiProvider || lastState.aiProvider === providerEl.value);
-  if (!isRestart && !settledSameProvider) return;
-  if (!isRestart && settledSameProvider && currentSettings.mode !== 'clipboard-only') {
-    const provId = getEffectiveProvider(currentSettings);
-    const meta = getProviderMeta(provId);
-    if (!meta.isClipboard) {
-      if (meta.isCustom && !(P ? P.normalizeCustomUrl(currentSettings.customAiUrl || '').ok : !!currentSettings.customAiUrl)) {
-        showLocalError('Enter a Custom AI URL and click Save & Connect first.');
-        return;
-      }
-      if (lastState.aiPermissionGranted === false) {
-        showLocalError(`Click Grant Access for ${meta.short} first.`);
-        return;
-      }
-      if (lastState.selectedAiTabId != null && !lastState.aiTabOpen && !lastState.aiTabDiscarded) {
-        showLocalError('Selected AI tab is missing — choose another or click Open.');
-        return;
-      }
-    }
+
+  if (kind === 'start') {
+    if (en || !settledSameProvider || currentSettings.mode === 'clipboard-only') return;
+    if (!validateAutoReady()) return;
+  } else if (kind === 'stop') {
+    if (!en) return;
+  } else if (kind === 'restart') {
+    if (currentSettings.mode === 'clipboard-only') return;
+    if (!en && (!settledSameProvider || !validateAutoReady())) return;
+  } else {
+    return;
   }
+
   togglePending = true;
   revision++;
   pendingWrites++;
   updateDraftControls();
-  const payload = isRestart ? { type: 'RESTART_AUTO' } : { type: 'SET_ENABLED', enabled: true };
+  const payload = kind === 'restart'
+    ? { type: 'RESTART_AUTO' }
+    : { type: 'SET_ENABLED', enabled: kind === 'start' };
+  const fallbackErr = kind === 'start'
+    ? 'Could not start Auto'
+    : (kind === 'stop' ? 'Could not stop Auto' : 'Could not restart Auto');
   safeMsg(payload, (res) => {
     pendingWrites--;
     revision++;
     togglePending = false;
     if (res?.ok && res.settings) {
       currentSettings = res.settings;
-      // Keep the visible action consistent with the next click even during a slow poll.
       if (lastState && !pendingWrites && !choosingProvider) render({ ...lastState, settings: res.settings });
     }
     updateDraftControls();
     if ((!res || res.ok === false) && chrome.runtime?.id) {
-      showLocalError(res?.error || (isRestart ? 'Could not restart Auto' : 'Could not start Auto'));
+      showLocalError(res?.error || fallbackErr);
     }
     refresh();
   });
-});
+}
 
-modeEl.addEventListener('change', () => {
-  if (modeEl.value === 'clipboard-only') {
-    update({ mode: 'clipboard-only', provider: 'clipboard' });
-  } else {
-    const cur = getEffectiveProvider(currentSettings);
-    const nextProvider = cur === 'clipboard' ? 'chatgpt' : cur;
-    update({ mode: 'auto-chatgpt', provider: nextProvider });
+startBtn.addEventListener('click', () => runControlAction('start'));
+stopBtn.addEventListener('click', () => runControlAction('stop'));
+restartBtn.addEventListener('click', () => runControlAction('restart'));
+
+window.addEventListener('keydown', (e) => {
+  if (e.repeat || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (e.code === 'KeyZ') {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!startBtn.disabled) runControlAction('start');
+  } else if (e.code === 'KeyX') {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!stopBtn.disabled) runControlAction('stop');
+  } else if (e.code === 'KeyC') {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!restartBtn.disabled) runControlAction('restart');
   }
-});
-autoCopyEl.addEventListener('change', () => update({ autoCopy: autoCopyEl.checked }));
-autoSubmitEl.addEventListener('change', () => update({ autoSubmit: autoSubmitEl.checked }));
-autoNextEl.addEventListener('change', () => update({ autoNext: autoNextEl.checked }));
-delaySecEl.addEventListener('change', () => {
-  const raw = Number(delaySecEl.value);
-  const val = Number.isFinite(raw) ? Math.max(0, Math.min(60, raw)) : 0;
-  delaySecEl.value = val;
-  update({ delaySec: val });
-});
-
-copyBtn.addEventListener('click', () => {
-  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    if (chrome.runtime.lastError || !tabs || !tabs[0]) {
-      showLocalError('Open a G3Q quiz tab first');
-      return;
-    }
-    const isQuiz = /^https:\/\/quiz\.g3q\.ai\//.test(String(tabs[0].url || ''));
-    chrome.tabs.sendMessage(tabs[0].id, { type: 'COPY_CURRENT_QUESTION' }, (res) => {
-      if (chrome.runtime.lastError || !res) {
-        showLocalError(isQuiz ? 'Reload the G3Q quiz tab (F5) and try again' : 'Open a G3Q quiz tab first');
-        return;
-      }
-      if (!res.copied) {
-        showLocalError(
-          res.question ? 'Click the quiz page and try Copy again' : 'No active question found',
-          res.question ? { kind: 'copy' } : {}
-        );
-        return;
-      }
-      localNoticeUntil = 0;
-      schedulePoll(150);
-    });
-  });
-});
-
-fillBtn.addEventListener('click', () => {
-  localNoticeUntil = 0;
-  chrome.tabs.query({ active: true, currentWindow: true }, async (tabs) => {
-    if (chrome.runtime.lastError || !tabs || !tabs[0]) {
-      showLocalError('Open a G3Q quiz tab first');
-      return;
-    }
-    const tab = tabs[0];
-    const isQuiz = /^https:\/\/quiz\.g3q\.ai\//.test(String(tab.url || ''));
-    if (!isQuiz) {
-      showLocalError('Open your G3Q quiz tab first, then click Fill Answer');
-      return;
-    }
-    let clipText = '';
-    try {
-      clipText = await navigator.clipboard.readText();
-    } catch {}
-    safeMsg({ type: 'FILL_FROM_CLIPBOARD', tabId: tab.id, text: clipText || undefined }, (res) => {
-      if ((!res || res.ok === false) && chrome.runtime?.id) {
-        showLocalError(res?.error || 'Could not fill answer');
-      }
-      schedulePoll(200, true);
-    });
-  });
-});
+}, true);
 
 function onStorageChanged(changes, area) {
   if (!lastState || pendingWrites || choosingProvider || connectPending) return;

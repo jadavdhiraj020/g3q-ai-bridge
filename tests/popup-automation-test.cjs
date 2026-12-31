@@ -30,24 +30,30 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
     await page.setContent(require('node:fs').readFileSync(path.join(root, 'popup.html'), 'utf8'));
     await page.addScriptTag({ path: path.join(root, 'shared/providers.js') });
     await page.addScriptTag({ path: path.join(root, 'popup.js') });
-    const summary = page.locator('#automationSummary');
-    const toggle = page.locator('#toggleAuto');
-    assert.match(await summary.textContent(), /submit manually/);
-    assert(await page.isDisabled('#autoNext'));
-    assert(!await page.isChecked('#autoNext'));
-    await page.evaluate(() => window.pushSettings({ autoSubmit: true }));
-    assert.match(await summary.textContent(), /advance automatically/);
-    assert(await page.isChecked('#autoNext'));
-    await page.evaluate(() => window.pushSettings({ autoSubmit: true, autoNext: false }));
-    assert.match(await summary.textContent(), /Next manually/);
-    await toggle.click();
-    assert.equal(await toggle.textContent(), 'Restart Auto');
-    await toggle.click();
-    assert.deepEqual(await page.evaluate(() => window.toggles), [true]);
+    const startBtn = page.locator('#startBtn');
+    const stopBtn = page.locator('#stopBtn');
+    const restartBtn = page.locator('#restartBtn');
+    assert.equal(await page.locator('#copyBtn').count(), 0);
+    assert.equal(await page.locator('#fillBtn').count(), 0);
+    assert.equal(await page.locator('#moreOptions').count(), 0);
+    assert.equal(await page.locator('#automationSummary').count(), 0);
+    assert(await startBtn.isEnabled());
+    assert(await stopBtn.isDisabled());
+    assert(await restartBtn.isEnabled());
+    await startBtn.click();
+    assert(await startBtn.isDisabled());
+    assert(await stopBtn.isEnabled());
+    assert(await restartBtn.isEnabled());
+    await restartBtn.click();
     assert.equal(await page.evaluate(() => window.restarts), 1);
+    await stopBtn.click();
+    assert.deepEqual(await page.evaluate(() => window.toggles), [true, false]);
+    assert(await startBtn.isEnabled());
+    assert(await stopBtn.isDisabled());
     await page.evaluate(() => window.pushSettings({ mode: 'clipboard-only', provider: 'clipboard' }));
-    assert(await toggle.isHidden());
-    assert(await page.isVisible('#fillBtn'));
+    assert(await startBtn.isDisabled());
+    assert(await stopBtn.isDisabled());
+    assert(await restartBtn.isDisabled());
     await page.evaluate(() => change({ g3qBridgeStatus: { newValue: {
       step: 'error', manualReview: true, text: 'Check submission', error: 'Check the quiz result'
     } } }, 'session'));
@@ -57,7 +63,7 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
       step: 'error', manualReview: false, error: 'AI is unavailable'
     } } }, 'session'));
     assert.equal(await page.locator('#retryBtn').count(), 0);
-    console.log('PASS: automation summary, unpinned start, immediate restart and manual clipboard');
+    console.log('PASS: simplified 3-button popup (Start, Stop, Restart) and removed extra options');
   } finally {
     await browser.close();
   }
