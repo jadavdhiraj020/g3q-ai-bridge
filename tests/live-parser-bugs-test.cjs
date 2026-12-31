@@ -1,4 +1,4 @@
-﻿const path = require('path');
+const path = require('path');
 const fs = require('fs');
 const vm = require('vm');
 const assert = require('assert');
@@ -233,6 +233,22 @@ test('R4: providers.js handles localhost:3000, LAN IP, #state?udm=50, /en/login,
   assert.strictEqual(PR.scoreTabForProvider('https://www.google.com/search?q=test&udm=14', 'google-ai'), 0);
   assert.strictEqual(PR.scoreTabForProvider('https://grok.com/en/login', 'custom', 'https://grok.com/'), 0);
   assert.strictEqual(PR.scoreTabForProvider('http://localhost:8080/shared/chat', 'custom', 'http://localhost:8080/shared/chat'), 100);
+});
+
+test('A7: Match recovers disjoint exact Option -> Row swap and rejects overlap/partial', () => {
+  const m = P.parseAnswer(
+    { type: 'Match', rows: ['Gujarat', 'Maharashtra'], options: ['Gandhinagar', 'Mumbai'] },
+    'Gandhinagar -> Gujarat\nMumbai -> Maharashtra'
+  );
+  sameArr(m.pairs.map((p) => p.optionText), ['Gandhinagar', 'Mumbai']);
+  assert.throws(() => P.parseAnswer(
+    { type: 'Match', rows: ['A', 'B'], options: ['B', 'C'] },
+    'B -> A\nC -> B'
+  ));
+  assert.throws(() => P.parseAnswer(
+    { type: 'Match', rows: ['Gujarat', 'Maharashtra'], options: ['Gandhinagar', 'Mumbai'] },
+    'Gandhinagar -> Gujarat\nMaharashtra -> Mumbai'
+  ));
 });
 
 let pass = 0;

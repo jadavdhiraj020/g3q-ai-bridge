@@ -22,4 +22,26 @@ assert.throws(() => parse(tf, block('True') + '\n' + block('False')), /conflict/
 assert.throws(() => parse(tf, 'Here are top web results for exploring this topic:\nTrue or False?\nLearn more'), /web results/i);
 const sourceOption = { type: 'Multiple choice', options: ['Source: example.org', 'Other'] };
 assert.throws(() => parse(sourceOption, block('Other') + '\n' + block('Source: example.org')), /conflict/i);
-console.log('Multiple answer safety: 11 passed');
+
+// A4: Contradictory explicit label vs trailing option text must throw { conflicting: true }
+const abcd = { type: 'Multiple choice', options: ['Alpha', 'Beta', 'Gamma', 'Delta'] };
+for (const bad of ['C) Beta', '(A) Beta', 'B. Alpha', '3. Alpha', 'Option 2: Alpha', '[D] Alpha']) {
+  assert.throws(() => parse(abcd, bad), (err) => err && err.conflicting === true, bad);
+}
+assert.throws(() => parse({ type: 'Multiple choice', options: ['2020', '2021'] }, '2. 2020'), (err) => err && err.conflicting === true);
+assert.equal(parse(abcd, '- 4. Delta').optionText, 'Delta');
+assert.equal(parse(abcd, 'Answer: B').optionText, 'Beta');
+assert.equal(parse({ type: 'Multiple choice', options: ['A) First', 'B) Second'] }, 'A) First').optionText, 'A) First');
+
+// A6: Dual-AI isSameParsedAnswer rejects distinct optionIndex when literal optionText differs
+const isSame = context.self.G3QBridgeParser.isSameParsedAnswer;
+const dupNum = { type: 'Multiple choice', options: ['10,000', '10000'] };
+assert.equal(isSame(dupNum, { optionIndex: 0, optionText: '10,000' }, { optionIndex: 1, optionText: '10000' }), false);
+assert.equal(isSame(dupNum, { optionIndex: 0, optionText: '10,000 crore' }, { optionIndex: 1, optionText: '10,000 crore' }), true);
+const fillDup = { type: 'Fill in the blank', options: ['10,000', '10000'], expectedBlankCount: 1 };
+assert.equal(isSame(fillDup, { picks: [{ blankNumber: 1, optionIndex: 0, optionText: '10,000' }] }, { picks: [{ blankNumber: 1, optionIndex: 1, optionText: '10000' }] }), false);
+const matchDup = { type: 'Match', rows: ['R1'], options: ['A', 'a'] };
+assert.equal(isSame(matchDup, { pairs: [{ rowIndex: 0, rowText: 'R1', optionIndex: 0, optionText: 'A' }] }, { pairs: [{ rowIndex: 0, rowText: 'R1', optionIndex: 1, optionText: 'a' }] }), false);
+assert.equal(isSame(matchDup, { pairs: [{ rowIndex: 0, rowText: 'R1', optionIndex: 0, optionText: 'A' }] }, { pairs: [{ rowIndex: 0, rowText: 'R1', optionIndex: 0, optionText: 'A' }] }), true);
+
+console.log('Multiple answer safety: 26 passed');

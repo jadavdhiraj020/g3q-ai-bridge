@@ -1025,7 +1025,31 @@ function getExactButtonState(label, scopeCardOnly) {
   const r0 = el.getBoundingClientRect();
   if (r0.top < 0 || r0.bottom > window.innerHeight) el.scrollIntoView({ block: 'center', behavior: 'instant' });
   const r = el.getBoundingClientRect();
-  return { state: 'ready', x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  const pickUnobstructedPoint = (target, rect) => {
+    const hud = document.getElementById('g3q-ai-bridge-widget');
+    const isHit = (px, py) => {
+      const hit = document.elementFromPoint(px, py);
+      if (!hit || (hud && (hit === hud || hud.contains(hit)))) return false;
+      return hit === target || target.contains(hit);
+    };
+    const left = Math.max(0, rect.left);
+    const right = Math.min(window.innerWidth, rect.right);
+    const top = Math.max(0, rect.top);
+    const bottom = Math.min(window.innerHeight, rect.bottom);
+    const midY = (top + bottom) / 2;
+    for (const fx of [0.5, 0.72, 0.85, 0.28, 0.15]) {
+      const px = left + (right - left) * fx;
+      if (isHit(px, midY)) return { x: px, y: midY };
+    }
+    const midX = (left + right) / 2;
+    for (const fy of [0.25, 0.75]) {
+      const py = top + (bottom - top) * fy;
+      if (isHit(midX, py)) return { x: midX, y: py };
+    }
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, obscured: true };
+  };
+  const pt = pickUnobstructedPoint(el, r);
+  return { state: 'ready', x: pt.x, y: pt.y, obscured: !!pt.obscured };
 }
 
 function getFillStepState(optionText, blankNumber) {
@@ -1104,7 +1128,7 @@ function getFillStepState(optionText, blankNumber) {
       if (p.querySelectorAll('button').length === 1 && p.parentElement) p = p.parentElement;
       const draggables = [...p.querySelectorAll('button[draggable="true"]')].filter((x) => isEnabled(x) && !isSlotButton(x)).length;
       if (draggables > 0) return draggables;
-      return [...p.querySelectorAll('button')].filter((x) => isEnabled(x) && !isSlotButton(x) && !isDrop(x) && !isBlank(getText(x)) && !isSubmit(getText(x))).length;
+      return [...p.querySelectorAll('button')].filter((x) => isEnabled(x) && !isSlotButton(x) && !isDrop(getText(x)) && !isBlank(getText(x)) && !isSubmit(getText(x))).length;
     };
     matches.sort((a, b) => {
       const selDiff = Number(isSelectedBtn(a)) - Number(isSelectedBtn(b));
@@ -1122,15 +1146,38 @@ function getFillStepState(optionText, blankNumber) {
     optEl.scrollIntoView({ block: 'center', behavior: 'instant' });
     didScroll = true;
   }
+  const pickUnobstructedPoint = (target, rect) => {
+    const hud = document.getElementById('g3q-ai-bridge-widget');
+    const isHit = (px, py) => {
+      const hit = document.elementFromPoint(px, py);
+      if (!hit || (hud && (hit === hud || hud.contains(hit)))) return false;
+      return hit === target || target.contains(hit);
+    };
+    const left = Math.max(0, rect.left);
+    const right = Math.min(window.innerWidth, rect.right);
+    const top = Math.max(0, rect.top);
+    const bottom = Math.min(window.innerHeight, rect.bottom);
+    const midY = (top + bottom) / 2;
+    for (const fx of [0.5, 0.72, 0.85, 0.28, 0.15]) {
+      const px = left + (right - left) * fx;
+      if (isHit(px, midY)) return { x: px, y: midY };
+    }
+    const midX = (left + right) / 2;
+    for (const fy of [0.25, 0.75]) {
+      const py = top + (bottom - top) * fy;
+      if (isHit(midX, py)) return { x: midX, y: py };
+    }
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, obscured: true };
+  };
   const or = optEl.getBoundingClientRect();
+  const optPt = pickUnobstructedPoint(optEl, or);
   const br = blankEl.getBoundingClientRect();
   const vw = window.innerWidth;
   const blankInView = br.top >= 0 && br.bottom <= window.innerHeight && br.left >= 0 && br.right <= vw;
-  const bx = br.left + br.width / 2;
-  const by = br.top + br.height / 2;
+  const blankPt = blankInView ? pickUnobstructedPoint(blankEl, br) : null;
   let blankIdentity = null;
-  if (!didScroll && blankInView) {
-    const hitTarget = document.elementFromPoint(bx, by)?.closest('button');
+  if (!didScroll && blankPt && !blankPt.obscured) {
+    const hitTarget = document.elementFromPoint(blankPt.x, blankPt.y)?.closest('button');
     if (hitTarget && card.contains(hitTarget) && hitTarget.offsetParent !== null) {
       const hitText = String(hitTarget.innerText || hitTarget.textContent || '')
         .replace(/[૦-૯]/g, (c) => String(c.charCodeAt(0) - 0x0ae6))
@@ -1160,13 +1207,14 @@ function getFillStepState(optionText, blankNumber) {
   return {
     blankState: 'ready',
     opt: {
-      x: or.left + or.width / 2,
-      y: or.top + or.height / 2,
+      x: optPt.x,
+      y: optPt.y,
+      obscured: !!optPt.obscured,
       text: getText(optEl),
       isSelected: isSelectedBtn(optEl),
       didScroll
     },
-    blankPos: blankInView ? { x: bx, y: by } : null,
+    blankPos: blankPt ? { x: blankPt.x, y: blankPt.y, obscured: !!blankPt.obscured } : null,
     blankIdentity
   };
 }
@@ -1306,7 +1354,31 @@ function getMatchDropCoords(rowText, rowIndex, totalRows) {
     didScroll = true;
   }
   const r = el.getBoundingClientRect();
-  return { x: r.left + r.width / 2, y: r.top + r.height / 2, remainingDrops: allVisibleDrops.length, tier, didScroll };
+  const pickUnobstructedPoint = (target, rect) => {
+    const hud = document.getElementById('g3q-ai-bridge-widget');
+    const isHit = (px, py) => {
+      const hit = document.elementFromPoint(px, py);
+      if (!hit || (hud && (hit === hud || hud.contains(hit)))) return false;
+      return hit === target || target.contains(hit);
+    };
+    const left = Math.max(0, rect.left);
+    const right = Math.min(window.innerWidth, rect.right);
+    const top = Math.max(0, rect.top);
+    const bottom = Math.min(window.innerHeight, rect.bottom);
+    const midY = (top + bottom) / 2;
+    for (const fx of [0.5, 0.72, 0.85, 0.28, 0.15]) {
+      const px = left + (right - left) * fx;
+      if (isHit(px, midY)) return { x: px, y: midY };
+    }
+    const midX = (left + right) / 2;
+    for (const fy of [0.25, 0.75]) {
+      const py = top + (bottom - top) * fy;
+      if (isHit(midX, py)) return { x: midX, y: py };
+    }
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, obscured: true };
+  };
+  const pt = pickUnobstructedPoint(el, r);
+  return { x: pt.x, y: pt.y, obscured: !!pt.obscured, remainingDrops: allVisibleDrops.length, tier, didScroll };
 }
 
 function getMatchStepState(optionText, rowText, rowIndex, totalRows) {
@@ -1398,9 +1470,34 @@ function getMatchStepState(optionText, rowText, rowIndex, totalRows) {
       didScroll = true;
     }
     const or = optEl.getBoundingClientRect();
+    const pickUnobstructedPointOpt = (target, rect) => {
+      const hud = document.getElementById('g3q-ai-bridge-widget');
+      const isHit = (px, py) => {
+        const hit = document.elementFromPoint(px, py);
+        if (!hit || (hud && (hit === hud || hud.contains(hit)))) return false;
+        return hit === target || target.contains(hit);
+      };
+      const left = Math.max(0, rect.left);
+      const right = Math.min(window.innerWidth, rect.right);
+      const top = Math.max(0, rect.top);
+      const bottom = Math.min(window.innerHeight, rect.bottom);
+      const midY = (top + bottom) / 2;
+      for (const fx of [0.5, 0.72, 0.85, 0.28, 0.15]) {
+        const px = left + (right - left) * fx;
+        if (isHit(px, midY)) return { x: px, y: midY };
+      }
+      const midX = (left + right) / 2;
+      for (const fy of [0.25, 0.75]) {
+        const py = top + (bottom - top) * fy;
+        if (isHit(midX, py)) return { x: midX, y: py };
+      }
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, obscured: true };
+    };
+    const optPt = pickUnobstructedPointOpt(optEl, or);
     opt = {
-      x: or.left + or.width / 2,
-      y: or.top + or.height / 2,
+      x: optPt.x,
+      y: optPt.y,
+      obscured: !!optPt.obscured,
       text: getText(optEl),
       isSelected: isSelectedBtn(optEl),
       didScroll
@@ -1511,10 +1608,36 @@ function getMatchStepState(optionText, rowText, rowIndex, totalRows) {
   const dr = dropBtn.getBoundingClientRect();
   const vw = window.innerWidth;
   const dropInView = dr.top >= 0 && dr.bottom <= window.innerHeight && dr.left >= 0 && dr.right <= vw;
+  let dropPt = null;
+  if (dropInView) {
+    const hud = document.getElementById('g3q-ai-bridge-widget');
+    const isHit = (px, py) => {
+      const hit = document.elementFromPoint(px, py);
+      if (!hit || (hud && (hit === hud || hud.contains(hit)))) return false;
+      return hit === dropBtn || dropBtn.contains(hit);
+    };
+    const left = Math.max(0, dr.left);
+    const right = Math.min(vw, dr.right);
+    const top = Math.max(0, dr.top);
+    const bottom = Math.min(window.innerHeight, dr.bottom);
+    const midY = (top + bottom) / 2;
+    for (const fx of [0.5, 0.72, 0.85, 0.28, 0.15]) {
+      const px = left + (right - left) * fx;
+      if (isHit(px, midY)) { dropPt = { x: px, y: midY, obscured: false }; break; }
+    }
+    if (!dropPt) {
+      const midX = (left + right) / 2;
+      for (const fy of [0.25, 0.75]) {
+        const py = top + (bottom - top) * fy;
+        if (isHit(midX, py)) { dropPt = { x: midX, y: py, obscured: false }; break; }
+      }
+    }
+    if (!dropPt) dropPt = { x: dr.left + dr.width / 2, y: dr.top + dr.height / 2, obscured: true };
+  }
   return {
     opt,
     drop: dropInView
-      ? { x: dr.left + dr.width / 2, y: dr.top + dr.height / 2, remainingDrops: allVisibleDropCount, tier, inView: true }
+      ? { x: dropPt.x, y: dropPt.y, obscured: !!dropPt.obscured, remainingDrops: allVisibleDropCount, tier, inView: true }
       : { remainingDrops: allVisibleDropCount, tier, inView: false }
   };
 }
@@ -1739,7 +1862,7 @@ function getReorderDragCoords(itemId, targetIndex, opts = false) {
     else if (bot > cr.bottom - 8) scroller.scrollTop += (bot - (cr.bottom - 8));
   }
 
-  const fits = (r) => r.top >= (mode === 'overshoot' ? 14 : 4) && r.bottom <= vh - (mode === 'overshoot' ? 14 : 4);
+  const fits = (r) => r.top >= ((mode === 'overshoot' || mode === 'gap') ? 14 : 4) && r.bottom <= vh - ((mode === 'overshoot' || mode === 'gap') ? 14 : 4);
   let sr0 = source.getBoundingClientRect();
   let tr0 = target.getBoundingClientRect();
 
@@ -1799,6 +1922,24 @@ function getReorderDragCoords(itemId, targetIndex, opts = false) {
     // Stay inside the target card's leading edge so dragover/drop fires on target (not the empty gap between items).
     const offset = Math.min(18, Math.max(6, tr0.height * 0.32));
     y1 = movingUp ? tr0.top + offset : tr0.bottom - offset;
+  } else if (mode === 'gap') {
+    const prevEl = targetIndex > 0 ? list[targetIndex - 1] : null;
+    const nextEl = targetIndex < list.length - 1 ? list[targetIndex + 1] : null;
+    if (movingUp) {
+      if (prevEl) {
+        const pr = prevEl.getBoundingClientRect();
+        if (tr0.top - pr.bottom < 2) return { ids, obstructed: true };
+        y1 = (pr.bottom + tr0.top) / 2;
+      } else {
+        y1 = tr0.top - 8;
+      }
+    } else if (nextEl) {
+      const nr = nextEl.getBoundingClientRect();
+      if (nr.top - tr0.bottom < 2) return { ids, obstructed: true };
+      y1 = (tr0.bottom + nr.top) / 2;
+    } else {
+      y1 = tr0.bottom + 8;
+    }
   } else if (mode === 'center') {
     y1 = tr0.top + tr0.height / 2;
   } else {
@@ -2070,6 +2211,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           }
           if (!step.opt) throw new Error(`Word button not found: "${p.optionText}"`);
           if (!step.opt.isSelected) {
+            if (step.opt.obscured) throw new Error(`Word "${p.optionText}" is covered by the HUD. Move the HUD and retry.`);
             await cdpClick(tabId, step.opt.x, step.opt.y);
             await sleep(22);
           }
@@ -2087,6 +2229,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
             }
             blankTarget = br;
           }
+          if (blankTarget.obscured) throw new Error(`Blank slot "___ ${p.blankNumber}" is covered by the HUD. Move the HUD and retry.`);
           const identity = (!step.opt.didScroll && step.blankPos && step.blankIdentity)
             ? step.blankIdentity
             : await execInTab(tabId, captureBlankPlacement, [blankTarget.x, blankTarget.y, p.blankNumber]);
@@ -2109,6 +2252,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           }
           if (!optPos) throw new Error(`Word button not found: "${p.optionText}"`);
           if (!optPos.isSelected) {
+            if (optPos.obscured) throw new Error(`Word "${p.optionText}" is covered by the HUD. Move the HUD and retry.`);
             await cdpClick(tabId, optPos.x, optPos.y);
             await sleep(32);
           }
@@ -2121,6 +2265,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           if (!blankRes || blankRes.state !== 'ready') {
             throw new Error(`Blank slot "___ ${p.blankNumber}" not ready`);
           }
+          if (blankRes.obscured) throw new Error(`Blank slot "___ ${p.blankNumber}" is covered by the HUD. Move the HUD and retry.`);
           const identity = await execInTab(tabId, captureBlankPlacement, [blankRes.x, blankRes.y, p.blankNumber]);
           if (shouldStop()) { preSubmitWatchHandle?.cancel(); await stopBail('Paused'); return; }
           if (identity?.kind === 'wrong-target') throw new Error('Blank placement target changed. Review the quiz before retrying.');
@@ -2180,6 +2325,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           state.lastPairBeforeDrops.set(pairKey, beforeDrops);
           const hasDupOpt = parsed.pairs.filter((x) => x.optionText === pair.optionText).length > 1;
           if (!step.opt.isSelected) {
+            if (step.opt.obscured) throw new Error(`Match option "${pair.optionText}" is covered by the HUD. Move the HUD and retry.`);
             await cdpClick(tabId, step.opt.x, step.opt.y);
             await sleep(22);
           }
@@ -2200,6 +2346,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
             }
             dropTarget = freshDrop;
           }
+          if (dropTarget.obscured) throw new Error(`Drop slot for row "${pair.rowText}" is covered by the HUD. Move the HUD and retry.`);
           if (isLastPair) startEarlySubmitWatch();
           state.lastPairTargets.set(pairKey, { x: dropTarget.x, y: dropTarget.y });
           await cdpClick(tabId, dropTarget.x, dropTarget.y);
@@ -2216,6 +2363,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           }
           if (!optPos) throw new Error(`Match option not found: "${pair.optionText}"`);
           if (!optPos.isSelected) {
+            if (optPos.obscured) throw new Error(`Match option "${pair.optionText}" is covered by the HUD. Move the HUD and retry.`);
             await cdpClick(tabId, optPos.x, optPos.y);
             await sleep(32);
           }
@@ -2228,6 +2376,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
             }
             throw new Error(`Drop slot not found for row "${pair.rowText}"`);
           }
+          if (dropPos.obscured) throw new Error(`Drop slot for row "${pair.rowText}" is covered by the HUD. Move the HUD and retry.`);
           if (beforeDrops < 0) {
             beforeDrops = dropPos.remainingDrops;
             state.lastPairBeforeDrops.set(pairKey, beforeDrops);
@@ -2295,7 +2444,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
         if (drag.invalid) return { moved: false, tooTall: false };
         if (drag.obstructed) continue;
         if (drag.tooTall) {
-          if (st.mode === 'overshoot') continue;
+          if (st.mode === 'overshoot' || st.mode === 'gap') continue;
           return { moved: false, tooTall: true };
         }
         const prevOrder = cur;
@@ -2304,8 +2453,10 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
         const remeasureDrop = (targetItemId && targetItemId !== itemId) ? () => execInTab(tabId, (tid, tmode, mvUp, handleX) => {
           const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
           if (!card) return null;
-          const tEl = [...card.querySelectorAll('li[data-item-id]')].find((li) => li.dataset.itemId === tid);
-          if (!tEl) return null;
+          const items = [...card.querySelectorAll('li[data-item-id]')];
+          const tIdx = items.findIndex((li) => li.dataset.itemId === tid);
+          if (tIdx < 0) return null;
+          const tEl = items[tIdx];
           const tr = tEl.getBoundingClientRect();
           if (tr.height <= 0 || tr.width <= 0) return null;
           const listEl = tEl.parentElement;
@@ -2317,6 +2468,24 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           if (tmode === 'overshoot') {
             const off = Math.min(18, Math.max(6, tr.height * 0.32));
             y1 = mvUp ? tr.top + off : tr.bottom - off;
+          } else if (tmode === 'gap') {
+            const prevEl = tIdx > 0 ? items[tIdx - 1] : null;
+            const nextEl = tIdx < items.length - 1 ? items[tIdx + 1] : null;
+            if (mvUp) {
+              if (prevEl) {
+                const pr = prevEl.getBoundingClientRect();
+                if (tr.top - pr.bottom < 2) return null;
+                y1 = (pr.bottom + tr.top) / 2;
+              } else {
+                y1 = tr.top - 8;
+              }
+            } else if (nextEl) {
+              const nr = nextEl.getBoundingClientRect();
+              if (nr.top - tr.bottom < 2) return null;
+              y1 = (tr.bottom + nr.top) / 2;
+            } else {
+              y1 = tr.bottom + 8;
+            }
           } else if (tmode === 'center') {
             y1 = tr.top + tr.height / 2;
           } else {
@@ -2360,13 +2529,16 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       // Strategy 3: center-of-target drag with generous hold/steps
       { mode: 'center', steps: 8, holdMs: 40, stepMs: 12, holdEndMs: 28, waitMs: 220 },
       // Strategy 4: grip handle drag (when handle owns drag)
-      { mode: 'handle', steps: 6, holdMs: 36, stepMs: 10, holdEndMs: 26, waitMs: 190 }
+      { mode: 'handle', steps: 6, holdMs: 36, stepMs: 10, holdEndMs: 26, waitMs: 190 },
+      // Strategy 5: inter-item gap / outer-edge overshoot drag
+      { mode: 'gap', steps: 6, holdMs: 36, stepMs: 10, holdEndMs: 26, waitMs: 190 }
     ];
     const adjStrategies = [
       { mode: 'edge', steps: 3, holdMs: 24, stepMs: 8, holdEndMs: 18, waitMs: 135 },
       { mode: 'overshoot', steps: 6, holdMs: 36, stepMs: 10, holdEndMs: 26, waitMs: 190 },
       { mode: 'center', steps: 8, holdMs: 40, stepMs: 12, holdEndMs: 28, waitMs: 220 },
-      { mode: 'handle', steps: 6, holdMs: 36, stepMs: 10, holdEndMs: 26, waitMs: 190 }
+      { mode: 'handle', steps: 6, holdMs: 36, stepMs: 10, holdEndMs: 26, waitMs: 190 },
+      { mode: 'gap', steps: 6, holdMs: 36, stepMs: 10, holdEndMs: 26, waitMs: 190 }
     ];
     const tryHtml5AndKeyboardFallback = async (itemId, targetIdx) => {
       if (shouldStop()) return { stopped: true };

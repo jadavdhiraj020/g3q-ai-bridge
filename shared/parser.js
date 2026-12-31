@@ -370,14 +370,22 @@
   function isSameParsedAnswer(q, a, b) {
     if (!q || !a || !b) return false;
     const sameOpt = (x, y) => norm(x) === norm(y) && sameSymbols(x, y);
+    const sameChoice = (x, y) => {
+      if (!x || !y) return false;
+      if (x.optionIndex != null && y.optionIndex != null && x.optionIndex !== y.optionIndex && String(x.optionText ?? '') !== String(y.optionText ?? '')) {
+        return false;
+      }
+      return sameOpt(x.optionText ?? x.answer ?? '', y.optionText ?? y.answer ?? '');
+    };
     if (q.type === 'Fill in the blank') {
       const pa = a.picks || [];
       const pb = b.picks || [];
       if (pa.length !== pb.length) return false;
-      const mapB = new Map(pb.map((x, i) => [x.blankNumber || i + 1, x.optionText]));
+      const mapB = new Map(pb.map((x, i) => [x.blankNumber || i + 1, x]));
       return pa.every((x, i) => {
         const key = x.blankNumber || i + 1;
-        return mapB.has(key) && sameOpt(x.optionText, mapB.get(key));
+        const peer = mapB.get(key);
+        return peer && sameChoice(x, peer);
       });
     }
     if (q.type === 'Match') {
@@ -388,7 +396,7 @@
       return pa.every((x) => {
         const key = x.rowIndex != null ? `i:${x.rowIndex}` : `t:${norm(x.rowText)}`;
         const peer = mapB.get(key);
-        return peer && sameOpt(x.rowText, peer.rowText) && sameOpt(x.optionText, peer.optionText);
+        return peer && sameOpt(x.rowText, peer.rowText) && sameChoice(x, peer);
       });
     }
     if (q.type === 'Reorder') {
@@ -397,7 +405,7 @@
       if (oa.length !== ob.length) return false;
       return oa.every((v, i) => v === ob[i]);
     }
-    return sameOpt(a.optionText || a.answer || '', b.optionText || b.answer || '');
+    return sameChoice(a, b);
   }
 
   function buildRetryPrompt(q, reason) {
@@ -1170,12 +1178,40 @@
         if (fullExact >= 0) return { type: 'pick', optionIndex: fullExact, optionText: opts[fullExact] };
       }
 
+      const parseExplicitLabel = (rawLine) => {
+        const line = String(rawLine || '').trim().replace(/^[-*•]\s+/, '');
+        const m = line.match(/^(?:option|choice)\s+([1-9]\d*|[A-Ha-h])\s*[:.)\-]\s*([\s\S]+)$/i)
+          || line.match(/^\(([A-Ha-h])\)\s+([\s\S]+)$/)
+          || line.match(/^\[([A-Ha-h])\]\s+([\s\S]+)$/)
+          || line.match(/^([A-Ha-h])[).]\s+([\s\S]+)$/)
+          || line.match(/^([1-9]\d*)[).]\s+([\s\S]+)$/);
+        if (!m) return null;
+        const lbl = m[1];
+        const tail = m[2].trim();
+        if (!tail) return null;
+        const labelIdx = /^\d+$/.test(lbl)
+          ? Number(lbl) - 1
+          : lbl.toUpperCase().charCodeAt(0) - 65;
+        if (labelIdx < 0 || labelIdx >= opts.length) return null;
+        return { labelIdx, tail };
+      };
+      const assertNoLabelConflict = (rawLine) => {
+        if (findLiteralMatchIndex(rawLine, opts) >= 0) return;
+        const labeled = parseExplicitLabel(rawLine);
+        if (!labeled) return;
+        const tailIdx = findBestOptionIndex(labeled.tail, opts, new Set(), { allowIndexFallback: false });
+        if (tailIdx >= 0 && tailIdx !== labeled.labelIdx) {
+          throw Object.assign(new Error('Conflicting label and answer text. Return only one option.'), { conflicting: true });
+        }
+      };
+
       // Never choose between two different explicit answers in a single reply.
       let exact = -1;
       for (let i = lines.length - 1; i >= 0; i--) {
         let idx = findExactMatchIndex(lines[i], opts);
         if (idx < 0 && refs) idx = refs[i];
         if (idx < 0) continue;
+        assertNoLabelConflict(lines[i]);
         if (exact >= 0 && exact !== idx) {
           throw Object.assign(new Error('Conflicting answers. Return only one option.'), { conflicting: true });
         }
@@ -1186,7 +1222,10 @@
       // Pass 2: fuzzy/index match preferring last line
       for (let i = lines.length - 1; i >= 0; i--) {
         const idx = findBestOptionIndex(lines[i], opts);
-        if (idx >= 0) return { type: 'pick', optionIndex: idx, optionText: opts[idx] };
+        if (idx >= 0) {
+          assertNoLabelConflict(lines[i]);
+          return { type: 'pick', optionIndex: idx, optionText: opts[idx] };
+        }
       }
       if (q.type === 'True/False') {
         const tfMatches = [...cleaned.matchAll(/\b(?:statement|answer|claim|it)\s+is\s+(true|false|yes|no|right|wrong)\b/gi)];
@@ -1196,6 +1235,29 @@
           if (/(?:\bnot\b|\bnever\b|\bcannot\b|\bdon['’]t\b|\bdoesn['’]t\b|\bunlikely\b|\bfalse\s+that\b|\bnot\s+the\s+case\s+that\b)/i.test(before)) continue;
           const idx = findBestOptionIndex(m[1], opts, new Set(), { allowIndexFallback: false });
           if (idx >= 0) return { type: 'pick', optionIndex: idx, optionText: opts[idx] };
+        }
+        const trueIdx = findBestOptionIndex('True', opts, new Set(), { allowIndexFallback: false });
+        const falseIdx = findBestOptionIndex('False', opts, new Set(), { allowIndexFallback: false });
+        if (trueIdx >= 0 && falseIdx >= 0 && trueIdx !== falseIdx && !/\?\s*$/.test(cleaned.trim()) && !/\b(?:neither|nor|both)\b/i.test(cleaned)) {
+          const leadTf = cleaned.trim().match(/^(?:answer\s*[:=\-–—]\s*)?(true|false)\s*(?:[—–:\-,;.]|\s+(?:because|since)\b)([\s\S]*)$/i);
+          if (leadTf && !/\b(?:but|however|although|actually|wait|correction|rather|instead|neither|nor|both|true|false|yes|no|correct|incorrect|right|wrong)\b/i.test(leadTf[2])) {
+            const idx = leadTf[1].toLowerCase() === 'true' ? trueIdx : falseIdx;
+            return { type: 'pick', optionIndex: idx, optionText: opts[idx] };
+          }
+          const negTfMatches = [...cleaned.matchAll(/\b(?:statement|answer|claim|it|that|this)\s+is\s+not\s+(true|false)\b(?![\s,]*that\b)/gi)];
+          if (negTfMatches.length === 1) {
+            const m = negTfMatches[0];
+            const before = cleaned.slice(Math.max(0, m.index - 36), m.index);
+            const after = cleaned.slice(m.index + m[0].length);
+            const wantFlip = m[1].toLowerCase() === 'true' ? 'false' : 'true';
+            const hasOppVerdict = new RegExp(`\\b${wantFlip}\\b`, 'i').test(cleaned);
+            const badBefore = /\b(?:not|never|cannot|don['’]t|doesn['’]t|neither|nor|hardly|unlikely|without|false\s+that|if|unless|whether|suppose|wrong\s+to\s+say)\b/i.test(before);
+            const badAfter = /\b(?:but|however|although|actually|or|maybe|perhaps|possibly|true|false|yes|no|correct|incorrect|right|wrong)\b/i.test(after);
+            if (!badBefore && !badAfter && !hasOppVerdict) {
+              const idx = wantFlip === 'true' ? trueIdx : falseIdx;
+              return { type: 'pick', optionIndex: idx, optionText: opts[idx] };
+            }
+          }
         }
         const indicTfMatches = [...cleaned.matchAll(/(?:વિધાન|જવાબ|કથન|कथन|उत्तर|जवाब).{0,16}?(સાચું|ખોટું|હા|ના|सही|गलत|हाँ|नहीं)/gu)];
         for (let i = indicTfMatches.length - 1; i >= 0; i--) {
@@ -1604,6 +1666,35 @@
             optionIndex: matchedOptIdx,
             optionText: optTexts[matchedOptIdx]
           };
+        }
+        if (matchedRows.length === 0 && parsedRawPairs.length === rowTexts.length && rowTexts.length === optTexts.length) {
+          const revPairs = new Array(rowTexts.length).fill(null);
+          const revUsedRows = new Set();
+          const revUsedOpts = new Set();
+          let revOk = true;
+          for (const pr of parsedRawPairs) {
+            if (rowIdx.exact(pr.left) >= 0 || optIdx.exact(pr.right) >= 0) {
+              revOk = false;
+              break;
+            }
+            const oIdx = optIdx.exact(pr.left, revUsedOpts);
+            const rIdx = rowIdx.exact(pr.right, revUsedRows);
+            if (oIdx < 0 || rIdx < 0) {
+              revOk = false;
+              break;
+            }
+            revUsedOpts.add(oIdx);
+            revUsedRows.add(rIdx);
+            revPairs[rIdx] = {
+              rowIndex: rIdx,
+              rowText: rowTexts[rIdx],
+              optionIndex: oIdx,
+              optionText: optTexts[oIdx]
+            };
+          }
+          if (revOk && revUsedRows.size === rowTexts.length && revUsedOpts.size === optTexts.length) {
+            for (let ri = 0; ri < revPairs.length; ri++) pairs[ri] = revPairs[ri];
+          }
         }
       }
 
