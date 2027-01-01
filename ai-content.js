@@ -2034,7 +2034,12 @@
     }
     const pending = { matched: true, answer: '' };
     const reply = getAssistantMessages().at(-1);
-    if (!reply?.isConnected || !(bubble.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING)) return pending;
+    // A descendant or a disconnected tree may also carry FOLLOWING.
+    // Neither establishes a new assistant turn. Ignore quoted transcripts.
+    if (!reply?.isConnected || reply.closest('blockquote, q')) return pending;
+    const position = bubble.compareDocumentPosition(reply);
+    if (!(position & Node.DOCUMENT_POSITION_FOLLOWING) ||
+        (position & (Node.DOCUMENT_POSITION_CONTAINED_BY | Node.DOCUMENT_POSITION_DISCONNECTED))) return pending;
     if (isTurnStillStreaming(reply)) return pending;
     const state = reply.closest('[data-talvt-turn-state]')?.getAttribute('data-talvt-turn-state')?.toLowerCase();
     if (FAILURE_TURN_STATES.has(state)) {

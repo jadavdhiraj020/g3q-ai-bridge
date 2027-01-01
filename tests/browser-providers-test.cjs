@@ -36,6 +36,20 @@ const examples = [
         reply = await send({ type: 'WAIT_AI_ANSWER', requestId, beforeCount, beforeUserCount, timeoutMs: 8000 });
       }
       assert.equal(reply.answer, expected, url + ' ' + JSON.stringify(reply));
+      if (url === 'https://custom.example/' || url === 'https://gemini.google.com/app') {
+        const read = { type: 'READ_RECOVERED_ANSWER', prompt: 'Quiz example #42' };
+        const user = '<div data-message-author-role="user">Quiz example #42</div>';
+        const answer = '<div data-message-author-role="assistant">NO</div>';
+        for (const [body, expectedAnswer] of [
+          [user + answer, 'NO'],
+          [answer + user, ''],
+          [user + '<blockquote>' + answer + '</blockquote>', ''],
+          [user + '<q>' + answer + '</q>', '']
+        ]) {
+          await page.evaluate(html => { document.body.innerHTML = html; }, '<main>' + body + '</main>');
+          assert.deepEqual(await send(read), { matched: true, answer: expectedAnswer }, url + ' ' + body);
+        }
+      }
       console.log('Passed', url);
       await page.close();
     }

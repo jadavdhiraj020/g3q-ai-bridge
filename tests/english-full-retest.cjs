@@ -79,6 +79,7 @@ async function testS1EarlySubmitRace() {
   const runCase = async (mode) => {
     const question = { signature: 's1-q', questionNumber: { current: 1 }, pageId: 10 };
     const clicks = [];
+    const clickTimes = [];
     let execCalls = 0;
     let watchCancelled = 0;
     let sleepCalls = 0;
@@ -97,17 +98,22 @@ async function testS1EarlySubmitRace() {
         if (execCalls === 1) return { x: 1, y: 1, isSelected: false, submitState: 'disabled', didScroll: false };
         return { x: 1, y: 1, isSelected: false, submitState: 'disabled', obscured: false };
       },
-      getOptionCoords: () => {}, cdpClick: async (_tab, x, y) => clicks.push([x, y]),
+      getOptionCoords: () => {}, cdpClick: async (_tab, x, y) => {
+        clickTimes.push(Date.now());
+        clicks.push([x, y]);
+        if (clicks.length === 1) {
+          setTimeout(() => resolveWatch({ state: 'ready', x: 2, y: 2, hasNext: true }), mode === 'fast' ? 10 : 220);
+        }
+      },
       createTabWatch: () => ({ promise: watchPromise, cancel() { watchCancelled++; } }),
       watchInTab: async () => ({ state: 'ready', x: 2, y: 2, hasNext: true }),
       emitStatus: async () => {}, sleep: async () => { sleepCalls++; }
     };
-    setTimeout(() => resolveWatch({ state: 'ready', x: 2, y: 2, hasNext: true }), mode === 'fast' ? 10 : 220);
     vm.createContext(ctx);
     vm.runInContext(bgSrc.slice(start, end), ctx);
     const t0 = Date.now();
     await ctx.applyParsedAnswer(1, question, { type: 'pick', optionText: 'A' }, t0, true, 1);
-    return { clicks, execCalls, watchCancelled, sleepCalls, elapsedMs: Date.now() - t0 };
+    return { clicks, clickTimes, execCalls, watchCancelled, sleepCalls, elapsedMs: Date.now() - t0 };
   };
 
   const fast = await runCase('fast');
@@ -120,7 +126,8 @@ async function testS1EarlySubmitRace() {
   assert.deepEqual(dropped.clicks, [[1, 1], [1, 1], [2, 2]]);
   assert.equal(dropped.execCalls, 2);
   assert.equal(dropped.watchCancelled, 0);
-  assert(dropped.elapsedMs >= 165, `S1 dropped click waited only ${dropped.elapsedMs}ms`);
+  const retryDelay = dropped.clickTimes[1] - dropped.clickTimes[0];
+  assert(retryDelay >= 165, `S1 retried the click after only ${retryDelay}ms`);
   return { fastMs: fast.elapsedMs, droppedMs: dropped.elapsedMs };
 }
 
@@ -150,7 +157,7 @@ function testS8ChatGptDetectErrorBanner() {
 }
 
 function testR3AndR7ReadRecoveredAnswer() {
-  const NODE = { DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_CONTAINED_BY: 16, DOCUMENT_POSITION_PRECEDING: 2 };
+  const NODE = { DOCUMENT_POSITION_DISCONNECTED: 1, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_CONTAINED_BY: 16, DOCUMENT_POSITION_PRECEDING: 2 };
   const makeBubble = (text, posMask) => ({
     isConnected: true,
     innerText: text,
@@ -199,16 +206,22 @@ function testR3AndR7ReadRecoveredAnswer() {
 
   for (const [label, src] of [['ai-content.js', aiContentSrc], ['chatgpt-content.js', chatgptContentSrc]]) {
     const prompt = 'Q?\nRequest ID (omit from answer): abc';
-    // Compound bitmask FOLLOWING | CONTAINED_BY = 20 succeeds
-    const compound = runContentRecover(src, {
-      prompt,
-      userEl: { ...makeBubble(prompt, NODE.DOCUMENT_POSITION_FOLLOWING | NODE.DOCUMENT_POSITION_CONTAINED_BY), closest: () => null },
-      replyEl: { isConnected: true, closest: () => null },
-      replyText: 'Paris',
-      fromCodeBlock: true
-    });
-    assert.equal(compound.matched, true, `${label} compound bitmask`);
-    assert.equal(compound.answer, 'Paris', `${label} compound bitmask answer`);
+    for (const [position, quoted, expected] of [
+      [NODE.DOCUMENT_POSITION_FOLLOWING, false, 'Paris'],
+      [NODE.DOCUMENT_POSITION_FOLLOWING, true, ''],
+      [NODE.DOCUMENT_POSITION_FOLLOWING | NODE.DOCUMENT_POSITION_CONTAINED_BY, false, ''],
+      [NODE.DOCUMENT_POSITION_FOLLOWING | NODE.DOCUMENT_POSITION_DISCONNECTED, false, '']
+    ]) {
+      const result = runContentRecover(src, {
+        prompt,
+        userEl: { ...makeBubble(prompt, position), closest: () => null },
+        replyEl: { isConnected: true, closest: sel => quoted && sel.includes('blockquote') ? {} : null },
+        replyText: 'Paris',
+        fromCodeBlock: true
+      });
+      assert.equal(result.matched, true);
+      assert.equal(result.answer, expected, label + ' position=' + position + ' quoted=' + quoted);
+    }
 
     // PRECEDING = 2 stays pending
     const preceding = runContentRecover(src, {
@@ -242,6 +255,7 @@ function testR3AndR7ReadRecoveredAnswer() {
 
   // --- 1. SPEED MATRIX ---
   const followFixtures = {
+    tf: { type: 'True/False', question: 'Gujarat is a state in India.', options: ['True', 'False'] },
     mcq: { type: 'Multiple choice', question: 'Capital of Gujarat?', options: ['Gandhinagar', 'Surat', 'Rajkot', 'Source: [1]'] },
     fill: { type: 'Fill in the blank', question: '___1___ is the capital of ___2___.', expectedBlankCount: 2, options: ['Gandhinagar', 'Gujarat', 'https://example.org'] },
     match: { type: 'Match', question: 'Match the states to capitals.', rows: ['Gujarat', 'Maharashtra'], options: ['Gandhinagar', 'Mumbai'] },
@@ -431,12 +445,14 @@ function testR3AndR7ReadRecoveredAnswer() {
       { matched: true, answer: 'OK' },
       { matched: true, answer: 'OK' }
     ];
+    let sends = 0;
     chrome.tabs.sendMessage = async (_id, msg) => {
-      if (msg.type === 'ASK_AI') throw new Error('message port closed');
+      if (msg.type === 'ASK_AI') { sends++; throw new Error('message port closed'); }
       if (msg.type === 'READ_RECOVERED_ANSWER') return reads.shift();
       return { ok: true };
     };
     const rec = await ctx.sendToAiTabWithFallback(42, 'q', false, () => false, 'deepseek', '', true, 'tok-1', true);
+    assert.equal(sends, 1, 'recovery must not resend the prompt');
     assert.equal(rec.answer, 'OK');
     assert.equal(r6Statuses.length, 0);
 
@@ -448,6 +464,7 @@ function testR3AndR7ReadRecoveredAnswer() {
       ctx.sendToAiTabWithFallback(42, 'q', false, () => false, 'deepseek', '', true, 'tok-2', false),
       (err) => err && err.awaitingReply && !err.retryable && err.rateLimited
     );
+    assert.equal(sends, 2, 'failed recovery must not resend either');
     assert.equal(r6Statuses.length, 1);
     assert.match(r6Statuses[0].text, /Reconnecting/);
   }

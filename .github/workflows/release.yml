@@ -24,6 +24,7 @@ jobs:
           node tests/delay-cancellation-test.cjs
           node tests/dual-replies-test.cjs
           node tests/enter-draft-safety-test.cjs
+          node tests/english-full-retest.cjs
           node tests/fuzzy-master-prompt-test.cjs
           node tests/google-ai-mode-pipeline-test.cjs
           node tests/google-observed-responses-test.cjs
