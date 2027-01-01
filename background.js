@@ -2844,7 +2844,13 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       submittedQuestionByTab.set(tabId, question.signature);
       // Persist the uncertainty marker before clicking, so a restarted worker
       // cannot mistake an in-flight submit for a safe retry.
-      if (hasSessionStorage()) await chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) });
+      if (hasSessionStorage()) {
+        await chrome.storage.session.set({ [SESSION_KEY_SUBMISSIONS]: Object.fromEntries(submittedQuestionByTab) });
+        if (shouldStop()) { preNextWatchHandle?.cancel(); return; }
+        // The page can reload or move Submit during storage, before NEW_QUESTION reaches the worker.
+        const live = await verifyPage(true, submitPos);
+        if (live.submitMoved) throw new Error('Submit button moved. Review the quiz before submitting manually.');
+      }
       if (shouldStop()) { preNextWatchHandle?.cancel(); return; }
       await cdpClick(tabId, submitPos.x, submitPos.y);
       submitMs = Date.now() - submitStartedAt;

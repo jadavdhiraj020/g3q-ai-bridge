@@ -8,6 +8,8 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
 const { buildQuizHtml, buildMockChatGptHtml, QUESTIONS } = require('./sim-e2e-test.cjs');
 const root = path.join(__dirname, '..');
 const clipboard = process.argv.includes('--clipboard');
+const reload = process.argv.includes('--reload');
+const cases = reload ? QUESTIONS.slice(0, 1) : QUESTIONS;
 const settings = { enabled: true, provider: 'chatgpt', secondaryProvider: 'none', mode: 'auto-chatgpt', autoCopy: false, autoSubmit: true, autoNext: true };
 
 if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', mode: 'clipboard-only' });
@@ -16,7 +18,7 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
   const errors = [];
   let progress;
   const timings = new Map();
-  let retries = 0;
+  let retries = 0, sends = 0, reads = 0;
   const started = Date.now();
   const browser = await chromium.launch({ executablePath: findPlaywrightChromium() });
   try {
@@ -65,9 +67,21 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
             timings.set(status.progress, { ai: status.aiMs, fill: status.fillMs });
           }
           if (msg.status?.error) errors.push(msg.status.error);
-          return pages.get(id).evaluate(message => new Promise(resolve => {
+          const page = pages.get(id);
+          if (msg.type === 'READ_RECOVERED_ANSWER') reads++;
+          const response = await page.evaluate(message => new Promise(resolve => {
             if (window.receive(message, { id: 'test' }, resolve) !== true) resolve();
           }), msg);
+          if (reload && msg.type === 'ASK_CHATGPT' && msg.prompt.includes('Request ID (omit from answer)')) {
+            sends++;
+            // Restore the conversation after a real navigation, dropping the original response.
+            const history = await page.locator('#messages').innerHTML();
+            await page.reload();
+            await page.locator('#messages').evaluate((node, html) => { node.innerHTML = html; }, history);
+            await install(page, ['chatgpt-content.js']);
+            throw new Error('The message port closed before a response was received');
+          }
+          return response;
         }
       },
       debugger: {
@@ -100,6 +114,9 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
         if (process.env.TRACE_QUIZ && message.question) console.log(message.question.signature);
         receive(message, { id: 'test', tab: tab(id) }, () => {});
       });
+      return install(page, scripts);
+    }
+    async function install(page, scripts) {
       await page.evaluate(config => {
         window.chrome.runtime = { id: 'test', onMessage: { addListener(fn) { window.receive = fn; } }, sendMessage: msg => window.dispatch(msg) };
         window.chrome.storage = { local: { get: (_, cb) => cb({ g3qBridgeSettings: config }) } };
@@ -130,17 +147,21 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
       console.log('Clipboard Copy and Fill passed');
       return;
     }
-    const quiz = await mount(1, 'https://quiz.g3q.ai/practice-quiz', buildQuizHtml(), ['shared/parser.js', 'quiz-content.js']);
+    const quiz = await mount(1, 'https://quiz.g3q.ai/practice-quiz', buildQuizHtml(cases), ['shared/parser.js', 'quiz-content.js']);
     await quiz.waitForFunction(() => window.__simResults ||
       document.querySelector('#g3q-ai-bridge-widget')?.shadowRoot?.getElementById('hudErrorText')?.textContent, null, { timeout: 120000 });
     assert.deepEqual(errors, []);
     const results = await quiz.evaluate(() => window.__simResults);
-    assert.deepEqual(results.results.map(row => row.id), QUESTIONS.map(q => q.id),
+    assert.deepEqual(results.results.map(row => row.id), cases.map(q => q.id),
       'Expected exactly one submitted answer per question, in order');
-    assert.equal(results.correctCount, QUESTIONS.length, JSON.stringify(results));
+    assert.equal(results.correctCount, cases.length, JSON.stringify(results));
     assert.equal(results.wrongCount, 0);
     assert.deepEqual(errors, []);
-    assert.equal(timings.size, QUESTIONS.length);
+    assert.equal(timings.size, cases.length);
+    if (reload) {
+      assert.equal(sends, 1);
+      assert.ok(reads >= 2, 'Expected two stable recovery reads');
+    }
     const average = key => Math.round([...timings.values()].reduce((sum, sample) => sum + sample[key], 0) / timings.size);
     console.log({ elapsedMs: Date.now() - started, meanAiMs: average('ai'), meanFillMs: average('fill'), retries });
     console.log('Browser bridge passed', results.correctCount);
