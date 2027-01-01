@@ -44,4 +44,18 @@ const matchDup = { type: 'Match', rows: ['R1'], options: ['A', 'a'] };
 assert.equal(isSame(matchDup, { pairs: [{ rowIndex: 0, rowText: 'R1', optionIndex: 0, optionText: 'A' }] }, { pairs: [{ rowIndex: 0, rowText: 'R1', optionIndex: 1, optionText: 'a' }] }), false);
 assert.equal(isSame(matchDup, { pairs: [{ rowIndex: 0, rowText: 'R1', optionIndex: 0, optionText: 'A' }] }, { pairs: [{ rowIndex: 0, rowText: 'R1', optionIndex: 0, optionText: 'A' }] }), true);
 
-console.log('Multiple answer safety: 26 passed');
+// Auto must reject conflicting references even when one uses a shorter label.
+const auto = { strictAuto: true };
+for (const bad of ['A\nB', 'Answer: A\nAnswer: B', 'Option A\nFinal answer: B',
+  '(A)\n(B)', '[A]\n[B]', 'Answer: A) London', 'Final answer: Option B: Paris',
+  block('Choice A\nAnswer: B')]) {
+  assert.throws(() => parse(q, bad, auto), err => err.conflicting === true, bad);
+}
+assert.equal(parse(q, 'A\nB').optionText, 'London');
+assert.equal(parse(q, 'B\nLondon', auto).optionText, 'London');
+assert.equal(parse({ ...q, options: ['B', 'A'] }, 'A\nOption B', auto).optionText, 'A');
+assert.equal(parse({ ...q, options: ['A\nB', 'Other'] }, 'A\nB', auto).optionText, 'A\nB');
+assert.equal(parse({ ...q, options: ['London', 'A) London'] }, 'A) London', auto).optionText, 'A) London');
+
+assert.equal(parse({ ...q, options: ['London', 'A) London'] }, 'Answer: A) London', auto).optionText, 'A) London');
+console.log('Multiple answer safety: 40 passed');

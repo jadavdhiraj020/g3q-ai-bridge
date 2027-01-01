@@ -1170,7 +1170,8 @@
       // literal whole option should bypass the Auto conflict check there.
       const refs = strictAuto && lines.length > 1 ? lines.map(line => {
         const ref = stripQuotesAndStyle(stripAnswerPrefixes(stripQuotesAndStyle(line)));
-        const match = ref.match(/^(?:option|choice)\s+(?:#?\s*([1-9]\d*)|([A-H]))(?:\s*[.):])?$/i);
+        const label = ref.replace(/^(?:option|choice)\s+/i, '').replace(/^\(([^()]+)\)$|^\[([^\[\]]+)\]$/, '$1$2').trim();
+        const match = label.match(/^(?:#?\s*([1-9]\d*)|([A-H]))(?:\s*[.):])?$/i);
         if (!match) return -1;
         const index = match[1] ? Number(match[1]) - 1 : match[2].toUpperCase().charCodeAt(0) - 65;
         return index < opts.length ? index : -1;
@@ -1197,9 +1198,9 @@
         if (labelIdx < 0 || labelIdx >= opts.length) return null;
         return { labelIdx, tail };
       };
-      const assertNoLabelConflict = (rawLine) => {
-        if (findLiteralMatchIndex(rawLine, opts) >= 0) return;
-        const labeled = parseExplicitLabel(rawLine);
+      const assertNoLabelConflict = (line) => {
+        if (findLiteralMatchIndex(line, opts) >= 0) return;
+        const labeled = parseExplicitLabel(line);
         if (!labeled) return;
         const tailIdx = findBestOptionIndex(labeled.tail, opts, new Set(), { allowIndexFallback: false });
         if (tailIdx >= 0 && tailIdx !== labeled.labelIdx) {
@@ -1210,10 +1211,16 @@
       // Never choose between two different explicit answers in a single reply.
       let exact = -1;
       for (let i = lines.length - 1; i >= 0; i--) {
-        let idx = findExactMatchIndex(lines[i], opts);
+        let line = lines[i];
+        // Remove just the answer prefix. stripAnswerPrefixes also removes
+        // the option label whose index we need to check against the text.
+        if (strictAuto && ANSWER_LABEL_EN_RE.test(line) && findLiteralMatchIndex(line, opts) < 0) {
+          line = line.replace(ANSWER_LABEL_EN_RE, '');
+        }
+        let idx = findExactMatchIndex(line, opts);
         if (idx < 0 && refs) idx = refs[i];
         if (idx < 0) continue;
-        assertNoLabelConflict(lines[i]);
+        assertNoLabelConflict(line);
         if (exact >= 0 && exact !== idx) {
           throw Object.assign(new Error('Conflicting answers. Return only one option.'), { conflicting: true });
         }
