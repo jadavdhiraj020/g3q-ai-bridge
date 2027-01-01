@@ -9,7 +9,23 @@ const { buildQuizHtml, buildMockChatGptHtml, QUESTIONS } = require('./sim-e2e-te
 const root = path.join(__dirname, '..');
 const clipboard = process.argv.includes('--clipboard');
 const reload = process.argv.includes('--reload');
-const cases = reload ? QUESTIONS.slice(0, 1) : QUESTIONS;
+const persistent = process.argv.includes('--persistent-rollback');
+const rollback = persistent || process.argv.includes('--rollback');
+const storageRollback = process.argv.includes('--storage-rollback');
+const reorder = rollback || storageRollback || process.argv.includes('--reorder');
+const reorderCase = {
+  id: 'pm', type: 'reorder', label: 'PM Gati Shakti',
+  question: 'Arrange the journey from approved projects to progress under PM Gati Shakti in the correct order.',
+  items: [
+    { id: 'p1', text: 'So far, 256 projects are approved.' },
+    { id: 'p2', text: 'Infrastructure development is planned under PM Gati Shakti.' },
+    { id: 'p3', text: 'Approved projects play an important role in infrastructure development.' },
+    { id: 'p4', text: "This development speeds up the country's progress." }
+  ],
+  correctOrder: ['p2', 'p1', 'p3', 'p4'],
+  aiReply: '2 -> 1 -> 3 -> 4,,', asCode: true
+};
+const cases = reorder ? [reorderCase] : reload ? QUESTIONS.slice(0, 1) : QUESTIONS;
 const settings = { enabled: true, provider: 'chatgpt', secondaryProvider: 'none', mode: 'auto-chatgpt', autoCopy: false, autoSubmit: true, autoNext: true };
 
 if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', mode: 'clipboard-only' });
@@ -17,6 +33,7 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
 (async () => {
   const errors = [];
   let progress;
+  const droppedOrders = [];
   const timings = new Map();
   let retries = 0, sends = 0, reads = 0;
   const started = Date.now();
@@ -41,7 +58,7 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
           assert.equal(active, false);
           assert(!pages.has(2), 'duplicate AI tab');
           const prevActive = active === false ? pages.get(activeTabId) : null;
-          const chatHtml = buildMockChatGptHtml().replace(
+          const chatHtml = buildMockChatGptHtml(cases).replace(
             'const q = QS[qIdx++];',
             "const q = prompt.includes('Reply only: READY') ? { aiReply: 'READY', asCode: false } : QS[qIdx++];"
           );
@@ -69,11 +86,15 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
           if (msg.status?.error) errors.push(msg.status.error);
           const page = pages.get(id);
           if (msg.type === 'READ_RECOVERED_ANSWER') reads++;
+          if (rollback && (persistent || !droppedOrders.length) && msg.type === 'GET_CURRENT_QUESTION' && msg.submitPos) {
+            await restoreOriginalOrder();
+          }
           const response = await page.evaluate(message => new Promise(resolve => {
             if (window.receive(message, { id: 'test' }, resolve) !== true) resolve();
           }), msg);
-          if (reload && msg.type === 'ASK_CHATGPT' && msg.prompt.includes('Request ID (omit from answer)')) {
+          if (msg.type === 'ASK_CHATGPT' && msg.prompt.includes('Request ID (omit from answer)')) {
             sends++;
+            if (!reload) return response;
             // Restore the conversation after a real navigation, dropping the original response.
             const history = await page.locator('#messages').innerHTML();
             await page.reload();
@@ -99,6 +120,31 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
         }
       }
     };
+    async function restoreOriginalOrder() {
+      // Simulate a server render that undoes both the grading state and the DOM.
+      droppedOrders.push(await pages.get(1).evaluate(() => {
+        if (window.submitClicks === undefined) {
+          window.submitClicks = 0;
+          document.addEventListener('click', event => {
+            if (event.target.closest('button.submit')) window.submitClicks++;
+          }, true);
+        }
+        const dropped = [...currentOrder];
+        currentOrder = QS[0].items.map(item => item.id);
+        render();
+        return dropped;
+      }));
+    }
+    if (storageRollback) {
+      const session = {};
+      chrome.storage.session = {
+        get: (_, cb) => queueMicrotask(() => cb({ ...session })),
+        set: async values => {
+          Object.assign(session, values);
+          if (values.g3qBridgeSubmissions?.[1]) await restoreOriginalOrder();
+        }
+      };
+    }
     const worker = vm.createContext({ chrome, console, URL, URLSearchParams, setTimeout, clearTimeout, setInterval, clearInterval });
     worker.self = worker;
     worker.importScripts = (...files) => files.forEach(file => vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), worker, { filename: file }));
@@ -150,6 +196,27 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
     const quiz = await mount(1, 'https://quiz.g3q.ai/practice-quiz', buildQuizHtml(cases), ['shared/parser.js', 'quiz-content.js']);
     await quiz.waitForFunction(() => window.__simResults ||
       document.querySelector('#g3q-ai-bridge-widget')?.shadowRoot?.getElementById('hudErrorText')?.textContent, null, { timeout: 120000 });
+    if (reorder) {
+      assert.equal(sends, 1, 'Never send another AI question to recover a drop');
+      assert.deepEqual(droppedOrders, Array(persistent ? 2 : (rollback || storageRollback) ? 1 : 0).fill(reorderCase.correctOrder),
+        'Each rollback must occur only after a successful drop');
+    }
+    if (persistent || storageRollback) {
+      await vm.runInContext('waitForBusyClear(5000)', worker);
+      assert.equal(await quiz.evaluate(() => window.submitClicks), 0, 'No click after rollback');
+      assert.equal(await quiz.evaluate(() => results.length), 0, 'Rolled-back list must never be submitted');
+      assert.equal(errors.length, 1);
+      if (storageRollback) {
+        assert.equal(retries, 0, 'Never retry after recording the submission guard');
+        assert.equal(vm.runInContext('submittedQuestionByTab.has(1)', worker), true);
+        assert.match(errors[0], /Do not submit twice/i);
+      } else {
+        assert.match(errors[0], /Reorder changed before Submit/i);
+      }
+      assert.equal(vm.runInContext('settings.enabled', worker), false);
+      console.log('Reorder rollback stopped before Submit');
+      return;
+    }
     assert.deepEqual(errors, []);
     const results = await quiz.evaluate(() => window.__simResults);
     assert.deepEqual(results.results.map(row => row.id), cases.map(q => q.id),

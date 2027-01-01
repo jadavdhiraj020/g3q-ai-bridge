@@ -4067,6 +4067,9 @@ function parsePracticeFeedback(q, answer, confirmed) {
     labels = picks.map(x => x.optionText);
     if (new Set(labels).size !== labels.length) return;
   } else if (q.type === 'Reorder') {
+    // Feedback indices may refer to the post-drag positions. Only reuse a
+    // graded success whose feedback agrees with the submitted item labels.
+    if (!confirmed?.orderedIds) return;
     if (!/^\d+(?:\s*(?:→|->)\s*\d+)+$/.test(answer)) return;
     labels = answer.split(/\s*(?:→|->)\s*/).map(n => q.items[Number(n)-1]);
     if (labels.includes(undefined) || labels.length !== q.items.length || new Set(labels).size !== labels.length) return;

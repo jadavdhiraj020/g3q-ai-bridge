@@ -40,6 +40,8 @@ for (const [name, q] of [['PM Gati Shakti', quiz], ['numeric item labels', numer
   });
   for (const reply of [
     '2 1 2 3 4',
+    '2 -> 1 -> 3 -> 4 or 4 -> 3 -> 2 -> 1',
+    'Answer: 2 -> 1 -> 3 -> 4\nAnswer: 4 -> 3 -> 2 -> 1',
     '2 -> 1 -> 2 -> 3 -> 4',
     '2,1 -> 2 -> 3 -> 4',
     '2 -> 1 -> 3 -> 4,2',
@@ -71,4 +73,19 @@ test('decimal item text, compact order and multi-digit indices', () => {
   expectOrder(numeric, '2134', [2, 1, 3, 4]);
   const ten = Array.from({ length: 10 }, (_, i) => 10 - i);
   expectOrder({ ...quiz, items: ten.map(String), itemIds: ten.map(n => 'id-' + n) }, ten.join(' -> '), ten);
+});
+
+test('practice feedback requires a correct grade and remaps by label after shuffle', () => {
+  const source = require('node:fs').readFileSync(require.resolve('../background.js'), 'utf8');
+  const ctx = { PRACTICE_TTL: 60000, sameOrder: (a, b) => JSON.stringify(a) === JSON.stringify(b) };
+  require('node:vm').runInNewContext(source.slice(source.indexOf('const practiceKeys ='), source.indexOf('function setPracticeScope(')), ctx);
+  const answer = '2 -> 1 -> 3 -> 4';
+  const parsed = parse(quiz, answer);
+  ctx.rememberPracticeKey(1, quiz, answer, parsed, true);
+  const shuffled = { ...quiz, items: [...quiz.items].reverse(), itemIds: ['z', 'y', 'x', 'w'] };
+  assert.deepEqual([...ctx.readPracticeKey(1, shuffled).orderedIds], ['x', 'w', 'y', 'z']);
+  ctx.rememberPracticeKey(1, quiz, '1 -> 2 -> 3 -> 4', null, false);
+  assert.equal(ctx.readPracticeKey(1, quiz), null);
+  ctx.rememberPracticeKey(1, quiz, '1 -> 2 -> 3 -> 4', parsed, true);
+  assert.equal(ctx.readPracticeKey(1, quiz), null);
 });

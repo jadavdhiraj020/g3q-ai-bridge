@@ -1791,7 +1791,7 @@
       // consists of the numbers 1..N. Validate the entire numeric reply before
       // item matching or substring searches can discard a duplicate index.
       if (strictAuto) {
-        const numeric = stripTrailingPunct(stripQuotesAndStyle(asciiClean.replace(ANSWER_LABEL_EN_RE, '')))
+        const numeric = stripTrailingPunct(stripQuotesAndStyle(asciiClean.split('\n').map(line => line.trim().replace(ANSWER_LABEL_EN_RE, '')).join('\n')))
           .replace(ARROW_NORM_RE, '->');
         if (/^[\d\s,;:\[\](){}|/<>.\-–—]+$/.test(numeric)) {
           const sequence = numeric.replace(/^\[([\s\S]*)\]$|^\(([\s\S]*)\)$|^\{([\s\S]*)\}$/, '$1$2$3').trim();
@@ -1875,6 +1875,11 @@
       const arrowParts = asciiClean.split(REORDER_ARROW_SPLIT_RE).map((l) => l.trim()).filter(Boolean);
       const arrowHit = matchItemsTwoPass(arrowParts);
       if (arrowHit) return arrowHit;
+
+      // Do not salvage the last permutation from competing answers in prose.
+      if (strictAuto && (asciiClean.match(/\d+/g) || []).length > items.length) {
+        throw Object.assign(new Error('Ambiguous reorder sequence. Return only one order.'), { conflicting: true });
+      }
 
       // 2. Explicit arrow / comma / dash / slash / space numeric sequence
       const arrowCleaned = asciiClean.replace(ARROW_NORM_RE, '->');

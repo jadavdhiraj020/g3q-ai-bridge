@@ -130,13 +130,13 @@ function buildReorderFixtureHtml(mode, items) {
 </html>`;
 }
 
-function createBackgroundWorker(page, cdpSession) {
+function createBackgroundWorker(page, cdpSession, autoSubmit = false) {
   const settings = {
     enabled: true,
     provider: 'chatgpt',
     mode: 'auto-chatgpt',
     autoCopy: false,
-    autoSubmit: false,
+    autoSubmit,
     autoNext: false,
     delaySec: 0
   };
@@ -152,7 +152,9 @@ function createBackgroundWorker(page, cdpSession) {
       onRemoved: event,
       get: async () => tab,
       query: async () => [tab],
-      sendMessage: async () => ({})
+      sendMessage: async (_, msg) => msg.type === 'GET_CURRENT_QUESTION'
+        ? page.evaluate(message => new Promise(resolve => window.receive(message, { id: 'test' }, resolve)), msg)
+        : {}
     },
     debugger: {
       onDetach: event,
@@ -274,17 +276,97 @@ async function runCase(browser, testCase) {
   }
 }
 
+// Round-trip the actual prompt, strict parser, CDP drags and order read at click time.
+// IDs intentionally have no numeric relation to their position in the prompt.
+const journey = [
+  { id: 'g9', label: 'So far, 256 projects are approved.' },
+  { id: 'f7', label: 'Infrastructure development is planned under PM Gati Shakti.' },
+  { id: 'k1', label: 'Approved projects play an important role in infrastructure development.' },
+  { id: 'c2', label: "This development speeds up the country's progress." }
+];
+async function runJourney(browser, order, index) {
+  const mode = index % 3 === 0 ? 'handle' : 'edge';
+  const width = index % 2 ? 900 : 375;
+  const context = await browser.newContext({ viewport: { width, height: 850 } });
+  try {
+    const page = await context.newPage();
+    const cdp = await context.newCDPSession(page);
+    await page.setContent(buildReorderFixtureHtml(mode, journey));
+    await page.evaluate(hidden => {
+      document.querySelector('h2').textContent = 'Arrange the journey from approved projects to progress under PM Gati Shakti in the correct order.';
+      const list = document.querySelector('#list');
+      if (hidden) {
+        const clone = list.cloneNode(true);
+        clone.removeAttribute('id');
+        if (hidden === 'aria') {
+          clone.setAttribute('aria-hidden', 'true');
+          clone.style.cssText = 'position:absolute; left:-2500px; width:300px';
+        } else {
+          clone.style.display = 'none';
+        }
+        list.before(clone);
+      }
+      window.submissions = [];
+      document.querySelector('.submit').onclick = () => {
+        submissions.push([...list.children].map(row => row.dataset.itemId));
+      };
+      window.chrome.runtime = {
+        id: 'test', onMessage: { addListener(fn) { window.receive = fn; } },
+        sendMessage: async msg => { if (msg.type === 'NEW_QUESTION') window.question = msg.question; }
+      };
+      window.chrome.storage = { local: { get: (_, cb) => cb({ g3qBridgeSettings: { autoCopy: false } }) } };
+    }, index % 4 === 2 ? 'display' : index % 4 === 1 ? 'aria' : null);
+    for (const file of ['shared/parser.js', 'quiz-content.js']) await page.addScriptTag({ path: path.join(root, file) });
+    await page.waitForFunction(() => !!window.question);
+    const question = await page.evaluate(() => window.question);
+    assert.deepEqual(question.items, journey.map(item => item.label));
+    const worker = createBackgroundWorker(page, cdp, true);
+    await vm.runInContext('settingsReady', worker);
+    const answer = order.join(' -> ') + (order.join('') === '2134' ? ',,' : '');
+    const parsed = worker.G3QBridgeParser.parseAnswer(question, answer, { strictAuto: true });
+    const expected = order.map(n => journey[n - 1].id);
+    assert.deepEqual([...parsed.orderedIds], expected);
+    await worker.applyParsedAnswer(1, question, parsed, Date.now(), true, vm.runInContext('autoRunId', worker), 0);
+    assert.deepEqual(await page.evaluate(() => window.submissions), [expected], 'Exact order submitted once');
+    if (order.join('') === '2134') {
+      // Keep DOM order unchanged while CSS reverses or overlaps the visible rows.
+      const readings = await page.evaluate(() => {
+        const list = document.querySelector('#list');
+        function read() {
+          let ids;
+          window.receive({ type: 'GET_CURRENT_QUESTION', afterFill: true }, { id: 'test' },
+            reply => { ids = reply.liveOrder; });
+          return ids;
+        }
+        list.style.flexDirection = 'column-reverse';
+        const reversed = read();
+        list.style.flexDirection = 'column';
+        list.children[1].style.transform = 'translateY(-32px)';
+        const overlapping = read();
+        list.children[1].style.transform = '';
+        return [reversed, overlapping, read()];
+      });
+      assert.deepEqual(readings, [undefined, undefined, expected], 'Only a settled visible order is verifiable');
+    }
+    console.log('PASS journey', answer, mode, width);
+  } finally {
+    await context.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch({ executablePath: findPlaywrightChromium() });
   try {
+    const permutations = (a) => a.length <= 1 ? [a] : a.flatMap((x, i) =>
+      permutations([...a.slice(0, i), ...a.slice(i + 1)]).map((p) => [x, ...p]));
+    const orders = permutations([1, 2, 3, 4]);
     // 1. Exhaustive mathematical proof across all 24 four-item orders + 1-drag verification
     {
       const context = await browser.newContext();
       const page = await context.newPage();
       const cdp = await context.newCDPSession(page);
       const worker = createBackgroundWorker(page, cdp);
-      const perms = (a) => a.length <= 1 ? [a] : a.flatMap((x, i) => perms([...a.slice(0, i), ...a.slice(i + 1)]).map((p) => [x, ...p]));
-      const all24 = perms(['i1', 'i2', 'i3', 'i4']);
+      const all24 = orders.map(order => order.map(n => 'i' + n));
       let totalDrags = 0;
       for (const want of all24) {
         const cur = ['i1', 'i2', 'i3', 'i4'];
@@ -310,6 +392,9 @@ async function runCase(browser, testCase) {
       console.log(`PASS reorder-planner-24: 24/24 orders, totalDrags=38, avg=${(totalDrags / 24).toFixed(2)}`);
       await context.close();
     }
+
+    // The reported swap (index 6) includes a hidden duplicate list and wrapped rows.
+    for (const [index, order] of orders.entries()) await runJourney(browser, order, index);
 
     // 2. Real CDP drag matrix across edge, overshoot, and handle layouts
     for (const testCase of CASES) {
@@ -349,7 +434,7 @@ async function runCase(browser, testCase) {
       }
     }
 
-    console.log(`Reorder drag matrix passed (${CASES.length}/${CASES.length} layouts + 24/24 planner + mode memory)`);
+    console.log(`Reorder drag matrix passed (${CASES.length}/${CASES.length} layouts + 24/24 planner + 24/24 browser submissions + mode memory)`);
   } finally {
     await browser.close();
   }

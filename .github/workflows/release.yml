@@ -32,6 +32,7 @@ jobs:
           node tests/multiple-answer-safety-test.cjs
           node tests/negation-accuracy-test.cjs
           node tests/parser-speed-safety-test.cjs
+          node tests/reorder-indices-test.cjs
           node tests/pipeline-metrics-test.cjs
           node tests/prewarm-ai-tab-test.cjs
           node tests/prime-failure-test.cjs
@@ -66,6 +67,10 @@ jobs:
           node tests/browser-bridge-test.cjs
           node tests/browser-bridge-test.cjs --clipboard
           node tests/browser-bridge-test.cjs --reload
+          node tests/browser-bridge-test.cjs --reorder
+          node tests/browser-bridge-test.cjs --rollback
+          node tests/browser-bridge-test.cjs --persistent-rollback
+          node tests/browser-bridge-test.cjs --storage-rollback
           node tests/reorder-drag-e2e-test.cjs
 
   release:
