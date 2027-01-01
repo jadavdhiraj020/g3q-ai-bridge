@@ -14,6 +14,7 @@ async function stopsBeforeSubmit() {
   const clicks = [];
   const question = { signature: 'q1', type: 'Fill in the blank', options: ['Paris', 'London'] };
   const context = {
+    sleepUntilCancelled: async () => {},
     settings: { enabled: true, autoSubmit: true, autoNext: true, delaySec: 0 },
     debuggerCanceled: false, autoRunId: 1, isAutoMode: () => true,
     lastQuestionByTab: new Map([[1, question]]), submittedQuestionByTab: new Map(),

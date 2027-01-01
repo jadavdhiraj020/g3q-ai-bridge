@@ -16,6 +16,19 @@ for (const build of [parser.formatPrompt, parser.formatFollowUpPrompt, parser.bu
   assert.match(prompt, /first.*last/i);
 }
 const fill = { type: 'Fill in the blank', expectedBlankCount: 2, options: ['Paris','London','Tokyo'] };
+const check = 'Before answering, carefully double-check each step against the requested order.';
+for (const build of [parser.formatPrompt, parser.formatFollowUpPrompt, parser.buildRetryPrompt, parser.buildVerifyPrompt, parser.buildFallbackPrompt]) {
+  for (const q of [order, fill, { type: 'Match', rows: ['City'], options: ['Paris'] },
+    { type: 'Multiple choice', options: fill.options }, { type: 'True/False', options: ['True','False'] }]) {
+    const prompt = build({ ...q, question: 'ક્રમમાં ગોઠવો' });
+    const tagged = parser.tagQuizPrompt(prompt, 'abc');
+    for (const text of [prompt, tagged]) {
+      assert.equal(text.split(check).length - 1, Number(q === order));
+      assert.equal(text.split('\n').at(-1) === check, q === order);
+    }
+    assert.equal(tagged.replace('\nRequest ID (omit from answer): abc', ''), prompt);
+  }
+}
 for (const reply of ['2:London\n1:Paris','2→London\n1→Paris','___ 2: London\n___ 1: Paris', 'Blank 2: London | Blank 1: Paris', '2)London\n1)Paris', '2:London\nBlank 1: Paris']) {
   assert.deepEqual(auto(fill, reply).picks.map(x => x.optionText), ['Paris','London'], reply);
 }

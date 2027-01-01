@@ -299,6 +299,20 @@
     }
   }
 
+  const reorderCheck = 'Before answering, carefully double-check each step against the requested order.';
+
+  function finishPrompt(lines, q) {
+    if (hasIndicScript(q)) lines.push(buildScriptRule(q));
+    if (q.type === 'Reorder') lines.push(reorderCheck);
+    return lines.join('\n');
+  }
+
+  function tagQuizPrompt(prompt, id) {
+    const tag = '\nRequest ID (omit from answer): ' + id;
+    const suffix = '\n' + reorderCheck;
+    return prompt.endsWith(suffix) ? prompt.slice(0, -suffix.length) + tag + suffix : prompt + tag;
+  }
+
   function formatPrompt(q) {
     const lines = [
       'Reply with ONLY the accurate, correct answer in ONE plain-text code block (answer this question independently). Do not restate the question. Do not add explanation, [1] citations, URLs, Source:, or follow-up text. Preserve quotes, symbols, and punctuation if they are part of the exact required answer text.',
@@ -307,8 +321,7 @@
       `Q: ${q.question}`
     ];
     appendPromptLists(lines, q);
-    if (hasIndicScript(q)) lines.push(buildScriptRule(q));
-    return lines.join('\n');
+    return finishPrompt(lines, q);
   }
 
   function formatFollowUpPrompt(q) {
@@ -319,8 +332,7 @@
       `Q: ${q.question}`
     ];
     appendPromptLists(lines, q);
-    if (hasIndicScript(q)) lines.push(buildScriptRule(q));
-    return lines.join('\n');
+    return finishPrompt(lines, q);
   }
 
   function buildFallbackPrompt(q, parsedA, parsedB) {
@@ -335,8 +347,7 @@
     appendPromptLists(lines, q);
     if (ansA) lines.push(`Candidate A:\n${ansA}`);
     if (ansB) lines.push(`Candidate B:\n${ansB}`);
-    if (hasIndicScript(q)) lines.push(buildScriptRule(q));
-    return lines.join('\n');
+    return finishPrompt(lines, q);
   }
 
   function formatParsedForVerify(q, parsed) {
@@ -366,8 +377,7 @@
     appendPromptLists(lines, q);
     lines.push('Candidate answer:');
     lines.push(candidate);
-    if (hasIndicScript(q)) lines.push(buildScriptRule(q));
-    return lines.join('\n');
+    return finishPrompt(lines, q);
   }
 
   function isSameParsedAnswer(q, a, b) {
@@ -427,8 +437,7 @@
     appendPromptLists(lines, q);
     if (q.type === 'Reorder') lines.push('Return one sequence only. Omit the original list and alternative sequences.');
     if (q.type === 'Fill in the blank') lines.push('Check each numbered slot in the completed sentence and return every label once.');
-    if (hasIndicScript(q)) lines.push(buildScriptRule(q));
-    return lines.join('\n');
+    return finishPrompt(lines, q);
   }
 
   function buildMasterPrompt() {
@@ -2144,6 +2153,7 @@
     countBlanksInQuestion,
     formatPrompt,
     formatFollowUpPrompt,
+    tagQuizPrompt,
     formatParsedForVerify,
     buildVerifyPrompt,
     buildFallbackPrompt,

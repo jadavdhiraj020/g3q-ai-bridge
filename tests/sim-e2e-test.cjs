@@ -496,6 +496,7 @@ if (require.main === module) (async () => {
     let [sw] = context.serviceWorkers();
     if (!sw) sw = await context.waitForEvent('serviceworker', { timeout: 15000 });
     const extId = sw.url().split('/')[2];
+    sw.on('console', m => { if (m.text().startsWith('[G3Q Timing]')) console.log(m.text()); });
     sw.on('console', (m) => { if (m.type() === 'error') swErrors.push(m.text()); });
 
     const popupPage = await context.newPage();
@@ -521,6 +522,7 @@ if (require.main === module) (async () => {
     // Start Full Auto via the real popup UI!
     await popupPage.bringToFront();
     await popupPage.selectOption('#provider', 'chatgpt');
+    await popupPage.selectOption('#secondaryProvider', 'none');
     await popupPage.click('#startBtn');
 
     await quizPage.bringToFront();
@@ -549,7 +551,7 @@ if (require.main === module) (async () => {
       } catch {}
     }, 350);
     try {
-      await quizPage.waitForFunction(() => /Total Time/i.test(document.body.innerText), null, { timeout: 45000, polling: 150 });
+      await quizPage.waitForFunction(() => /Total Time/i.test(document.body.innerText), null, { timeout: 85000, polling: 150 });
     } catch (e) {
       const state = await readHud();
       console.log('STOPPED AT:', JSON.stringify(state, null, 2));

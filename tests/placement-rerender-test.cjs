@@ -40,7 +40,9 @@ const root = path.join(__dirname, '..');
       const r = el.getBoundingClientRect();
       return { x: r.left + 5, y: r.top + 5, state: 'ready' };
     });
+    const pauses = [];
     const worker = vm.createContext({
+      sleepUntilCancelled: async ms => pauses.push(ms),
       settings: { enabled: true, autoSubmit: true }, debuggerCanceled: false, autoRunId: 1,
       isAutoMode: () => true, submittedQuestionByTab: new Map(), lastQuestionByTab: new Map([[1, question]]),
       chrome: { tabs: { sendMessage: (_, msg) => send(msg) }, storage: { session: {
@@ -61,6 +63,9 @@ const root = path.join(__dirname, '..');
     vm.runInContext(source.slice(source.indexOf('async function applyParsedAnswer('), source.indexOf('\nconst hostPermCache')), worker);
     const parsed = await page.evaluate(q => window.G3QBridgeParser.parseAnswer(q, '2:London\n1:Paris', { strictAuto: true }), question);
     await assert.rejects(worker.applyParsedAnswer(1, question, parsed, Date.now()), /placement changed before Submit/);
+    assert.equal(pauses.length, 4, 'pause before selecting and placing each word');
+    const added = pauses.reduce((total, ms) => total + ms, 0);
+    assert.ok(added > 0 && added <= 1000.001, 'both blanks share one second');
     assert.deepEqual(await page.evaluate(() => filled), [['1', 'Paris'], ['2', 'London']]);
     assert.equal(await page.evaluate(() => submits), 0);
     await page.locator('h2').evaluate(el => {

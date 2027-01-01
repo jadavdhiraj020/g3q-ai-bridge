@@ -796,7 +796,7 @@ async function cdpEnter(tabId) {
   }
 }
 
-async function cdpDrag(tabId, x0, y0, x1, y1, steps = 5, holdMs = 20, stepMs = 8, holdEndMs = 20, remeasureDrop = null) {
+async function cdpDrag(tabId, x0, y0, x1, y1, steps = 5, holdMs = 20, stepMs = 8, holdEndMs = 20, remeasureDrop = null, glideMs = 0, shouldStop = () => false) {
   let pressed = false;
   let lastX = x0;
   let lastY = y0;
@@ -808,10 +808,16 @@ async function cdpDrag(tabId, x0, y0, x1, y1, steps = 5, holdMs = 20, stepMs = 8
     await sleep(holdMs);
     let endX = x1;
     let endY = y1;
+    const duration = stepMs * (steps - 1) + glideMs;
+    const start = Date.now();
+    steps += Math.floor(glideMs / 36);
     const midStep = Math.max(1, Math.floor(steps / 2));
     for (let i = 1; i <= steps; i++) {
-      lastX = x0 + ((endX - x0) * i) / steps;
-      lastY = y0 + ((endY - y0) * i) / steps;
+      if (shouldStop()) return;
+      const t = i / steps;
+      const fraction = glideMs ? t * t * (3 - 2 * t) : t;
+      lastX = x0 + (endX - x0) * fraction;
+      lastY = y0 + (endY - y0) * fraction;
       await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: lastX, y: lastY, button: 'left', buttons: 1 });
       if (i === midStep && typeof remeasureDrop === 'function') {
         const fresh = await remeasureDrop().catch(() => null);
@@ -820,7 +826,10 @@ async function cdpDrag(tabId, x0, y0, x1, y1, steps = 5, holdMs = 20, stepMs = 8
           endY = fresh.y1;
         }
       }
-      if (i < steps) await sleep(stepMs);
+      if (i < steps) {
+        const wait = glideMs ? start + duration * i / (steps - 1) - Date.now() : stepMs;
+        if (wait > 0) await sleep(wait);
+      }
     }
     if (typeof remeasureDrop === 'function') {
       const finalPt = await remeasureDrop().catch(() => null);
@@ -2152,6 +2161,18 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   };
   if (!state.lastPairTargets) state.lastPairTargets = new Map();
   if (!state.lastBlankTargets) state.lastBlankTargets = new Map();
+  // A retry resumes the same budget. Leave headroom for browser scheduling.
+  const takePacingTime = (ms) => {
+    state.paceDeadline ??= fillStartedAt + 1500;
+    state.paceLeft ??= 1000;
+    const wait = Math.max(0, Math.min(ms, state.paceLeft, state.paceDeadline - Date.now()));
+    state.paceLeft -= wait;
+    return wait;
+  };
+  const pauseForAction = async (ms) => {
+    const wait = takePacingTime(ms);
+    if (wait >= 1) await sleepUntilCancelled(wait);
+  };
   const shouldStop = () => debuggerCanceled || runId !== autoRunId ||
     (isAuto && (!settings.enabled || !isAutoMode())) ||
     (lastQuestionByTab.has(tabId) && lastQuestionByTab.get(tabId)?.signature !== question.signature);
@@ -2271,6 +2292,9 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     for (let pickIdx = 0; pickIdx < parsed.picks.length; pickIdx++) {
       const p = parsed.picks[pickIdx];
       if (state.completedFills.has(p.blankNumber)) continue;
+      const perBlank = 1000 / parsed.picks.length;
+      const thinkMs = perBlank * (0.38 + Math.random() * 0.16);
+      await pauseForAction(thinkMs);
       if (shouldStop()) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
       const isLastFill = parsed.picks.slice(pickIdx + 1).every((x) => state.completedFills.has(x.blankNumber));
       let filled = false;
@@ -2298,6 +2322,8 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           if (!step.opt.isSelected) {
             if (step.opt.obscured) throw new Error(`Word "${p.optionText}" is covered by the HUD. Move the HUD and retry.`);
             await cdpClick(tabId, step.opt.x, step.opt.y);
+            await pauseForAction(perBlank - thinkMs);
+            if (shouldStop()) return;
             // Selecting a chip can wrap the sentence or rerender the entire card.
             // A confirmed selection lets us use fresh coordinates immediately.
             const fresh = await execInTab(tabId, getFillStepState, [p.optionText, p.blankNumber]);
@@ -2509,6 +2535,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     }
 
     const idToNum = new Map(want.map((id, idx) => [id, parsed.orderNumbers[idx]]));
+    const perMove = 1000 / Math.max(1, want.length - computeReorderAnchorIds(cur, want).size);
     const wantRank = new Map(want.map((id, idx) => [id, idx]));
     const rememberedMode = rememberedReorderModeByTab.get(tabId) || null;
     let preferredDragMode = (!Array.isArray(initialReorder) && initialReorder?.hasExplicitHandle)
@@ -2529,6 +2556,9 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       const ordered = orderByPreferred(strategies);
       for (let si = 0; si < ordered.length; si++) {
         const st = ordered[si];
+        if (shouldStop()) return { stopped: true };
+        const glide = Math.min(400, perMove * (0.52 + Math.random() * 0.12));
+        await pauseForAction(perMove - glide);
         if (shouldStop()) return { stopped: true };
         const drag = await execInTab(tabId, getReorderDragCoords, [itemId, targetIdx, { mode: st.mode }]);
         if (!drag) throw new Error('Question card disappeared during reorder.');
@@ -2596,7 +2626,9 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           }
           return { x1, y1: Math.max(minY, Math.min(maxY, y1)) };
         }, [targetItemId, st.mode, prevOrder.indexOf(itemId) > targetIdx, drag.x0]) : null;
-        await cdpDrag(tabId, drag.x0, drag.y0, drag.x1, drag.y1, st.steps, st.holdMs, st.stepMs, st.holdEndMs, remeasureDrop);
+        const glideMs = takePacingTime(glide);
+        await cdpDrag(tabId, drag.x0, drag.y0, drag.x1, drag.y1, st.steps, st.holdMs, st.stepMs, st.holdEndMs, remeasureDrop, glideMs, shouldStop);
+        if (shouldStop()) return { stopped: true };
         const nextOrder = await waitReorderChange(tabId, prevOrder, st.waitMs, shouldStop);
         if (shouldStop()) return { stopped: true };
         if (nextOrder) {
@@ -3513,7 +3545,7 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
   // Only tag quiz requests, after priming and short-prompt selection.
   if (trackReply) {
     const id = globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2);
-    prompt += '\nRequest ID (omit from answer): ' + id;
+    prompt = self.G3QBridgeParser.tagQuizPrompt(prompt, id);
   }
 
   const recover = async () => {
