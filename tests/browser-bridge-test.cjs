@@ -10,6 +10,7 @@ const root = path.join(__dirname, '..');
 const lateQuiz = process.argv.includes('--late-quiz');
 const reconnect = process.argv.includes('--reconnect');
 const clipboard = process.argv.includes('--clipboard');
+const finalClock = process.argv.includes('--final-clock');
 const reload = process.argv.includes('--reload');
 const persistent = process.argv.includes('--persistent-rollback');
 const rollback = persistent || process.argv.includes('--rollback');
@@ -38,7 +39,7 @@ const splitMatch = {
   aiReply: 'Announcement Year -> 2026-27\nMission Name -> India Semiconductor Mission 2.0\nMain Objective -> Self-reliance in technology\nExpected Outcome -> Domestic chip production',
   asCode: true
 };
-const cases = split ? [splitMatch, QUESTIONS[3], QUESTIONS[0]] : reorder ? [reorderCase] : (reload || lateQuiz || reconnect) ? QUESTIONS.slice(0, 1) : QUESTIONS;
+const cases = split ? [splitMatch, QUESTIONS[3], QUESTIONS[0]] : reorder ? [reorderCase] : (reload || lateQuiz || reconnect || finalClock) ? QUESTIONS.slice(0, 1) : QUESTIONS;
 const settings = { enabled: true, provider: 'chatgpt', secondaryProvider: 'none', mode: 'auto-chatgpt', autoCopy: false, autoSubmit: true, autoNext: true };
 
 if (lateQuiz || reconnect) settings.enabled = false;
@@ -48,6 +49,7 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
   const errors = [];
   let progress;
   const droppedOrders = [];
+  const clockReads = [];
   const timings = new Map();
   let retries = 0, sends = 0, reads = 0;
   const started = Date.now();
@@ -111,6 +113,16 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
           const response = await page.evaluate(message => new Promise(resolve => {
             if (window.receive(message, { id: 'test' }, resolve) !== true) resolve();
           }), msg);
+          if (msg.type === 'READ_FINAL_CLOCK') {
+            clockReads.push(response.seconds);
+            if (finalClock && clockReads.length <= 3) {
+              const next = [55, 59, 60][clockReads.length - 1];
+              await page.evaluate(seconds => {
+                if (results.length || selectedOpt == null || selectedOpt < 0) throw Error('Expected filled and unsubmitted answer');
+                document.getElementById('hdr').textContent = 'Question 15/15 Total Time: ' + seconds + ' sec';
+              }, next);
+            }
+          }
           if (msg.type === 'ASK_CHATGPT' && msg.prompt.includes('Request ID (omit from answer)')) {
             sends++;
             if (!reload) return response;
@@ -224,6 +236,13 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
       assert(settings.enabled && pages.has(2), 'Start must open AI before any quiz');
     }
     let html = buildQuizHtml(cases);
+    const counter = "hdr.textContent = 'Question ' + (idx + 1) + '/' + QS.length;";
+    if (finalClock) {
+      html = html.replace(counter, "hdr.textContent = 'Question 15/15 Total Time: 48 sec';");
+    } else if (cases !== QUESTIONS) {
+      // Short recovery fixtures represent quizzes already past the threshold.
+      html = html.replace(counter, counter + " hdr.textContent += ' Total Time: 65 sec';");
+    }
     if (split) html = html.replace('</head>', `<script>
       window.actions = [];
       window.blockingPanels = 0;
@@ -293,6 +312,15 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
     assert.equal(results.wrongCount, 0);
     assert.deepEqual(errors, []);
     assert.equal(timings.size, cases.length);
+    if (finalClock) {
+      assert.deepEqual(clockReads, [48, 55, 59, 60]);
+      assert.equal(sends, 1);
+    } else if (cases === QUESTIONS) {
+      assert(clockReads[0] < 60 && clockReads.at(-1) >= 60);
+      assert(Date.now() - started >= 60000);
+    } else {
+      assert(clockReads.length && clockReads.every(value => value === 65));
+    }
     if (lateQuiz || reconnect) {
       assert.equal(opens, 1);
       assert.equal(injections, reconnect ? 1 : 0);

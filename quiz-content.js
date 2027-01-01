@@ -1625,10 +1625,11 @@
     return Number.isFinite(seconds) ? seconds : null;
   };
   const siteTotal = text => secondsFrom(totalAfter.exec(text)?.[1] || totalBefore.exec(text)?.[1]);
+  const clockSeconds = c => c.total ?? (c.previous + c.elapsed);
   const showQuizTotal = () => {
     if (!hudRefs) return;
     const c = quizClock;
-    const value = c && (c.total ?? (c.previous + c.elapsed));
+    const value = c && clockSeconds(c);
     setHudText(hudRefs.quizTotal, c ? `Total ${c.total == null ? '≈' : ''}${Math.floor(value)}s` : '');
   };
   const sampleQuizClock = (freeze = false) => {
@@ -1670,11 +1671,18 @@
     c.stopped = freeze;
     showQuizTotal();
   };
+  const readFinalClock = () => {
+    const num = getQuestionNumber();
+    if (!num || num.current !== num.total || quizClock?.key !== `${num.current}/${num.total}` ||
+        quizClock.stopped || !getVisibleCard()) return null;
+    sampleQuizClock();
+    return clockSeconds(quizClock);
+  };
   const startQuizClock = q => {
     const key = q.questionNumber ? `${q.questionNumber.current}/${q.questionNumber.total}` : q.signature;
     if (quizClock?.key === key) return;
     const prev = quizClock;
-    const previous = prev && q.questionNumber?.current !== 1 ? prev.total ?? (prev.previous + prev.elapsed) : 0;
+    const previous = prev && q.questionNumber?.current !== 1 ? clockSeconds(prev) : 0;
     quizClock = { key, previous, start: performance.now(), elapsed: 0, searchAt: 0 };
     sampleQuizClock();
   };
@@ -1733,7 +1741,8 @@
     }
     const prevStep = hudRefs.root.dataset.step;
     if (prevStep !== s.step) hudRefs.root.dataset.step = s.step;
-    setHudText(hudRefs.step, label);
+    const waitingForTotal = s.step === 'filling' && s.text?.startsWith('Last answer filled.');
+    setHudText(hudRefs.step, waitingForTotal ? 'Wait to 60s' : label);
     if (hudRefs.providerPill) setHudText(hudRefs.providerPill, activeAiName());
     if (hudRefs.progressBar) {
       const m = String(s.progress || '').match(/(\d+)\s*\/\s*(\d+)/);
@@ -2406,6 +2415,11 @@
       sendResponse({ ok: true });
       return;
     }
+    if (msg.type === 'READ_FINAL_CLOCK') {
+      const same = currentQuestion && currentQuestion.pageId === msg.pageId && currentQuestion.signature === msg.signature;
+      sendResponse({ seconds: same ? readFinalClock() : null });
+      return;
+    }
     if (msg.type === 'GET_CURRENT_QUESTION') {
       // The worker awaits this check before measuring any target. Status
       // messages alone are asynchronous and may still be in transit.
@@ -2480,7 +2494,8 @@
         });
         if (aligned) liveOrder = rows.map(row => row.dataset.itemId);
       }
-      sendResponse({ question: q, unsafeSubmit, unsafeChoice, unsafePlacement, submitMoved, liveOrder });
+      const finalSeconds = msg.checkFinalClock ? readFinalClock() : undefined;
+      sendResponse({ question: q, unsafeSubmit, unsafeChoice, unsafePlacement, submitMoved, liveOrder, finalSeconds });
       return;
     }
     if (msg.type === 'COPY_CURRENT_QUESTION') {

@@ -2161,17 +2161,23 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     }
   };
 
+  const number = question.questionNumber;
+  const finalAuto = isAuto && Number.isInteger(number?.total) && number.total > 0 && number.current === number.total;
   // A reload can reuse the URL, counter and text while an AI reply is in flight.
   const verifyPage = async (afterFill = false, submitPos = null) => {
     if (question.pageId == null) return { submitMoved: false };
-    const { question: live, unsafeSubmit, unsafeChoice, unsafePlacement, submitMoved, liveOrder } = await chrome.tabs.sendMessage(tabId, {
+    const { question: live, unsafeSubmit, unsafeChoice, unsafePlacement, submitMoved, liveOrder, finalSeconds } = await chrome.tabs.sendMessage(tabId, {
       type: 'GET_CURRENT_QUESTION', afterFill, submitPos, prepareInput: true,
+      checkFinalClock: finalAuto && !!submitPos,
       expectedBlanks: submitPos && parsed.type === 'fill' ? parsed.picks.map(p => ({
         identity: state.lastBlankTargets.get(p.blankNumber), text: p.optionText
       })) : null,
       expectedPairs: submitPos && parsed.type === 'match' ? parsed.pairs : null,
       expectedChoice: parsed.type === 'pick' ? parsed.optionText : null
     }, { frameId: 0 });
+    if (finalAuto && submitPos && (!Number.isFinite(finalSeconds) || finalSeconds < 60 || !settings.autoSubmit)) {
+      throw new Error('Last question timing changed. Review before submitting manually.');
+    }
     if (unsafePlacement) throw new Error('Answer placement changed before Submit. Review the quiz before submitting manually.');
     if (unsafeChoice) throw new Error('Selected option changed. Review the quiz before submitting manually.');
     if (unsafeSubmit) throw new Error('Selection or Submit button changed. Review the quiz before submitting manually.');
@@ -2251,7 +2257,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           }
         }
       }
-      if (!preSubmitRes && !state.reviewDisagreement && settings.autoSubmit && !(Number(settings.delaySec || 0) > 0) && pos.submitState === 'ready' && pos.submitPos && (pos.isSelected || !pos.didScroll)) {
+      if (!finalAuto && !preSubmitRes && !state.reviewDisagreement && settings.autoSubmit && !(Number(settings.delaySec || 0) > 0) && pos.submitState === 'ready' && pos.submitPos && (pos.isSelected || !pos.didScroll)) {
         preSubmitRes = pos.submitPos;
         preSubmitFromBeforeClick = !pos.isSelected;
         preSubmitWatchHandle?.cancel();
@@ -2861,6 +2867,40 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     preSubmitFromBeforeClick = false;
     const elapsed = Date.now() - questionStartedAt;
     if (elapsed < minDelayMs) await sleepUntilCancelled(minDelayMs - elapsed);
+  }
+  // Keep the usual per-question delay, then wait only for the remaining quiz
+  // time. Never reuse a Submit position captured before a potentially long wait.
+  if (finalAuto && !state.submitted) {
+    preSubmitWatchHandle?.cancel();
+    preSubmitWatchHandle = null;
+    preSubmitRes = null;
+    const deadline = Date.now() + 75000;
+    let announced = false;
+    while (!shouldStop() && settings.autoSubmit) {
+      const reading = await chrome.tabs.sendMessage(tabId, {
+        type: 'READ_FINAL_CLOCK', pageId: question.pageId, signature: question.signature
+      }, { frameId: 0 });
+      if (shouldStop() || !settings.autoSubmit) break;
+      if (!Number.isFinite(reading?.seconds) || reading.seconds < 0) {
+        throw new Error('Final question or timer changed. Review the quiz before submitting manually.');
+      }
+      const remainingMs = Math.ceil((60 - reading.seconds) * 1000);
+      if (remainingMs <= 0) break;
+      if (Date.now() >= deadline) {
+        throw new Error('Quiz timer did not reach 60 seconds. Review the last answer before submitting manually.');
+      }
+      if (!announced) {
+        announced = true;
+        await emitStatus({ step: 'filling', text: 'Last answer filled. Waiting for 60s total before Submit.' }, tabId);
+      }
+      if (shouldStop() || !settings.autoSubmit) break;
+      await sleepUntilCancelled(Math.min(1000, Math.max(100, remainingMs)));
+    }
+    if (shouldStop()) return;
+    if (!settings.autoSubmit) {
+      await emitStatus({ step: 'done', text: 'Filled! Review & click Submit.', startedAt: null, frozenMs: Date.now() - questionStartedAt }, tabId);
+      return;
+    }
   }
   if (shouldStop()) {
     preSubmitWatchHandle?.cancel();

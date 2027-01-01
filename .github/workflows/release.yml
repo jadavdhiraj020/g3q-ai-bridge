@@ -22,6 +22,7 @@ jobs:
         run: |
           node tests/cancellation-safety-test.cjs
           node tests/delay-cancellation-test.cjs
+          node tests/final-clock-test.cjs
           node tests/dual-replies-test.cjs
           node tests/enter-draft-safety-test.cjs
           node tests/english-full-retest.cjs
@@ -70,6 +71,7 @@ jobs:
           node tests/provider-multiple-blocks-browser-test.cjs
           node tests/browser-bridge-test.cjs
           node tests/browser-bridge-test.cjs --split
+          node tests/browser-bridge-test.cjs --final-clock
           node tests/browser-bridge-test.cjs --clipboard
           node tests/browser-bridge-test.cjs --late-quiz
           node tests/browser-bridge-test.cjs --reconnect

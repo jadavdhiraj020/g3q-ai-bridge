@@ -42,6 +42,7 @@ Up to 150 confirmed practice questions and answers are kept in Chrome session st
 | --- | --- |
 | **On-screen HUD** | View progress, timing, answer source and score. During automatic clicks the panel shrinks to a non-interactive strip. Press Alt+X or use Stop in the popup to pause. Use **Copy Prompt** and **Fill Answer** in Clipboard mode. |
 | **Live Total** | The second clock shows seconds across questions. ≈ marks an estimate from observed timers or the time from detection to Submit. Grading and waiting for Next are excluded after Submit. Reloading or starting mid-quiz may omit earlier questions. A readable Total Time on the results page replaces the estimate. |
+| **Last question** | In Auto mode, the extension fills the last answer immediately and waits until Live Total reaches 60 seconds before submitting. This needs a visible final counter such as 10/10 or 15/15. Earlier questions, clipboard and review mode are unchanged. Press Alt+X to stop. If the clock stalls, review manually. An estimated total can differ from the final site time. |
 | **After filling** | Choose review, submit only, or submit and advance. Stop Auto before changing this setting. |
 | **Copy new prompts when Auto is off** | Allow a new quiz question to replace the clipboard contents. |
 | **Alt+Z / Alt+X / Alt+C** | Start, stop, or restart Auto. |
