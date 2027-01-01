@@ -41,6 +41,7 @@ Up to 150 confirmed practice questions and answers are kept in Chrome session st
 | Control | Purpose |
 | --- | --- |
 | **On-screen HUD** | View progress, timing, answer source and score. During automatic clicks the panel shrinks to a non-interactive strip. Press Alt+X or use Stop in the popup to pause. Use **Copy Prompt** and **Fill Answer** in Clipboard mode. |
+| **Live Total** | The second clock shows seconds across questions. ≈ marks an estimate from observed timers or the time from detection to Submit. Grading and waiting for Next are excluded after Submit. Reloading or starting mid-quiz may omit earlier questions. A readable Total Time on the results page replaces the estimate. |
 | **After filling** | Choose review, submit only, or submit and advance. Stop Auto before changing this setting. |
 | **Copy new prompts when Auto is off** | Allow a new quiz question to replace the clipboard contents. |
 | **Alt+Z / Alt+X / Alt+C** | Start, stop, or restart Auto. |
@@ -166,6 +167,7 @@ node tests/google-followup-speed-test.cjs # repeated answers and confirmed Enter
 node tests/browser-bridge-test.cjs --late-quiz  # start with no quiz tab
 node tests/browser-bridge-test.cjs --reconnect  # existing quiz with a missing script
 node tests/browser-bridge-test.cjs --split  # narrow Match, Fill, Submit and Next
+node tests/quiz-total-test.cjs          # Live Total, grading pauses, reset and final website time
 node tests/browser-bridge-test.cjs --clipboard  # HUD Copy and Fill, writes the test clipboard
 node tests/browser-providers-test.cjs  # six other AI adapters
 node tests/provider-multiple-blocks-browser-test.cjs # multiple blocks in Google and ChatGPT mock pages

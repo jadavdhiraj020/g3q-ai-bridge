@@ -121,6 +121,7 @@
   const RESULT_PATH_RE = /\/results?(?:\/|$)/;
   const RESULT_SUMMARY_RE = /(?:Time\s*Taken|Quiz\s*Complete)/i;
   const RESULT_BODY_RE = /(?:\b\d{1,3}(?:\.\d+)?%|\bScore\b|\bCorrect\b|\bIncorrect\b|સાચા\s*જવાબ|ખોટા\s*જવાબ|સ્કોર|પરિણામ|सही\s*उत्तर|गलत\s*उत्तर|स्कोर|अंक|परिणाम)/i;
+  const CLOCK_SEL = '[data-question-timer],[data-quiz-timer],[role="timer"]';
   const HEADER_DEDICATED_SEL = '[data-question-progress], [data-question-counter], [data-quiz-header]';
   const HIDDEN_DESCENDANT_SEL = '[hidden], [aria-hidden="true"], [style*="display:none"], [style*="display: none"]';
   const ACTIVE_BG_STEPS = new Set(['asking', 'retrying', 'filling', 'checking']);
@@ -189,7 +190,16 @@
   const getQuestionNumber = () => {
     const parseHeader = (el) => {
       if (!el) return null;
-      const ascii = P.toAsciiDigits(cleanText(getHeaderTextFast(el)));
+      // An adjacent countdown can concatenate with the counter as "1/500:04".
+      // Exclude the clock from progress without changing the shared text reader.
+      let text = getHeaderTextFast(el);
+      if (el.firstElementChild && /\d/.test(text)) {
+        const clock = el.querySelector(CLOCK_SEL);
+        if (clock && clock !== el && clock.textContent && text === el.textContent && text.endsWith(clock.textContent)) {
+          text = text.slice(0, -clock.textContent.length);
+        }
+      }
+      const ascii = P.toAsciiDigits(cleanText(text));
       let m = ascii.match(/(?:Question|Q|પ્રશ્ન|प्रश्न)\s*[:.\-]?\s*(\d+)\s*(?:\/|of|માંથી|में\s*से)\s*(\d+)/i);
       if (!m && el.matches && el.matches(HEADER_DEDICATED_SEL)) {
         const sanitized = ascii
@@ -797,6 +807,7 @@
     if (startObserverTimer) { clearTimeout(startObserverTimer); startObserverTimer = null; }
     try { observer.disconnect(); } catch {}
     try { chrome.runtime.onMessage.removeListener(onMessage); } catch {}
+    window.removeEventListener('click', freezeOnSubmit, true);
     try { window.removeEventListener('keydown', onShortcutKeyDown, true); } catch {}
     try { window.removeEventListener('resize', onHudResize); } catch {}
     if (hudHost && hudHost.isConnected) {
@@ -815,6 +826,7 @@
     if (startObserverTimer) { clearTimeout(startObserverTimer); startObserverTimer = null; }
     try { observer.disconnect(); } catch {}
     try { chrome.runtime.onMessage.removeListener(onMessage); } catch {}
+    window.removeEventListener('click', freezeOnSubmit, true);
     try { window.removeEventListener('keydown', onShortcutKeyDown, true); } catch {}
     try { window.removeEventListener('resize', onHudResize); } catch {}
     try { hudHost?.remove(); } catch {}
@@ -1074,6 +1086,10 @@
       text-overflow: ellipsis;
       min-width: 0;
     }
+    .clocks { margin-left: auto; display: grid; justify-items: end; line-height: 1.15; }
+    .quiz-total { color: #cbd5e1; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .quiz-total:empty { display: none; }
+    .step-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .timer {
       margin-left: auto;
       min-width: 3.4ch;
@@ -1403,7 +1419,10 @@
     const pillMeta = makeEl('span', { class: 'pill-meta', id: 'hudPillMeta' });
     const timer = makeEl('span', { class: 'timer', id: 'hudTimer', 'aria-hidden': 'true' });
     const chevron = makeEl('span', { class: 'chevron', 'aria-hidden': 'true' });
-    toggle.append(orb, step, providerPill, pillMeta, timer, chevron);
+    const clocks = makeEl('span', { class: 'clocks' });
+    const quizTotal = makeEl('span', { class: 'quiz-total', id: 'hudQuizTotal', title: 'Quiz time in seconds. ≈ means estimated from observed questions.' });
+    clocks.append(timer, quizTotal);
+    toggle.append(orb, step, providerPill, pillMeta, clocks, chevron);
 
     const progressTrack = makeEl('div', { class: 'progress-track', 'aria-hidden': 'true' });
     const progressFill = makeEl('div', { class: 'progress-fill', id: 'hudProgressBar' });
@@ -1465,6 +1484,7 @@
       step,
       providerPill,
       pillMeta,
+      quizTotal,
       timer,
       progressBar: progressFill,
       progress,
@@ -1588,6 +1608,87 @@
 
   const setHudText = (el, val) => { if (el.textContent !== val) el.textContent = val; };
   let lastTimerKey = '';
+
+  // The site's clock can pause during grading. Keep it separate from AI latency
+  // and wall time. Only a labelled site total is authoritative.
+  let quizClock = null;
+  let resultTimePending = false;
+  const durationPattern = String.raw`(?:\d{1,4}:[0-5]\d(?::[0-5]\d)?(?:\.\d+)?|(?:\d+\s*m(?:in(?:ute)?s?)?\s*)?\d+(?:\.\d+)?\s*s(?:ec(?:ond)?s?)?\b)`;
+  const totalLabel = String.raw`(?:total\s*time|time\s*taken|કુલ\s*સમય|कुल\s*समय)`;
+  const totalAfter = new RegExp(totalLabel + String.raw`\s*[:–-]?\s*(` + durationPattern + ')', 'i');
+  const totalBefore = new RegExp('(' + durationPattern + String.raw`)\s*` + totalLabel, 'i');
+  const timerValue = new RegExp('(?:^|\\s|:)(' + durationPattern + ')$', 'i');
+  const secondsFrom = value => {
+    if (!value) return null;
+    const parts = value.match(/\d+(?:\.\d+)?/g).map(Number);
+    const seconds = parts.reduce((sum, n) => sum * 60 + n, 0);
+    return Number.isFinite(seconds) ? seconds : null;
+  };
+  const siteTotal = text => secondsFrom(totalAfter.exec(text)?.[1] || totalBefore.exec(text)?.[1]);
+  const showQuizTotal = () => {
+    if (!hudRefs) return;
+    const c = quizClock;
+    const value = c && (c.total ?? (c.previous + c.elapsed));
+    setHudText(hudRefs.quizTotal, c ? `Total ${c.total == null ? '≈' : ''}${Math.floor(value)}s` : '');
+  };
+  const sampleQuizClock = (freeze = false) => {
+    const c = quizClock;
+    if (!c || c.stopped) return;
+    const now = performance.now();
+    if (!c.node?.isConnected && now >= c.searchAt) {
+      c.searchAt = now + 1000;
+      const header = cachedHeaderEl?.closest('[data-quiz-header],header,[role="banner"]') ||
+        document.querySelector('[data-quiz-header],header,[role="banner"]');
+      const visibleClock = el => isVisible(el) && !el.closest('[data-quiz-question-card]');
+      const explicit = [...document.querySelectorAll(CLOCK_SEL)].find(visibleClock);
+      c.node = header && visibleClock(header) && /total\s*time|કુલ\s*સમય|कुल\s*समय/i.test(header.textContent)
+        ? header : explicit || (header && visibleClock(header) ? header : null);
+    }
+    const node = c.node;
+    const text = node?.isConnected ? cleanText(P.toAsciiDigits(node.textContent)) : '';
+    const total = node?.matches('[data-question-timer]') || /time\s*taken/i.test(text) ? null : siteTotal(text);
+    if (total != null) c.total = total;
+    const raw = timerValue.exec(text)?.[1] || text.match(/\b\d{1,3}:[0-5]\d(?::[0-5]\d)?\b/)?.[0] ||
+      (node?.matches(CLOCK_SEL) && /^\d+$/.test(text) ? text : null);
+    const value = secondsFrom(raw);
+    const local = (now - c.start) / 1000;
+    if (value != null && total == null) {
+      if (c.initial == null) {
+        c.initial = value;
+        c.cumulative = !node.matches('[data-question-timer]') && c.previous > 0 && value >= c.previous - 1 && value > 0;
+      }
+      if (c.cumulative && value === 0) {
+        c.cumulative = false;
+        c.initial = 0;
+      }
+      if (value < c.initial || /remaining|time left|countdown/i.test(text)) c.countdown = true;
+      // A cumulative header without a label must not be added once per question.
+      if (c.countdown) c.elapsed = Math.max(0, c.initial - value);
+      else if (c.cumulative) c.elapsed = Math.max(0, value - c.previous);
+      else c.elapsed = value;
+    } else if (c.initial == null) c.elapsed = local;
+    c.stopped = freeze;
+    showQuizTotal();
+  };
+  const startQuizClock = q => {
+    const key = q.questionNumber ? `${q.questionNumber.current}/${q.questionNumber.total}` : q.signature;
+    if (quizClock?.key === key) return;
+    const prev = quizClock;
+    const previous = prev && q.questionNumber?.current !== 1 ? prev.total ?? (prev.previous + prev.elapsed) : 0;
+    quizClock = { key, previous, start: performance.now(), elapsed: 0, searchAt: 0 };
+    sampleQuizClock();
+  };
+  const freezeOnSubmit = event => {
+    if (!quizClock || quizClock.stopped) return;
+    const button = event.target?.closest?.('[data-quiz-question-card] button');
+    if (button && P.SUBMIT_RE.test(P.stripTrailingIconText(cleanText(button.textContent)))) sampleQuizClock(true);
+  };
+  const finishQuizClock = text => {
+    const total = siteTotal(cleanText(P.toAsciiDigits(text)));
+    if (total != null) quizClock = { total, stopped: true, final: true };
+    else if (quizClock) quizClock.stopped = true;
+    showQuizTotal();
+  };
 
   const syncTimer = () => {
     const isWorking = !!(statusObj.startedAt && !['idle', 'done', 'error'].includes(statusObj.step));
@@ -1724,6 +1825,7 @@
     hudRefs.stopBtn.disabled = !isOn || isQuizComplete;
     hudRefs.restartBtn.disabled = isQuizComplete;
     syncTimer();
+    showQuizTotal();
     if (hudPos && window.innerWidth > 1024 && (prevCollapsed !== String(collapsedNow) || prevErrHidden !== !hasError)) {
       requestAnimationFrame(() => { if (!tornDown && hudHost) applyHudPos(hudPos); });
     }
@@ -1899,6 +2001,7 @@
   let resultScoreReconciled = false;
   let resultExpanded = false;
   const resetQuizScore = (notify = false) => {
+    quizClock = null;
     scoreCorrect = 0;
     scoreIncorrect = 0;
     resultScoreReconciled = false;
@@ -1913,6 +2016,7 @@
 
   const reconcileResultScore = (rawText = null) => {
     const bodyTxt = rawText != null ? rawText : getText(document.body);
+    finishQuizClock(bodyTxt);
     const mCorBefore = bodyTxt.match(/\b(\d{1,3})\s*(?:Correct\b|સાચા(?![\p{L}\p{M}])|सही(?![\p{L}\p{M}]))/iu);
     const mCorAfter = bodyTxt.match(/(?:\bCorrect|(?<![\p{L}\p{M}])(?:સાચા|सही))\s*[:\-]?\s*(\d{1,3})\b/iu);
     const mIncBefore = bodyTxt.match(/\b(\d{1,3})\s*(?:(?:Incorrect|Wrong)\b|ખોટા(?![\p{L}\p{M}])|गलत(?![\p{L}\p{M}]))/iu);
@@ -1965,6 +2069,7 @@
       const fb = detectQuestionFeedback();
       const allowErrorScore = statusObj.step !== 'error' || fb.hasResultBtn || fb.hasNextBtn;
       if (fb.result && allowErrorScore) {
+        sampleQuizClock(true);
         recordQuizScore(fb.result);
         if (statusObj.step !== 'error' && (statusObj.result !== fb.result || statusObj.scoreCorrect !== scoreCorrect || statusObj.scoreIncorrect !== scoreIncorrect)) {
           updateStatus({ result: fb.result, scoreCorrect, scoreIncorrect });
@@ -2020,6 +2125,10 @@
           updateStatus({ step: 'idle', text: readyText(), error: '', progress: '', qType: '', result: '', scoreCorrect: 0, scoreIncorrect: 0, startedAt: null, frozenMs: null });
         } else if (!resultScoreReconciled) {
           reconcileResultScore();
+        } else if (resultTimePending && !quizClock?.final) {
+          // The result time may arrive after the score.
+          resultTimePending = false;
+          finishQuizClock(getText(document.body));
         }
         return;
       }
@@ -2124,6 +2233,7 @@
     const detectedAt = Date.now();
     safeSend({ type: 'NEW_QUESTION', question: { ...q, detectedAt }, copied: false });
 
+    startQuizClock(q);
     const isAutoActive = settings.enabled && settings.mode === 'auto-chatgpt' && settings.provider !== 'clipboard';
     if (isAutoActive) {
       // Never overwrite an active background step (e.g. "Waiting for ChatGPT…") that already arrived for this question!
@@ -2460,7 +2570,10 @@
 
   const observer = new MutationObserver((mutations) => {
     if (tornDown) return;
-    if (mutations.some((m) => !isOnlyHudMutation(m))) scheduleCheck();
+    if (mutations.some((m) => !isOnlyHudMutation(m))) {
+      if (lastSignature === 'RESULT_PAGE' && !quizClock?.final) resultTimePending = true;
+      scheduleCheck();
+    }
   });
 
   const startObserver = () => {
@@ -2482,7 +2595,9 @@
     pollIntervalId = setInterval(() => {
       if (tornDown || (document.hidden && !settings.enabled)) return;
       runCheck();
+      if (currentQuestion) sampleQuizClock();
     }, 350);
   };
+  window.addEventListener('click', freezeOnSubmit, { capture: true, passive: true });
   startObserver();
 })();
