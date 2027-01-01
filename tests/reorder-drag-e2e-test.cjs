@@ -322,7 +322,9 @@ async function runJourney(browser, order, index) {
     assert.deepEqual(question.items, journey.map(item => item.label));
     const worker = createBackgroundWorker(page, cdp, true);
     await vm.runInContext('settingsReady', worker);
-    const answer = order.join(' -> ') + (order.join('') === '2134' ? ',,' : '');
+    const answer = (index % 2 && order.join('') !== '2134'
+      ? order.map(n => '(' + n + ')').join(' -> ')
+      : order.join(' -> ')) + (order.join('') === '2134' ? ',,' : '');
     const parsed = worker.G3QBridgeParser.parseAnswer(question, answer, { strictAuto: true });
     const expected = order.map(n => journey[n - 1].id);
     assert.deepEqual([...parsed.orderedIds], expected);

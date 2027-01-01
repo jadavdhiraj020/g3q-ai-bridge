@@ -2144,6 +2144,52 @@
     }
   };
 
+  // Recheck earlier placements in the same DOM snapshot as the Submit hit test.
+  // A later chip click or framework render can undo a previously verified slot.
+  const placementChanged = (card, blanks, pairs) => {
+    const text = value => cleanText(value).normalize('NFC');
+    const matches = (slot, expected) => text(getText(slot)) === text(expected) ||
+      text(btnLabel(slot)) === text(expected);
+    if (blanks) {
+      const buttons = [...card.querySelectorAll('button')];
+      const slots = buttons.filter(b => b.classList.contains('blank-btn'));
+      if (buttons.some(b => isVisible(b) && /^___\s*[\d૦-૯०-९]+$/.test(text(getText(b))))) return true;
+      const seen = new Set();
+      for (const { identity, text: expected } of blanks) {
+        if (!identity) continue;
+        let candidates;
+        if (identity.kind === 'ordinal') {
+          if (slots.length !== identity.count) return true;
+          candidates = [slots[identity.index]];
+        } else if (identity.kind === 'id') candidates = buttons.filter(b => b.id === identity.value);
+        else if (identity.kind === 'data') candidates = buttons.filter(b => b.getAttribute('data-blank') === identity.value);
+        else return true;
+        const slot = candidates[0];
+        if (candidates.length !== 1 || !isVisible(slot) || seen.has(slot) || !matches(slot, expected)) return true;
+        seen.add(slot);
+      }
+    }
+    if (pairs) {
+      const slots = [...card.querySelectorAll('button.drop-slot, button[data-drop]')].filter(isVisible);
+      if (!slots.length) return false;
+      const labels = [...card.querySelectorAll('div, span, p, label, td, th, li, dt, dd')].filter(el =>
+        isVisible(el) && !el.closest('button, [role="status"], .feedback, [data-feedback]') && !el.querySelector('button'));
+      const boxes = slots.map(slot => slot.getBoundingClientRect());
+      for (const pair of pairs) {
+        const found = labels.filter(el => text(getText(el)) === text(pair.rowText));
+        if (found.length !== 1) continue;
+        const row = found[0].getBoundingClientRect();
+        const targets = slots.filter((_, i) => {
+          const box = boxes[i];
+          const distance = Math.abs(row.top + row.height / 2 - box.top - box.height / 2);
+          return row.right <= box.left + 8 && distance <= Math.max(5, Math.min(row.height, box.height) * 0.65);
+        });
+        if (targets.length === 1 && !matches(targets[0], pair.optionText)) return true;
+      }
+    }
+    return false;
+  };
+
   const onMessage = (msg, sender, sendResponse) => {
     if (tornDown) return;
     if (!msg || typeof msg !== 'object') return;
@@ -2242,8 +2288,10 @@
       }
       let unsafeSubmit = false;
       let unsafeChoice = false;
+      let unsafePlacement = false;
       let submitMoved = false;
       if (msg.submitPos && card) {
+        if (msg.expectedBlanks || msg.expectedPairs) unsafePlacement = placementChanged(card, msg.expectedBlanks, msg.expectedPairs);
         const { x, y } = msg.submitPos;
         const hitEl = document.elementFromPoint(x, y);
         const button = hitEl?.closest('button');
@@ -2286,7 +2334,7 @@
         });
         if (aligned) liveOrder = rows.map(row => row.dataset.itemId);
       }
-      sendResponse({ question: q, unsafeSubmit, unsafeChoice, submitMoved, liveOrder });
+      sendResponse({ question: q, unsafeSubmit, unsafeChoice, unsafePlacement, submitMoved, liveOrder });
       return;
     }
     if (msg.type === 'COPY_CURRENT_QUESTION') {

@@ -833,7 +833,7 @@ async function cdpDrag(tabId, x0, y0, x1, y1, steps = 5, holdMs = 20, stepMs = 8
     await sleep(holdEndMs);
     await sendCdpCommand(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: lastX, y: lastY, button: 'left', clickCount: 1, buttons: 0 });
     pressed = false;
-    await sleep(8);
+    // waitReorderChange samples the released layout for stability.
   } finally {
     if (pressed) safeReleaseMouse(tabId, lastX, lastY);
   }
@@ -2160,10 +2160,15 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   // A reload can reuse the URL, counter and text while an AI reply is in flight.
   const verifyPage = async (afterFill = false, submitPos = null) => {
     if (question.pageId == null) return { submitMoved: false };
-    const { question: live, unsafeSubmit, unsafeChoice, submitMoved, liveOrder } = await chrome.tabs.sendMessage(tabId, {
+    const { question: live, unsafeSubmit, unsafeChoice, unsafePlacement, submitMoved, liveOrder } = await chrome.tabs.sendMessage(tabId, {
       type: 'GET_CURRENT_QUESTION', afterFill, submitPos,
+      expectedBlanks: submitPos && parsed.type === 'fill' ? parsed.picks.map(p => ({
+        identity: state.lastBlankTargets.get(p.blankNumber), text: p.optionText
+      })) : null,
+      expectedPairs: submitPos && parsed.type === 'match' ? parsed.pairs : null,
       expectedChoice: parsed.type === 'pick' ? parsed.optionText : null
     }, { frameId: 0 });
+    if (unsafePlacement) throw new Error('Answer placement changed before Submit. Review the quiz before submitting manually.');
     if (unsafeChoice) throw new Error('Selected option changed. Review the quiz before submitting manually.');
     if (unsafeSubmit) throw new Error('Selection or Submit button changed. Review the quiz before submitting manually.');
     if (live?.pageId !== question.pageId || live.signature !== question.signature ||
@@ -2261,7 +2266,8 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       let filled = false;
       for (let attempt = 0; attempt < 2 && !filled; attempt++) {
         if (attempt === 0) {
-          const step = await execInTab(tabId, getFillStepState, [p.optionText, p.blankNumber]);
+          let step = await execInTab(tabId, getFillStepState, [p.optionText, p.blankNumber]);
+          if (shouldStop()) return;
           if (!step || step.blankState === 'missing') {
             if (state.seenFillBlanks.has(p.blankNumber)) {
               filled = true;
@@ -2278,10 +2284,19 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
             throw new Error(`Option "${p.optionText}" is already placed (refusing to yank).`);
           }
           if (!step.opt) throw new Error(`Word button not found: "${p.optionText}"`);
+          if (step.blankIdentity) state.lastBlankTargets.set(p.blankNumber, step.blankIdentity);
           if (!step.opt.isSelected) {
             if (step.opt.obscured) throw new Error(`Word "${p.optionText}" is covered by the HUD. Move the HUD and retry.`);
             await cdpClick(tabId, step.opt.x, step.opt.y);
-            await sleep(22);
+            // Selecting a chip can wrap the sentence or rerender the entire card.
+            // A confirmed selection lets us use fresh coordinates immediately.
+            const fresh = await execInTab(tabId, getFillStepState, [p.optionText, p.blankNumber]);
+            if (shouldStop()) return;
+            if (fresh?.opt?.isSelected) step = fresh;
+            else {
+              await sleep(22);
+              step.blankPos = null;
+            }
           }
           let blankTarget = (step.opt.isSelected || !step.opt.didScroll) ? step.blankPos : null;
           if (!blankTarget) {
@@ -2315,6 +2330,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
             break;
           }
           const optPos = await execInTab(tabId, getOptionCoords, [p.optionText, true]);
+          if (shouldStop()) return;
           if (optPos && optPos.alreadyPlacedOnly) {
             throw new Error(`Option "${p.optionText}" is already placed (refusing to yank).`);
           }
@@ -2506,6 +2522,10 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
         if (shouldStop()) return { stopped: true };
         const drag = await execInTab(tabId, getReorderDragCoords, [itemId, targetIdx, { mode: st.mode }]);
         if (!drag) throw new Error('Question card disappeared during reorder.');
+        if (shouldStop()) return { stopped: true };
+        if (drag.ids.length !== want.length || want.some(id => !drag.ids.includes(id))) {
+          throw new Error('Reorder items changed before dragging. Review the current question.');
+        }
         cur = drag.ids;
         if (lastPrevOrder && !sameOrder(cur, lastPrevOrder)) {
           return { moved: true, ids: cur };
@@ -2680,7 +2700,12 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           continue;
         }
 
+        // Use the same short gesture as an edge drop on visible grips. Keep the
+        // slower grip gesture as the first fallback for press-and-hold lists.
         const firstTry = orderByPreferred(directStrategies);
+        if (pass === 0 && firstTry[0].mode === 'handle') {
+          firstTry.unshift({ ...directStrategies[0], mode: 'handle' });
+        }
         const direct = await tryDragStrategies(itemId, targetIdx, pass === 0 ? firstTry.slice(0, 1) : firstTry);
         if (direct.stopped) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
         let movedThisItem = false;
@@ -3440,8 +3465,11 @@ async function sendToAiTabWithFallback(aiTabId, prompt, stopFirst, isCancelled, 
     let candidate = '';
     let failedCandidate = '';
     let injected = false;
+    let firstRead = true;
     while (Date.now() - start < (matched ? 75000 : 15000)) {
-      await sleepUntilCancelled((candidate || failedCandidate) ? 600 : 350);
+      // Try immediately after a port loss. Still require two identical reads 600ms apart.
+      if (!firstRead) await sleepUntilCancelled((candidate || failedCandidate) ? 600 : 350);
+      firstRead = false;
       throwIfCancelled();
       const tab = await chrome.tabs.get(aiTabId).catch(() => null);
       if (!tab || tab.discarded) break;
@@ -3715,7 +3743,11 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
     }
     const primeKey = getMasterPromptKey(currentTab.url);
     const wasAlreadyPrimed = masterPromptSentByTab.get(aiTab.id) === primeKey;
-    if (info.id !== 'chatgpt' && typeof self.G3QBridgeParser?.buildMasterPrompt === 'function' &&
+    // Google's first full quiz prompt is self-contained. Join any pending
+    // setup (including fatal errors) but don't start a separate READY turn.
+    const directGoogle = info.id === 'google-ai' && opts.question?.prompt === prompt &&
+      opts.preferShortFollowUp && !masterPromptPromises.has(aiTab.id + '|' + primeKey);
+    if (!directGoogle && info.id !== 'chatgpt' && typeof self.G3QBridgeParser?.buildMasterPrompt === 'function' &&
         !wasAlreadyPrimed &&
         !(info.id === 'google-ai' && googleFallbackPrimes.get(aiTab.id) === primeKey)) {
       if (!opts?.quietStatus) emitStatus({ step: 'asking', text: `Priming ${info.short || info.label}…` });
@@ -3738,7 +3770,7 @@ async function askAiTab(prompt, stopFirst = false, isCancelled = null, providerI
       e.cancelled = !!res?.cancelled;
       throw e;
     }
-    if (info.id === 'chatgpt' && primeKey && opts.question && opts.preferShortFollowUp) {
+    if ((info.id === 'chatgpt' || directGoogle) && primeKey && opts.question && opts.preferShortFollowUp) {
       masterPromptSentByTab.set(aiTab.id, primeKey);
     }
     return res.answer;
@@ -3755,6 +3787,7 @@ async function prewarmAiTab(providerId = null, customAiUrl = null, opts = {}) {
   const canRun = () => isAutoMode() && !debuggerCanceled && (allowWhenDisabled || settings.enabled);
   const triggerBgPrime = (tab, targetInfo, targetCustomUrl, stopBgPrime = () => !canRun()) => {
     if (!tab || tab.id == null || !targetInfo || targetInfo.id === 'chatgpt') return;
+    if (targetInfo.id === 'google-ai' && settings.enabled) return;
     if (typeof chrome?.tabs?.get !== 'function' || typeof chrome?.tabs?.sendMessage !== 'function') return;
     if (typeof self.G3QBridgeParser?.buildMasterPrompt !== 'function') return;
     (async () => {

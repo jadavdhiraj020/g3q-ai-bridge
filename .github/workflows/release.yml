@@ -32,6 +32,7 @@ jobs:
           node tests/multiple-answer-safety-test.cjs
           node tests/negation-accuracy-test.cjs
           node tests/parser-speed-safety-test.cjs
+          node tests/auto-order-fill-test.cjs
           node tests/reorder-indices-test.cjs
           node tests/pipeline-metrics-test.cjs
           node tests/prewarm-ai-tab-test.cjs
@@ -59,6 +60,7 @@ jobs:
           node tests/quiz-identity-test.cjs
           node tests/match-placement-verification-test.cjs
           node tests/blank-placement-verification-test.cjs
+          node tests/placement-rerender-test.cjs
           node tests/popup-automation-test.cjs
           node tests/popup-provider-pending-test.cjs
           node tests/browser-providers-test.cjs

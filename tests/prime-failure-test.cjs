@@ -52,5 +52,16 @@ async function run(reply) {
   await test.context.askAiTab('Full question', false, null, 'chatgpt', '', opts);
   assert.deepEqual(test.calls, ['Full question']);
   assert.equal(test.sent.size, 1);
-  console.log('Master prompt and ChatGPT direct start: 5 passed');
+  test = await run({ ok: true, answer: 'Mars' });
+  const full = { prompt: 'Full quiz question' };
+  const googleOpts = { question: full, preferShortFollowUp: true };
+  await test.context.askAiTab(full.prompt, false, null, 'google-ai', '', googleOpts);
+  assert.deepEqual(test.calls, [full.prompt], 'Google cold start should need one request');
+  test = await run({ ok: false, retryable: false, error: 'CAPTCHA required' });
+  const prime = test.context.primeAiTabIfNeeded(test.tab, test.info, '');
+  const forced = { ...googleOpts, forcedTab: test.tab };
+  const results = await Promise.allSettled([prime, test.context.askAiTab(full.prompt, false, null, 'google-ai', '', forced)]);
+  assert(results.every(result => result.status === 'rejected' && /CAPTCHA/.test(result.reason.message)));
+  assert.deepEqual(test.calls, ['Reply only: READY']);
+  console.log('Master prompt and direct start: 7 passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

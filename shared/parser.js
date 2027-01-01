@@ -224,7 +224,7 @@
       const commaNote = hasCommaOpt ? ', keeping commas inside options verbatim' : '';
       const hasDupOpt = new Set(opts.map((o) => norm(o))).size < opts.length;
       const dupNote = hasDupOpt ? ' (if an option text appears more than once in Options, you may use it that many times)' : '';
-      const reuseNote = opts.length >= blankCount ? ` Use each option chip once.${dupNote}` : ' You may reuse an option chip if needed.';
+      const reuseNote = opts.length >= blankCount ? ` Match the numbered slots, not the order of options. Use each chip at most once.${dupNote}` : ' You may reuse an option chip if needed.';
       return `${blankCount} lines (one per line, never comma-separated): Blank 1: <exact option> through Blank ${blankCount}: <exact option>${commaNote}.${reuseNote}`;
     }
     if (q.type === 'Match') {
@@ -242,8 +242,8 @@
         ? ' Keep any arrows inside row/option text verbatim; use the outer " -> " as the pair separator.'
         : '';
       return rowCount > 0
-        ? `${rowCount} lines (plain text, no markdown table, no bullets): <exact row> -> <exact option>. Keep rows on the left and options on the right. ${uniqRule}${arrowNote}`
-        : `<exact row> -> <exact option>, one pair per line (plain text, no markdown table, no bullets). Keep rows on the left and options on the right. ${uniqRule}${arrowNote}`;
+        ? `${rowCount} lines (plain text, no markdown table, no bullets): <exact row> -> <exact option>. Use the listed row order, with options on the right. ${uniqRule}${arrowNote}`
+        : `<exact row> -> <exact option>, one pair per line (plain text, no markdown table, no bullets). Use the listed row order, with options on the right. ${uniqRule}${arrowNote}`;
     }
     if (q.type === 'Reorder') {
       const items = q.items || [];
@@ -290,11 +290,11 @@
     if (q.type === 'Reorder') {
       const count = (q.items || []).length;
       if (/chronolog|growth|milestone|stage|process|logical/i.test(q.question) &&
-          !/reverse|descending|latest\s+(?:to|first)|newest\s+(?:to|first)|most\s+recent\s+(?:first|to)\b|highest\s+to\s+lowest|largest\s+to\s+smallest|backward|ઊલટ|ઘટતા\s*ક્રમ|અવરુદ્ધ|उल्टे|अवरोही|घटते\s*क्रम/i.test(q.question)) {
+          !/reverse|descending|(?:latest|newest|most\s+recent)\s+(?:to|first)|(?:starting|beginning|start|begin)\s+(?:with|from)\s+(?:the\s+)?(?:latest|newest|most\s+recent)|(?:to|ending\s+with)\s+(?:the\s+)?(?:earliest|oldest)|decreasing|last\s+to\s+first|highest\s+to\s+lowest|largest\s+to\s+smallest|backward|ઊલટ|ઘટતા\s*ક્રમ|અવરુદ્ધ|उल्टे|अवरोही|घटते\s*क्रम/i.test(q.question)) {
         lines.push('Follow actual chronology (earliest year/event to latest) and natural cause-to-effect (announcement/policy → action/approval/growth → concrete outcome/figure → broader impact/conclusion).');
       }
       lines.push(count > 0
-        ? `Follow the exact direction asked and output all ${count} item indices (1-${count}) exactly once in order.`
+        ? 'List original indices first to last as requested, not ranks per item.'
         : 'Follow the exact direction asked and verify the item indices before answering.');
     }
   }
@@ -425,6 +425,8 @@
       `Q: ${q.question}`
     ];
     appendPromptLists(lines, q);
+    if (q.type === 'Reorder') lines.push('Return one sequence only. Omit the original list and alternative sequences.');
+    if (q.type === 'Fill in the blank') lines.push('Check each numbered slot in the completed sentence and return every label once.');
     if (hasIndicScript(q)) lines.push(buildScriptRule(q));
     return lines.join('\n');
   }
@@ -1286,7 +1288,17 @@
       const opts = q.options || [];
       if (!opts.length) throw new Error('No word options available for Fill in the blank.');
       const expected = Number(q.expectedBlankCount) || countBlanksInQuestion(q);
-      const asciiClean = toAsciiDigits(cleaned);
+      let asciiClean = toAsciiDigits(cleaned);
+      // Accept compact numbered rows without treating literal times, ratios or
+      // decimal amounts as blank indices. Never renumber by response order.
+      if (expected > 1 && asciiClean.includes('\n') && /^\s*(?:[-*•]\s*)?(?:_{2,}\s*)?\d/m.test(asciiClean)) {
+        const rows = asciiClean.split('\n').map(line => line.trim()).filter(Boolean);
+        const labels = rows.map(line => line.match(/^(?:[-*•]\s*)?(?:blank\s*|_{2,}\s*)?(\d+)\s*(?:->|=>|→|⇒|[:=)])\s*(.+)$/i));
+        if (labels.length >= expected && labels.every(Boolean) &&
+            !rows.some(line => findLiteralMatchIndex(line, opts) >= 0)) {
+          asciiClean = labels.map(m => 'Blank ' + m[1] + ': ' + m[2]).join('\n');
+        }
+      }
       const blankMap = new Map();
       function recordBlank(n, value) {
         if (blankMap.has(n) && blankMap.get(n) !== value) {
@@ -1310,7 +1322,7 @@
         const litCand = noTrailStyle(firstValLine.replace(/[,;\s]+$/, '').trim());
         const rawVal = findLiteralMatchIndex(litCand, opts) >= 0
           ? litCand
-          : (cleanedVal || litCand);
+          : (cleanedVal || litCand).replace(/\s+\|$/, '');
         if (rawVal) recordBlank(n, rawVal);
       }
 
@@ -1792,8 +1804,15 @@
       // consists of the numbers 1..N. Validate the entire numeric reply before
       // item matching or substring searches can discard a duplicate index.
       if (strictAuto) {
-        const numeric = stripTrailingPunct(stripQuotesAndStyle(asciiClean.split('\n').map(line => line.trim().replace(ANSWER_LABEL_EN_RE, '')).join('\n')))
+        let numeric = stripTrailingPunct(stripQuotesAndStyle(asciiClean.split('\n').map(line => line.trim().replace(ANSWER_LABEL_EN_RE, '')).join('\n')))
           .replace(ARROW_NORM_RE, '->');
+        // Unwrap only a whole list of labelled indices. A trailing citation
+        // or a second order must still fail the full permutation check.
+        const wrapped = numeric.split(/\s*->\s*/);
+        if (wrapped.length === items.length && wrapped.every(token => /^(?:\(\d+\)|\[\d+\]|step\s+\d+)$/i.test(token)) &&
+            !wrapped.some(token => findLiteralMatchIndex(token, items) >= 0)) {
+          numeric = wrapped.map(token => token.match(/\d+/)[0]).join('->');
+        }
         if (/^[\d\s,;:\[\](){}|/<>.\-–—]+$/.test(numeric)) {
           const sequence = numeric.replace(/^\[([\s\S]*)\]$|^\(([\s\S]*)\)$|^\{([\s\S]*)\}$/, '$1$2$3').trim();
           const validSyntax = /^\d+(?:(?:\s*(?:->|[,;:|/–—-])\s*|\s+)\d+)*$/.test(sequence);
