@@ -7,6 +7,8 @@ const path = require('node:path');
 const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
 const { buildQuizHtml, buildMockChatGptHtml, QUESTIONS } = require('./sim-e2e-test.cjs');
 const root = path.join(__dirname, '..');
+const lateQuiz = process.argv.includes('--late-quiz');
+const reconnect = process.argv.includes('--reconnect');
 const clipboard = process.argv.includes('--clipboard');
 const reload = process.argv.includes('--reload');
 const persistent = process.argv.includes('--persistent-rollback');
@@ -25,9 +27,10 @@ const reorderCase = {
   correctOrder: ['p2', 'p1', 'p3', 'p4'],
   aiReply: '2 -> 1 -> 3 -> 4,,', asCode: true
 };
-const cases = reorder ? [reorderCase] : reload ? QUESTIONS.slice(0, 1) : QUESTIONS;
+const cases = reorder ? [reorderCase] : (reload || lateQuiz || reconnect) ? QUESTIONS.slice(0, 1) : QUESTIONS;
 const settings = { enabled: true, provider: 'chatgpt', secondaryProvider: 'none', mode: 'auto-chatgpt', autoCopy: false, autoSubmit: true, autoNext: true };
 
+if (lateQuiz || reconnect) settings.enabled = false;
 if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', mode: 'clipboard-only' });
 
 (async () => {
@@ -45,15 +48,17 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
     let activeTabId = 1;
     const event = { addListener() {}, removeListener() {} };
     const tab = id => ({ id, url: pages.get(id).url(), status: 'complete' });
-    let receive;
+    let receive, command, opens = 0, injections = 0;
     const chrome = {
       runtime: { id: 'test', onMessage: { addListener(fn) { receive = fn; } } },
-      storage: { local: { get: (_, cb) => queueMicrotask(() => cb({ g3qBridgeSettings: settings })) } },
-      commands: { onCommand: event },
+      storage: { local: { set: async values => Object.assign(settings, values.g3qBridgeSettings), get: (_, cb) => queueMicrotask(() => cb({ g3qBridgeSettings: settings })) } },
+      commands: { onCommand: { addListener(fn) { command = fn; } } },
       tabs: {
         onUpdated: event, onActivated: event, onRemoved: event,
-        get: async id => tab(id), query: async () => [...pages.keys()].map(tab),
+        get: async id => tab(id), query: async filter => [...pages.keys()].map(tab).filter(t =>
+          !filter?.url || [].concat(filter.url).some(pattern => t.url.startsWith(pattern.split('*')[0]))),
         create: async ({ url, active }) => {
+          opens++;
           assert.equal(url, 'https://chatgpt.com/');
           assert.equal(active, false);
           assert(!pages.has(2), 'duplicate AI tab');
@@ -89,6 +94,9 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
           if (rollback && (persistent || !droppedOrders.length) && msg.type === 'GET_CURRENT_QUESTION' && msg.submitPos) {
             await restoreOriginalOrder();
           }
+          if (reconnect && id === 1 && !await page.evaluate(() => !!window.receive)) {
+            throw new Error('Receiving end does not exist');
+          }
           const response = await page.evaluate(message => new Promise(resolve => {
             if (window.receive(message, { id: 'test' }, resolve) !== true) resolve();
           }), msg);
@@ -110,7 +118,12 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
         sendCommand: ({ tabId }, method, args) => sessions.get(tabId).send(method, args)
       },
       scripting: {
-        executeScript: async ({ target, func, args }) => {
+        executeScript: async ({ target, func, args, files }) => {
+          if (files) {
+            injections++;
+            await install(pages.get(target.tabId), files);
+            return [{}];
+          }
           // Playwright takes one argument, while the worker passes a list.
           const page = pages.get(target.tabId);
           const handle = await page.evaluateHandle(`(${func})`);
@@ -193,7 +206,23 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
       console.log('Clipboard Copy and Fill passed');
       return;
     }
-    const quiz = await mount(1, 'https://quiz.g3q.ai/practice-quiz', buildQuizHtml(cases), ['shared/parser.js', 'quiz-content.js']);
+    if (lateQuiz) {
+      await command('start-auto');
+      await vm.runInContext('saveQueue', worker);
+      await vm.runInContext('prewarmPromise', worker);
+      assert(settings.enabled && pages.has(2), 'Start must open AI before any quiz');
+    }
+    const quiz = await mount(1, 'https://quiz.g3q.ai/practice-quiz', buildQuizHtml(cases),
+      reconnect ? [] : ['shared/parser.js', 'quiz-content.js']);
+    if (reconnect) {
+      await quiz.evaluate(() => {
+        const orphan = document.createElement('div');
+        orphan.id = 'g3q-ai-bridge-widget';
+        document.body.append(orphan);
+      });
+      const result = await new Promise(resolve => receive({ type: 'SET_ENABLED', enabled: true }, { id: 'test' }, resolve));
+      assert(result.ok, result.error);
+    }
     await quiz.waitForFunction(() => window.__simResults ||
       document.querySelector('#g3q-ai-bridge-widget')?.shadowRoot?.getElementById('hudErrorText')?.textContent, null, { timeout: 120000 });
     if (reorder) {
@@ -225,6 +254,12 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
     assert.equal(results.wrongCount, 0);
     assert.deepEqual(errors, []);
     assert.equal(timings.size, cases.length);
+    if (lateQuiz || reconnect) {
+      assert.equal(opens, 1);
+      assert.equal(injections, reconnect ? 1 : 0);
+      assert.equal(sends, 1);
+      assert.equal(await quiz.locator('#g3q-ai-bridge-widget').count(), 1);
+    }
     if (reload) {
       assert.equal(sends, 1);
       assert.ok(reads >= 2, 'Expected two stable recovery reads');

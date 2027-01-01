@@ -547,6 +547,18 @@ function sanitizeSettings(raw, fallback = DEFAULT_SETTINGS) {
   return out;
 }
 
+// Existing pages do not get fresh manifest scripts when Chrome reloads the extension.
+async function reconnectQuiz(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  if (tab.discarded || tab.pendingUrl || !isQuizUrl(tab.url)) return;
+  await chrome.scripting.executeScript({ target: { tabId }, files: ['shared/parser.js', 'quiz-content.js'] });
+}
+
+chrome.runtime.onInstalled?.addListener(async () => {
+  const tabs = await chrome.tabs.query({ url: QUIZ_URLS });
+  await Promise.allSettled(tabs.map(tab => reconnectQuiz(tab.id)));
+});
+
 function saveSettings(patch, opts = {}) {
   const run = async () => {
     await stateReady;
@@ -568,7 +580,16 @@ function saveSettings(patch, opts = {}) {
       const msg = { type: 'SETTINGS_UPDATED', settings };
       if (opts.skipCheck) msg.skipCheck = true;
       for (const t of tabs) {
-        chrome.tabs.sendMessage(t.id, msg).catch(() => {});
+        chrome.tabs.sendMessage(t.id, msg).catch(async () => {
+          if (patch.enabled !== true || !settings.enabled || !isAutoMode()) return;
+          // The fresh script reads current storage, including a Stop that raced injection.
+          try { await reconnectQuiz(t.id); }
+          catch {
+            if (settings === next && settings.enabled && !busy) {
+              emitStatus({ step: 'error', text: 'Quiz disconnected', error: 'Open the quiz tab and press Restart to reconnect.' }, t.id);
+            }
+          }
+        });
       }
     }
     return settings;
@@ -3640,6 +3661,8 @@ async function ensureRoleAiTab(role, providerId, customAiUrl, excludeTabIds = nu
     e.fatal = true;
     throw e;
   }
+  // Start may still be opening the primary tab when the first question arrives.
+  if (!isSecondary && prewarmPromise) await prewarmPromise;
   let aiTab = await findAiTab(info.id, customAiUrl, null, excludeTabIds, role);
   if (isCancelled && isCancelled()) throw Object.assign(new Error('Cancelled'), { cancelled: true });
   if (!aiTab) {
@@ -4736,32 +4759,52 @@ async function handleRetryCurrentQuestion(candidateTabId, clipboardTextOverride)
   return { ok: true };
 }
 
-async function startAutoOnTab(candidateTabId) {
-  await stateReady;
-  const quizTabId = await resolveQuizTabId(candidateTabId);
-  if (!quizTabId) {
-    await emitStatus({ step: 'error', text: 'No quiz tab', error: 'Open a G3Q quiz tab first.', progress: '', qType: '', startedAt: null, frozenMs: null });
-    return { ok: false, error: 'Open a G3Q quiz tab first.' };
+function toggleAuto(enabled, sendResponse) {
+  const now = Date.now();
+  const cmdKey = enabled ? 'start-auto' : 'stop-auto';
+  if (lastCommandKey === cmdKey && now - lastCommandAt < 250) {
+    sendResponse({ ok: true, settings, deduped: true });
+    return;
   }
-  debuggerCanceled = false;
-  if (!isAutoMode()) {
-    return { ok: false, error: 'Switch to an AI provider in the popup to start Auto.' };
-  }
-  await saveSettings({ enabled: true }, { skipCheck: true });
-  prewarmAiTab(getActiveProviderId(settings), settings.customAiUrl).catch(() => {});
-  prewarmQuizDebugger().catch(() => {});
-  let q = null;
-  try {
-    const qRes = await getCurrentQuestionWithInject(quizTabId);
-    if (qRes?.question) q = qRes.question;
-  } catch {}
-  if (!q) {
-    await emitStatus({ step: 'idle', text: 'Watching questions…', error: '', startedAt: null, frozenMs: null }, quizTabId);
-    return { ok: true };
-  }
-  lastQuestionByTab.set(quizTabId, q);
-  await handleAutoQuestion(quizTabId, q);
-  return { ok: true };
+  lastCommandKey = cmdKey;
+  lastCommandAt = now;
+  const myToggleSeq = ++enabledToggleSeq;
+  const nextEnabled = !!enabled;
+  const applyState = () => {
+    if (myToggleSeq !== enabledToggleSeq) return;
+    if (nextEnabled) {
+      debuggerCanceled = false;
+      lastHandledByTab.clear();
+      if (busy && activeInputRun === autoRunId && activeRunTabId != null && activeRunSig) {
+        lastHandledByTab.set(activeRunTabId, activeRunSig);
+      } else {
+        pendingByTab.clear();
+        emitStatus({ step: 'idle', text: 'Watching questions…', error: '', startedAt: null, frozenMs: null });
+      }
+    } else {
+      settings.enabled = false;
+      pendingByTab.clear();
+      cancelRuns();
+      stopActiveAiIfOpen();
+      for (const tid of [...attachedTabs]) detachTab(tid);
+    }
+  };
+  stateReady.then(applyState).catch(() => {});
+  saveSettings({ enabled: nextEnabled })
+    .then((s) => {
+      if (myToggleSeq === enabledToggleSeq) {
+        if (!s.enabled) {
+          emitStatus({ step: 'idle', text: 'Paused', error: '', startedAt: null, frozenMs: null });
+        } else {
+          prewarmAiTab(getActiveProviderId(s), s.customAiUrl).catch(() => {});
+          if (isAutoMode(s)) {
+            prewarmQuizDebugger().catch(() => {});
+          }
+        }
+      }
+      sendResponse({ ok: true, settings: s });
+    })
+    .catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
 }
 
 let lastCommandKey = '';
@@ -4981,51 +5024,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'SET_ENABLED') {
     if (!isPopup && !isQuizSender) return;
-    const now = Date.now();
-    const cmdKey = msg.enabled ? 'start-auto' : 'stop-auto';
-    if (lastCommandKey === cmdKey && now - lastCommandAt < 250) {
-      sendResponse({ ok: true, settings, deduped: true });
-      return;
-    }
-    lastCommandKey = cmdKey;
-    lastCommandAt = now;
-    const myToggleSeq = ++enabledToggleSeq;
-    const nextEnabled = !!msg.enabled;
-    const applyState = () => {
-      if (myToggleSeq !== enabledToggleSeq) return;
-      if (nextEnabled) {
-        debuggerCanceled = false;
-        lastHandledByTab.clear();
-        if (busy && activeInputRun === autoRunId && activeRunTabId != null && activeRunSig) {
-          lastHandledByTab.set(activeRunTabId, activeRunSig);
-        } else {
-          pendingByTab.clear();
-          emitStatus({ step: 'idle', text: 'Watching questions…', error: '', startedAt: null, frozenMs: null });
-        }
-      } else {
-        settings.enabled = false;
-        pendingByTab.clear();
-        cancelRuns();
-        stopActiveAiIfOpen();
-        for (const tid of [...attachedTabs]) detachTab(tid);
-      }
-    };
-    stateReady.then(applyState).catch(() => {});
-    saveSettings({ enabled: nextEnabled })
-      .then((s) => {
-        if (myToggleSeq === enabledToggleSeq) {
-          if (!s.enabled) {
-            emitStatus({ step: 'idle', text: 'Paused', error: '', startedAt: null, frozenMs: null });
-          } else {
-            prewarmAiTab(getActiveProviderId(s), s.customAiUrl).catch(() => {});
-            if (isAutoMode(s)) {
-              prewarmQuizDebugger().catch(() => {});
-            }
-          }
-        }
-        sendResponse({ ok: true, settings: s });
-      })
-      .catch((err) => sendResponse({ ok: false, error: toUserError(err) }));
+    toggleAuto(!!msg.enabled, sendResponse);
     return true;
   }
 
@@ -5292,6 +5291,14 @@ chrome.runtime.onConnect?.addListener?.((port) => {
 chrome.commands.onCommand.addListener(async (command) => {
   try {
     await stateReady;
+    if (command === 'start-auto') {
+      if (isAutoMode() && !settings.enabled) {
+        toggleAuto(true, res => {
+          if (!res.ok) emitStatus({ step: 'error', text: 'Shortcut failed', error: res.error });
+        });
+      }
+      return;
+    }
     const now = Date.now();
     if (command === lastCommandKey && now - lastCommandAt < 250) return;
     lastCommandKey = command;
@@ -5304,9 +5311,7 @@ chrome.commands.onCommand.addListener(async (command) => {
     const quizTabId = await resolveQuizTabId(activeTab?.id);
     if (!quizTabId) return;
 
-    if (command === 'start-auto') {
-      await startAutoOnTab(quizTabId);
-    } else if (command === 'restart-auto') {
+    if (command === 'restart-auto') {
       await restartAutoOnTab(quizTabId);
     }
   } catch (err) {

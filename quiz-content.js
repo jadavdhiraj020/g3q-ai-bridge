@@ -800,7 +800,7 @@
     try { window.removeEventListener('keydown', onShortcutKeyDown, true); } catch {}
     try { window.removeEventListener('resize', onHudResize); } catch {}
     if (hudHost && hudHost.isConnected) {
-      updateStatus({ step: 'error', text: 'Extension reloaded', error: 'Extension reloaded — press F5!' });
+      updateStatus({ step: 'error', text: 'Extension reloaded', error: 'Open the extension and press Start to reconnect.' });
     }
     tornDown = true;
   };

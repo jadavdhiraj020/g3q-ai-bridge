@@ -66,6 +66,8 @@ jobs:
           node tests/provider-multiple-blocks-browser-test.cjs
           node tests/browser-bridge-test.cjs
           node tests/browser-bridge-test.cjs --clipboard
+          node tests/browser-bridge-test.cjs --late-quiz
+          node tests/browser-bridge-test.cjs --reconnect
           node tests/browser-bridge-test.cjs --reload
           node tests/browser-bridge-test.cjs --reorder
           node tests/browser-bridge-test.cjs --rollback
