@@ -131,6 +131,7 @@ node tests/negation-accuracy-test.cjs  # ambiguous double negatives
 node tests/parser-speed-safety-test.cjs # Match table and duplicate-option checks
 node tests/pipeline-metrics-test.cjs  # benchmark summary calculations
 node tests/prompt-literal-accuracy-test.cjs # preserve literal answer text in prompts
+node tests/auto-order-fill-test.cjs   # wrapped indices, reverse direction and compact blank labels
 node tests/prime-failure-test.cjs      # unrecoverable AI priming errors
 node tests/provider-selection-test.cjs  # provider tab scoring
 node tests/worker-reload-test.cjs      # queued messages and Enter fallback
@@ -160,6 +161,8 @@ These controlled browser checks work without installing an unpacked extension. T
 
 ```bash
 node tests/browser-bridge-test.cjs     # ChatGPT auto-open and 10 questions across all five types
+node tests/placement-rerender-test.cjs # moved blanks and submission rollback
+node tests/google-followup-speed-test.cjs # repeated answers and confirmed Enter
 node tests/browser-bridge-test.cjs --late-quiz  # start with no quiz tab
 node tests/browser-bridge-test.cjs --reconnect  # existing quiz with a missing script
 node tests/browser-bridge-test.cjs --clipboard  # HUD Copy and Fill, writes the test clipboard
@@ -212,7 +215,7 @@ One local comparison used three runs per revision on the same machine. The two s
 
 These runs establish no overall speed improvement. They do not establish a worst-case 2-second limit or live-provider accuracy.
 
-The release workflow runs 26 Node suites and controlled browser checks before packaging. A failed check blocks that release. Live provider logins and the live G3Q site are outside this test coverage.
+The release workflow runs 31 Node suites and 21 controlled browser checks before packaging. A failed check blocks that release. Live provider logins and the live G3Q site are outside this test coverage.
 
 ### Historical baseline
 | Suite | Score | Speed | Errors |

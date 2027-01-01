@@ -179,7 +179,7 @@ async function runCase(context, mode) {
     const popup = await context.newPage();
     await popup.goto(`chrome-extension://${extId}/popup.html`);
     await popup.evaluate(() => { const d = document.getElementById('moreOptions'); if (d) d.open = true; });
-    await popup.selectOption('#mode', 'clipboard-only');
+    await popup.selectOption('#provider', 'clipboard');
     await popup.close();
 
     for (const mode of ['overshoot', 'handle', 'late', 'unmovable']) {

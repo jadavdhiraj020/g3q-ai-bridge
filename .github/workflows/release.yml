@@ -77,6 +77,7 @@ jobs:
           node tests/browser-bridge-test.cjs --persistent-rollback
           node tests/browser-bridge-test.cjs --storage-rollback
           node tests/reorder-drag-e2e-test.cjs
+          node tests/reorder-perfection-e2e-test.cjs
 
   release:
     needs: checks

@@ -1855,7 +1855,11 @@ function getReorderIds(withPositions = false, withMeta = false) {
         const r = el.getBoundingClientRect();
         return r.width >= 6 && r.height >= 6;
       });
-      return { ids, hasExplicitHandle };
+      // Only prefer an alternative when every row advertises the same control.
+      const alternateInput = !hasExplicitHandle && items.length > 0 &&
+        (items.every(li => li.draggable) ||
+         items.every(li => li.matches('[aria-roledescription="sortable"][aria-grabbed="false"][tabindex="0"]')));
+      return { ids, hasExplicitHandle, alternateInput };
     }
     const boxes = items.map(li => li.getBoundingClientRect());
     const aligned = boxes.every((box, i) => {
@@ -2654,6 +2658,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       const delta = targetIdx - curIdx;
       if (curIdx >= 0 && delta !== 0 && !shouldStop()) {
         const kb = await execInTab(tabId, getReorderKeyboardTarget, [itemId]).catch(() => null);
+        if (shouldStop()) return { stopped: true };
         if (kb?.ok && kb.focused) {
           const sendKey = async (key, code, vk) => {
             await sendCdpCommand(tabId, 'Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
@@ -2716,12 +2721,28 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
           // Clear any stuck Blink drag/hover state from the previous reorder drop before retrying strategies.
           await cdpResetPointer(tabId);
           await sleep(60);
-          const retryDirect = await tryDragStrategies(itemId, targetIdx, firstTry.slice(1));
+          // Check for a late drop before switching input methods. A delayed
+          // commit must not turn the keyboard delta into a second move.
+          let alternate = null;
+          if (initialReorder.alternateInput && !shouldStop()) {
+            const latest = await execInTab(tabId, getReorderIds);
+            if (!latest || latest.length !== want.length || want.some(id => !latest.includes(id))) {
+              throw new Error('Reorder items changed before retrying.');
+            }
+            if (!sameOrder(cur, latest)) {
+              cur = latest;
+              alternate = { moved: true };
+            } else {
+              alternate = await tryHtml5AndKeyboardFallback(itemId, targetIdx);
+            }
+          }
+          const retryDirect = alternate?.moved || alternate?.stopped
+            ? alternate : await tryDragStrategies(itemId, targetIdx, firstTry.slice(1));
           if (retryDirect.stopped) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
           if (retryDirect.moved) {
             movedThisItem = true;
             passMoved = true;
-          } else {
+          } else if (!alternate) {
             const fb = await tryHtml5AndKeyboardFallback(itemId, targetIdx);
             if (fb.stopped) { preSubmitWatchHandle?.cancel(); await emitStatus({ step: 'idle', text: 'Paused', startedAt: null, frozenMs: null }, tabId); return; }
             if (fb.moved) {

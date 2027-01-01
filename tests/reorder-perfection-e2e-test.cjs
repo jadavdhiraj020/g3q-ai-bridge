@@ -469,6 +469,12 @@ function buildLayoutHtml(kind, items, sig = 'sig') {
       const cdp = await ctx.newCDPSession(page);
       const sig = `torture-${tc.name}`;
       await page.setContent(buildLayoutHtml(tc.kind, tc.items, sig));
+      await page.evaluate(() => {
+        window.attempts = 0;
+        document.addEventListener('pointerdown', e => {
+          if (e.target.closest('li[data-item-id]')) window.attempts++;
+        });
+      });
       const worker = createWorker(page, cdp, { autoSubmit: true });
       const targetIds = tc.orderNumbers.map((n) => `i${n}`);
       const question = { pageId: 1, signature: sig, type: 'Reorder', prompt: 'Arrange', itemIds: tc.items.map((x) => x.id) };
@@ -478,6 +484,10 @@ function buildLayoutHtml(kind, items, sig = 'sig') {
       const sub = await page.evaluate(() => ({ order: window.__submittedOrder, count: window.__submitCount }));
       assert.deepEqual(sub.order, targetIds, `[TORTURE] ${tc.name} wrong submitted order`);
       assert.equal(sub.count, 1, `[TORTURE] ${tc.name} expected exactly 1 submit`);
+      if (['html5', 'keyboard'].includes(tc.kind)) {
+        assert(await page.evaluate(() => window.attempts) <= tc.items.length - 1,
+          'Do not exhaust pointer strategies on every explicitly sortable row');
+      }
       torturePassed++;
       console.log(`PASS torture-${tc.name}: ${sub.order.join(' -> ')}`);
       await ctx.close();
