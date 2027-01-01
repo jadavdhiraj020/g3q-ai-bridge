@@ -274,25 +274,34 @@
       if (!lastHasBadgeClass && /^\d+$/.test(P.toAsciiDigits(last.val)) && REORDER_NUM_LABEL_RE.test(prev.val)) return true;
       return false;
     };
-    const leadNums = allParts.map((parts, idx) => {
-      if (parts.length <= 1 || parts[0].parent === liItems[idx]) return '';
-      const cls = String(parts[0].parent.className || '');
-      if (isLeadNumContinue(parts, BADGE_CLASS_RE.test(cls)) || !BADGE_ONLY_RE.test(parts[0].val)) return '';
+    const isTrailDecimalRow = (parts) => {
+      if (parts.length < 2) return false;
+      const prevVal = P.toAsciiDigits(parts[parts.length - 2].val);
+      const prevPrevVal = parts.length >= 3 ? P.toAsciiDigits(parts[parts.length - 3].val) : '';
+      if (/\d[.,]$/.test(prevVal) && !/[A-Za-z]-?\d+\.$/.test(prevVal) && !/(?:^|\s)\d{3,4}\.$/.test(prevVal)) return true;
+      if ((prevVal === '.' || prevVal === ',') && parts.length >= 3 && /\d$/.test(prevPrevVal) && !/\b\d{3,4}$/.test(prevPrevVal)) return true;
+      return false;
+    };
+    const isBadgeNode = (part, li) => (
+      part.parent !== li &&
+      BADGE_ONLY_RE.test(part.val) &&
+      BADGE_ONLY_RE.test(cleanText(part.parent.textContent))
+    );
+    const rawLeadNums = allParts.map((parts, idx) => {
+      if (parts.length <= 1 || !isBadgeNode(parts[0], liItems[idx])) return '';
       return P.toAsciiDigits(parts[0].val).replace(/[.)]$/, '');
     });
-    const trailNums = allParts.map((parts, idx) => {
-      if (parts.length <= 1) return '';
-      const last = parts[parts.length - 1];
-      if (last.parent === liItems[idx]) return '';
-      const cls = String(last.parent.className || '');
-      if (isTrailNumContinue(parts, BADGE_CLASS_RE.test(cls)) || !BADGE_ONLY_RE.test(last.val)) return '';
-      return P.toAsciiDigits(last.val).replace(/[.)]$/, '');
+    const rawTrailNums = allParts.map((parts, idx) => {
+      if (parts.length <= 1 || !isBadgeNode(parts[parts.length - 1], liItems[idx])) return '';
+      return P.toAsciiDigits(parts[parts.length - 1].val).replace(/[.)]$/, '');
     });
     const origSet = new Set(allParts.map((ps) => cleanText(ps.map((p) => p.val).join(' '))));
     const strippedLeadSet = new Set(allParts.map((ps) => cleanText(ps.slice(1).map((p) => p.val).join(' '))));
     const strippedTrailSet = new Set(allParts.map((ps) => cleanText(ps.slice(0, -1).map((p) => p.val).join(' '))));
-    const stripAllLead = isExactPerm(leadNums) && strippedLeadSet.size === origSet.size;
-    const stripAllTrail = isExactPerm(trailNums) && strippedTrailSet.size === origSet.size;
+    const allLeadSafe = allParts.every((ps) => ps.length > 1 && !/^[.,]\d/.test(P.toAsciiDigits(ps[1].val)) && !/^\d+$/.test(P.toAsciiDigits(ps[1].val)));
+    const allTrailDecimals = allParts.every(isTrailDecimalRow);
+    const stripAllLead = isExactPerm(rawLeadNums) && strippedLeadSet.size === origSet.size && allLeadSafe;
+    const stripAllTrail = isExactPerm(rawTrailNums) && strippedTrailSet.size === origSet.size && !allTrailDecimals;
 
     return liItems.map((li, idx) => {
       const textNodes = allParts[idx].slice();
@@ -300,14 +309,14 @@
         const first = textNodes[0];
         const firstCls = first.parent !== li ? String(first.parent.className || '') : '';
         const firstHasBadgeClass = BADGE_CLASS_RE.test(firstCls);
-        const firstIsBadge = !isLeadNumContinue(textNodes, firstHasBadgeClass) && (stripAllLead || (first.parent !== li && (firstHasBadgeClass || /[.)]$/.test(first.val))));
+        const firstIsBadge = (stripAllLead && first.parent !== li) || (first.parent !== li && !isLeadNumContinue(textNodes, firstHasBadgeClass) && (firstHasBadgeClass || /[.)]$/.test(first.val)));
         if (firstIsBadge && BADGE_ONLY_RE.test(first.val) && BADGE_ONLY_RE.test(cleanText(first.parent.textContent))) {
           textNodes.shift();
         } else {
           const last = textNodes[textNodes.length - 1];
           const lastCls = last.parent !== li ? String(last.parent.className || '') : '';
           const lastHasBadgeClass = BADGE_CLASS_RE.test(lastCls);
-          const lastIsBadge = last.parent !== li && !isTrailNumContinue(textNodes, lastHasBadgeClass) && (stripAllTrail || lastHasBadgeClass);
+          const lastIsBadge = last.parent !== li && (stripAllTrail || (!isTrailNumContinue(textNodes, lastHasBadgeClass) && lastHasBadgeClass));
           if (lastIsBadge && BADGE_ONLY_RE.test(last.val) && BADGE_ONLY_RE.test(cleanText(last.parent.textContent))) {
             textNodes.pop();
           }

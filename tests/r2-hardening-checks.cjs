@@ -360,6 +360,120 @@ function mustThrow(fn) {
     check('quiz-content ignores feedback, selection, and card replacement on the current question',
       reuse.length === 1 && reuse[0].question === 'Capital of Gujarat?',
       JSON.stringify(reuse));
+
+    // RO1: Reorder badge stripping for G20/Phase 2/Article 21/FY26/Vision-2047/Rs. 50/GU/leading 1. 2026 while preserving decimals & Phase 1/2 labels
+    const ro1Page = await browser.newPage();
+    const ro1Res = await ro1Page.evaluate(async ({ pCode, qCode }) => {
+      const readItems = async (html) => {
+        document.body.innerHTML = `<header>Question 1/5</header><div data-quiz-question-card><p>Arrange in chronological order.</p>${html}<button>Submit</button></div>`;
+        let got = null;
+        window.chrome = {
+          runtime: { id: 'ext1', lastError: null, sendMessage: () => Promise.resolve({ ok: true }), onMessage: { addListener: (fn) => { window.__ro1Fn = fn; } } },
+          storage: { local: { get: (_k, cb) => cb({ g3qBridgeSettings: { enabled: false, mode: 'auto-chatgpt', provider: 'chatgpt' } }), set() {} } }
+        };
+        (0, eval)(pCode);
+        (0, eval)(qCode);
+        got = await new Promise((res) => window.__ro1Fn({ type: 'GET_CURRENT_QUESTION' }, { id: 'ext1' }, res));
+        return got?.question?.items || [];
+      };
+      return {
+        g20: await readItems('<ul><li data-item-id="a"><span>The African Union received a permanent seat in the G20.</span><span>1</span></li><li data-item-id="b"><span>India assumed the G20 presidency and began global leadership.</span><span>2</span></li><li data-item-id="c"><span>This step increased the representation of 55 African countries on the global stage.</span><span>3</span></li><li data-item-id="d"><span>India presented a historic proposal to make the African Union a member.</span><span>4</span></li></ul>'),
+        relatives: await readItems('<ul><li data-item-id="a"><span>Phase 2.</span><span>1</span></li><li data-item-id="b"><span>Article 21.</span><span>2</span></li><li data-item-id="c"><span>FY26.</span><span>3</span></li><li data-item-id="d"><span>Vision-2047.</span><span>4</span></li><li data-item-id="e"><span>Rs. 50.</span><span>5</span></li><li data-item-id="f"><span>Global rollout began.</span><span>6</span></li></ul>'),
+        gu: await readItems('<ul><li data-item-id="a"><span>G20.</span><span>૧</span></li><li data-item-id="b"><span>તબક્કો ૨.</span><span>૨</span></li><li data-item-id="c"><span>સફળ રહ્યું.</span><span>૩</span></li></ul>'),
+        lead: await readItems('<ul><li data-item-id="a"><span>1.</span><span>2026 saw reforms.</span></li><li data-item-id="b"><span>2.</span><span>5G launched.</span></li><li data-item-id="c"><span>3.</span><span>Exports rose.</span></li></ul>'),
+        singleDec: await readItems('<ul><li data-item-id="a"><span>Value is 3.</span><span>14</span></li><li data-item-id="b"><span>Next step.</span><span>2</span></li></ul>'),
+        allDec: await readItems('<ul><li data-item-id="a"><span>Approx 3.</span><span>1</span></li><li data-item-id="b"><span>Approx 2.</span><span>2</span></li></ul>'),
+        bareYears: await readItems('<ul><li data-item-id="a"><span>2025.</span><span>1</span></li><li data-item-id="b"><span>2026.</span><span>2</span></li><li data-item-id="c"><span>2027.</span><span>3</span></li><li data-item-id="d"><span>2028.</span><span>4</span></li></ul>'),
+        dupStem: await readItems('<ul><li data-item-id="a"><span>Phase</span><span>1</span></li><li data-item-id="b"><span>Phase</span><span>2</span></li></ul>')
+      };
+    }, { pCode: parserSrc, qCode: quizSrc });
+    check('RO1 strips unstyled trailing badges on G20',
+      JSON.stringify(ro1Res.g20) === JSON.stringify([
+        'The African Union received a permanent seat in the G20.',
+        'India assumed the G20 presidency and began global leadership.',
+        'This step increased the representation of 55 African countries on the global stage.',
+        'India presented a historic proposal to make the African Union a member.'
+      ]), JSON.stringify(ro1Res.g20));
+    check('RO1 strips trailing badges on Phase 2./Article 21./FY26./Vision-2047./Rs. 50.',
+      JSON.stringify(ro1Res.relatives) === JSON.stringify(['Phase 2.', 'Article 21.', 'FY26.', 'Vision-2047.', 'Rs. 50.', 'Global rollout began.']),
+      JSON.stringify(ro1Res.relatives));
+    check('RO1 strips Gujarati trailing badges on G20./તબક્કો ૨.',
+      JSON.stringify(ro1Res.gu) === JSON.stringify(['G20.', 'તબક્કો ૨.', 'સફળ રહ્યું.']),
+      JSON.stringify(ro1Res.gu));
+    check('RO1 strips unstyled leading 1. before 2026 saw reforms. / 5G launched.',
+      JSON.stringify(ro1Res.lead) === JSON.stringify(['2026 saw reforms.', '5G launched.', 'Exports rose.']),
+      JSON.stringify(ro1Res.lead));
+    check('RO1 preserves single-row split decimal Value is 3. 14 (not stripped)',
+      ro1Res.singleDec[0] === 'Value is 3. 14',
+      JSON.stringify(ro1Res.singleDec));
+    check('RO1 preserves all-row split decimals Approx 3. 1 / Approx 2. 2 (not stripped)',
+      JSON.stringify(ro1Res.allDec) === JSON.stringify(['Approx 3. 1', 'Approx 2. 2']),
+      JSON.stringify(ro1Res.allDec));
+    check('RO1 preserves duplicate stem labels Phase 1 / Phase 2',
+      JSON.stringify(ro1Res.dupStem) === JSON.stringify(['Phase 1', 'Phase 2']),
+      JSON.stringify(ro1Res.dupStem));
+    check('R2-5(1) strips trailing badges on standalone year rows 2025..2028',
+      JSON.stringify(ro1Res.bareYears) === JSON.stringify(['2025.', '2026.', '2027.', '2028.']),
+      JSON.stringify(ro1Res.bareYears));
+
+    // RO2 & RO3 parser checks
+    const ro23 = await ro1Page.evaluate(({ pCode }) => {
+      (0, eval)(pCode);
+      const P = window.G3QBridgeParser;
+      const revPrompt = P.formatPrompt({ type: 'Reorder', question: 'Arrange these milestones in reverse chronological order (latest first).', items: ['A', 'B', 'C'], itemIds: ['1', '2', '3'] });
+      const revRecentPrompt = P.formatPrompt({ type: 'Reorder', question: 'Arrange the growth stages from most recent to earliest.', items: ['A', 'B', 'C'], itemIds: ['1', '2', '3'] });
+      const fwdOldestPrompt = P.formatPrompt({ type: 'Reorder', question: 'Arrange these milestones from oldest to newest.', items: ['A', 'B', 'C'], itemIds: ['1', '2', '3'] });
+      const fwdPrompt = P.formatPrompt({ type: 'Reorder', question: 'Arrange these milestones in chronological order.', items: ['A', 'B', 'C'], itemIds: ['1', '2', '3'] });
+      const rq = { type: 'Reorder', question: 'Order', items: ['Alpha', 'Beta', 'Gamma', 'Delta'], itemIds: ['a', 'b', 'c', 'd'] };
+      const parseSafe = (s) => { try { return P.parseAnswer(rq, s).orderNumbers; } catch { return null; } };
+      return {
+        revHasFwdHint: /earliest year\/event to latest/i.test(revPrompt),
+        revRecentHasFwdHint: /earliest year\/event to latest/i.test(revRecentPrompt),
+        fwdOldestHasFwdHint: /earliest year\/event to latest/i.test(fwdOldestPrompt),
+        fwdHasFwdHint: /earliest year\/event to latest/i.test(fwdPrompt),
+        paren: parseSafe('(2) -> (4) -> (1) -> (3)'),
+        bracket: parseSafe('[2] -> [4] -> [1] -> [3]'),
+        rParen: parseSafe('2) -> 4) -> 1) -> 3)'),
+        dotArrow: parseSafe('2. -> 4. -> 1. -> 3.'),
+        dotSpace: parseSafe('2. 4. 1. 3.'),
+        unicodeMinus: parseSafe('4 \u2212 3 \u2212 2 \u2212 1'),
+        decReject: parseSafe('1.2 3.4'),
+        decCommaReject: parseSafe('1.2, 3.4'),
+        ansParen: parseSafe('Answer: (2) -> (1) -> (3) -> (4)'),
+        ansBracket: parseSafe('Answer: [2] -> [1] -> [3] -> [4]'),
+        ansDot: parseSafe('Answer: 2. 1. 3. 4.'),
+        ansRParen: parseSafe('Answer: 2) -> 1) -> 3) -> 4)'),
+        citeBracket: parseSafe('[2] -> [1] -> [3] -> [4] [1]'),
+        citeParen: parseSafe('(2) -> (1) -> (3) -> (4) [1]'),
+        ansCiteBracket: parseSafe('Answer: [2] -> [1] -> [3] -> [4] [1]'),
+        plainBracket: parseSafe('[2] [1] [3] [4]'),
+        stepArrow: parseSafe('Step 2 -> Step 1 -> Step 3 -> Step 4')
+      };
+    }, { pCode: parserSrc });
+    check('RO2 omits forward chronology hint on reverse-order question & keeps it on forward',
+      !ro23.revHasFwdHint && ro23.fwdHasFwdHint && !ro23.revRecentHasFwdHint && !ro23.fwdOldestHasFwdHint === false,
+      JSON.stringify({ rev: ro23.revHasFwdHint, revRecent: ro23.revRecentHasFwdHint, fwdOldest: ro23.fwdOldestHasFwdHint, fwd: ro23.fwdHasFwdHint }));
+    check('RO3 parses wrapped/dotted/unicode-minus orders & rejects "1.2 3.4"',
+      JSON.stringify(ro23.paren) === '[2,4,1,3]' &&
+      JSON.stringify(ro23.bracket) === '[2,4,1,3]' &&
+      JSON.stringify(ro23.rParen) === '[2,4,1,3]' &&
+      JSON.stringify(ro23.dotArrow) === '[2,4,1,3]' &&
+      JSON.stringify(ro23.dotSpace) === '[2,4,1,3]' &&
+      JSON.stringify(ro23.unicodeMinus) === '[4,3,2,1]' &&
+      ro23.decReject === null &&
+      ro23.decCommaReject === null,
+      JSON.stringify(ro23));
+    check('R2-1/R2-2/R2-3 parse label-prefixed, cited wrapped, and Step N orders',
+      JSON.stringify(ro23.ansParen) === '[2,1,3,4]' &&
+      JSON.stringify(ro23.ansBracket) === '[2,1,3,4]' &&
+      JSON.stringify(ro23.ansDot) === '[2,1,3,4]' &&
+      JSON.stringify(ro23.ansRParen) === '[2,1,3,4]' &&
+      JSON.stringify(ro23.citeBracket) === '[2,1,3,4]' &&
+      JSON.stringify(ro23.citeParen) === '[2,1,3,4]' &&
+      JSON.stringify(ro23.ansCiteBracket) === '[2,1,3,4]' &&
+      JSON.stringify(ro23.plainBracket) === '[2,1,3,4]' &&
+      JSON.stringify(ro23.stepArrow) === '[2,1,3,4]',
+      JSON.stringify(ro23));
   } finally {
     await browser.close();
   }

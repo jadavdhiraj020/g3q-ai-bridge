@@ -97,7 +97,7 @@
   const REORDER_LINE_SPLIT_RE = /\n|\s*;\s*/;
   const REORDER_STEP_PREFIX_RE = /^step\s+\d+\s*[:.)\-–—]\s*/i;
   const REORDER_SEQ_PATTERNS = [
-    /(?<!\d)(\d+(?:\s*(?:->|–|—|-)\s*\d+)+)/g,
+    /(?<!\d)(\d+(?:\s*(?:->|–|—|-|\u2212)\s*\d+)+)/g,
     /(?<!\d)(\d+(?:\s*[,;/|]\s*\d+)+)/g,
     /(?<!\d)(\d+(?:\s+\d+)+)/g
   ];
@@ -289,7 +289,8 @@
     }
     if (q.type === 'Reorder') {
       const count = (q.items || []).length;
-      if (/chronolog|growth|milestone|stage|process|logical/i.test(q.question)) {
+      if (/chronolog|growth|milestone|stage|process|logical/i.test(q.question) &&
+          !/reverse|descending|latest\s+(?:to|first)|newest\s+(?:to|first)|most\s+recent\s+(?:first|to)\b|highest\s+to\s+lowest|largest\s+to\s+smallest|backward|ઊલટ|ઘટતા\s*ક્રમ|અવરુદ્ધ|उल्टे|अवरोही|घटते\s*क्रम/i.test(q.question)) {
         lines.push('Follow actual chronology (earliest year/event to latest) and natural cause-to-effect (announcement/policy → action/approval/growth → concrete outcome/figure → broader impact/conclusion).');
       }
       lines.push(count > 0
@@ -1887,17 +1888,46 @@
       // 2a. Prefer bare standalone order lines (last non-negated bare line wins for self-corrections!)
       const nonEmptyLines = arrowCleaned.split(/\n/).map((l) => l.trim()).filter(Boolean);
       let bareOrderHit = null;
+      const tryBareOrder = (text, allowCiteStrip = false) => {
+        const cleaned = stripQuotesAndStyle(stripTrailingPunct(text));
+        if (/^[\s\[\](){},;:\-\/>|→\d.\u2212]+$/.test(cleaned) && !/\d\.\d/.test(cleaned)) {
+          const nums = (cleaned.match(/\d+/g) || []).map(Number);
+          if (isValidOrder(nums)) return nums;
+          if (allowCiteStrip && nums.length > items.length) {
+            const deCited = cleaned.replace(/(?<=[)\]\d])\s*\[\s*\d+(?:\s*[,–—-]\s*\d+)*\s*\]\s*$/, '').trim();
+            if (deCited !== cleaned && /(?:->|,|;|\||[([])/.test(deCited)) {
+              const dNums = (deCited.match(/\d+/g) || []).map(Number);
+              if (isValidOrder(dNums)) return dNums;
+            }
+          }
+        }
+        return null;
+      };
+      const bareOrderLine = (nl) => {
+        const rawMatch = tryBareOrder(nl, true);
+        if (rawMatch) return rawMatch;
+        let labelStripped = nl.replace(ANSWER_LABEL_EN_RE, '');
+        if (labelStripped === nl) labelStripped = nl.replace(ANSWER_LABEL_INDIC_RE, '');
+        if (labelStripped !== nl) {
+          const lblMatch = tryBareOrder(labelStripped, true);
+          if (lblMatch) return lblMatch;
+        }
+        const stepSource = labelStripped !== nl ? labelStripped : nl;
+        const stepStripped = stepSource.replace(/\bstep\s+(?=\d)/gi, '');
+        if (stepStripped !== stepSource) {
+          const stepMatch = tryBareOrder(stepStripped, true);
+          if (stepMatch) return stepMatch;
+        }
+        return tryBareOrder(stripCitationsAndTrailingNoise(stripAnswerPrefixes(nl)), false);
+      };
       for (let i = 0; i < nonEmptyLines.length; i++) {
         const nl = nonEmptyLines[i];
         const prev = i > 0 ? nonEmptyLines[i - 1] : '';
         const leadIdx = nl.search(/[\[\d(]/);
         const lead = leadIdx > 0 ? nl.slice(0, leadIdx) : '';
         if (NEG_BEFORE_RE.test(prev) || (lead && NEG_BEFORE_RE.test(lead))) continue;
-        const cand = stripQuotesAndStyle(stripTrailingPunct(stripCitationsAndTrailingNoise(stripAnswerPrefixes(nl))));
-        if (/^[\s\[\](){},;:\-\/>|→\d]+$/.test(cand)) {
-          const nums = (cand.match(/\d+/g) || []).map(Number);
-          if (isValidOrder(nums)) bareOrderHit = nums;
-        }
+        const hit = bareOrderLine(nl);
+        if (hit) bareOrderHit = hit;
       }
       if (bareOrderHit) {
         return {
