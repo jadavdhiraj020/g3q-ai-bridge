@@ -19,9 +19,9 @@ Extract **g3q-ai-bridge.zip** and keep the folder containing `manifest.json`. Ea
    - Grant access if prompted. For a custom site, enter its URL and click **Save & Connect**. Use **Open** to sign in first if needed.
    - Choose **After filling** before starting. The default is **Submit and go to next**. Use **Review before submitting** for manual review or **Submit and wait** to advance yourself.
    - For **Clipboard / AI Sidebar**, click **Copy Prompt**, paste into your AI, copy its answer, then click **Fill Answer** on the quiz.
-   - For AI tabs, click **Start** and open a G3Q practice quiz. Auto reuses a compatible tab or opens a background tab beside the quiz when its location is known. If you pinned a tab and it disappears, choose another in the popup. Keep Chrome's debugging banner open so clicks and drags work.
+   - For AI tabs, click **Start** or press **Alt+Z** before opening a quiz or while a question is visible. Leave Auto on while waiting for the quiz. Start also reconnects an open quiz if its script is missing after an extension update. Auto reuses a compatible tab or opens a background tab beside the quiz when its location is known. If you pinned a tab and it disappears, choose another in the popup. Keep Chrome's debugging banner open so clicks and drags work.
    - **Stop** cancels pending work. Auto retries temporary failures and asks for clarification on conflicting English option labels. If the AI page reloads, Auto looks for the matching request ID and waits for a stable reply. Check the quiz and AI chat first if delivery or submission is uncertain. Pause before leaving the quiz if you want Auto off for the next one.
-4. **Updating:** Click **Reload** (`↻`) on `chrome://extensions`, then press **F5** on open quiz and AI tabs.
+4. **Updating:** Click **Reload** (`↻`) on `chrome://extensions`, then check the quiz panel. If Auto is off, press **Start**. Refresh a disconnected tab only if reconnection fails.
 
 ### Choose speed or a second opinion
 
@@ -160,6 +160,8 @@ These controlled browser checks work without installing an unpacked extension. T
 
 ```bash
 node tests/browser-bridge-test.cjs     # ChatGPT auto-open and 10 questions across all five types
+node tests/browser-bridge-test.cjs --late-quiz  # start with no quiz tab
+node tests/browser-bridge-test.cjs --reconnect  # existing quiz with a missing script
 node tests/browser-bridge-test.cjs --clipboard  # HUD Copy and Fill, writes the test clipboard
 node tests/browser-providers-test.cjs  # six other AI adapters
 node tests/provider-multiple-blocks-browser-test.cjs # multiple blocks in Google and ChatGPT mock pages
@@ -253,7 +255,7 @@ Paste this into any coding AI working inside this repository:
 
 | Issue | Fix |
 | --- | --- |
-| *"Extension reloaded — press F5!"* | Reload the quiz tab (and AI tab) after clicking Reload on `chrome://extensions` |
+| *Old panel after an extension update* | Open the extension popup. Press **Start** if paused. If the panel still cannot connect, check that the quiz is loaded and refresh the affected tab. |
 | *`AI input box not found`* on Google AI Mode Q2+ | Make sure the AI tab is signed in, not showing a CAPTCHA (`/sorry/`), and updated to `v1.1.0` |
 | *Custom AI URL won't connect* | Use `https://` or `http://127.0.0.1` / `http://localhost` (IPv6 `[::1]` is rejected by Chrome MV3 match patterns), then click **Save & Connect** |
 | *Submission status is uncertain* | Check the quiz before retrying. If the answer was submitted, advance manually. The extension avoids submitting the same question again when the previous result is unclear. |
