@@ -826,9 +826,9 @@ async function cdpResetPointer(tabId) {
 }
 
 function tryHtml5ReorderDrag(itemId, targetIndex) {
-  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
+  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null && !c.closest('[aria-hidden="true"]'));
   if (!card) return { supported: false };
-  const list = [...card.querySelectorAll('li[data-item-id]')];
+  const list = [...card.querySelectorAll('li[data-item-id]')].filter(li => li.offsetParent !== null && !li.closest('[aria-hidden="true"]'));
   const from = list.findIndex((li) => li.dataset.itemId === itemId);
   if (from < 0 || targetIndex < 0 || targetIndex >= list.length || from === targetIndex) return { supported: false };
   const source = list[from];
@@ -861,13 +861,13 @@ function tryHtml5ReorderDrag(itemId, targetIndex) {
   target.dispatchEvent(makeEv('dragover', tx, ty, dragEl));
   target.dispatchEvent(makeEv('drop', tx, ty, dragEl));
   dragEl.dispatchEvent(makeEv('dragend', tx, ty, target));
-  return { supported: true, ids: [...card.querySelectorAll('li[data-item-id]')].map((li) => li.dataset.itemId) };
+  return { supported: true, ids: [...card.querySelectorAll('li[data-item-id]')].filter(li => li.offsetParent !== null && !li.closest('[aria-hidden="true"]')).map((li) => li.dataset.itemId) };
 }
 
 function getReorderKeyboardTarget(itemId) {
-  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
+  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null && !c.closest('[aria-hidden="true"]'));
   if (!card) return null;
-  const list = [...card.querySelectorAll('li[data-item-id]')];
+  const list = [...card.querySelectorAll('li[data-item-id]')].filter(li => li.offsetParent !== null && !li.closest('[aria-hidden="true"]'));
   const li = list.find((el) => el.dataset.itemId === itemId);
   if (!li) return null;
   const candidate = li.matches('[aria-roledescription="sortable"]')
@@ -1821,9 +1821,9 @@ function inspectBlankPlacement(identity, optionText, options) {
 
 function getReorderIds(withPositions = false, withMeta = false) {
   const sample = () => {
-    const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
+    const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null && !c.closest('[aria-hidden="true"]'));
     if (!card) return null;
-    const items = [...card.querySelectorAll('li[data-item-id]')];
+    const items = [...card.querySelectorAll('li[data-item-id]')].filter(li => li.offsetParent !== null && !li.closest('[aria-hidden="true"]'));
     const ids = items.map(li => li.dataset.itemId);
     if (!withPositions) {
       if (!withMeta) return ids;
@@ -1869,9 +1869,9 @@ function getReorderIds(withPositions = false, withMeta = false) {
 function getReorderDragCoords(itemId, targetIndex, opts = false) {
   // Support legacy boolean third arg (isAdjacent) or options object { mode: 'edge'|'overshoot'|'handle' }
   const mode = typeof opts === 'object' && opts && opts.mode ? opts.mode : 'edge';
-  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
+  const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null && !c.closest('[aria-hidden="true"]'));
   if (!card) return null;
-  const list = [...card.querySelectorAll('li[data-item-id]')];
+  const list = [...card.querySelectorAll('li[data-item-id]')].filter(li => li.offsetParent !== null && !li.closest('[aria-hidden="true"]'));
   const ids = list.map((li) => li.dataset.itemId);
   const from = list.findIndex((li) => li.dataset.itemId === itemId);
   if (from === targetIndex && from >= 0) return { ids, atTarget: true };
@@ -2139,7 +2139,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   // A reload can reuse the URL, counter and text while an AI reply is in flight.
   const verifyPage = async (afterFill = false, submitPos = null) => {
     if (question.pageId == null) return { submitMoved: false };
-    const { question: live, unsafeSubmit, unsafeChoice, submitMoved } = await chrome.tabs.sendMessage(tabId, {
+    const { question: live, unsafeSubmit, unsafeChoice, submitMoved, liveOrder } = await chrome.tabs.sendMessage(tabId, {
       type: 'GET_CURRENT_QUESTION', afterFill, submitPos,
       expectedChoice: parsed.type === 'pick' ? parsed.optionText : null
     }, { frameId: 0 });
@@ -2151,6 +2151,13 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
       const reloadErr = new Error('Quiz changed. Check the current question and retry.');
       if (submittedQuestionByTab.get(tabId) !== question.signature) reloadErr.quizReloaded = true;
       throw reloadErr;
+    }
+    // The question signature deliberately keeps the prompt's original indices.
+    // A rerender can undo the drag without changing that signature.
+    if (afterFill && parsed.type === 'order' && !sameOrder(liveOrder, parsed.orderedIds)) {
+      const err = new Error('Reorder changed before Submit. Review the quiz before submitting manually.');
+      err.retryReorder = submittedQuestionByTab.get(tabId) !== question.signature;
+      throw err;
     }
     return { submitMoved: !!submitMoved };
   };
@@ -2443,6 +2450,10 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
     await ensureDebugger(tabId, 'quiz');
     if (shouldStop()) return;
     const want = parsed.orderedIds;
+    if (!Array.isArray(want) || want.length < 2 || new Set(want).size !== want.length ||
+        !sameOrder(want, parsed.orderNumbers?.map(n => question.itemIds[n - 1]))) {
+      throw new Error('Invalid reorder indices. Check the original question.');
+    }
     const initialReorder = await execInTab(tabId, getReorderIds, [false, true]);
     let cur = Array.isArray(initialReorder) ? initialReorder : initialReorder?.ids;
     if (!cur) throw new Error('Question card disappeared during reorder.');
@@ -2491,9 +2502,9 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
         lastPrevOrder = prevOrder;
         const targetItemId = prevOrder[targetIdx];
         const remeasureDrop = (targetItemId && targetItemId !== itemId) ? () => execInTab(tabId, (tid, tmode, mvUp, handleX) => {
-          const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null) || document.querySelector('[data-quiz-question-card]');
+          const card = [...document.querySelectorAll('[data-quiz-question-card]')].find((c) => c.offsetParent !== null && !c.closest('[aria-hidden="true"]'));
           if (!card) return null;
-          const items = [...card.querySelectorAll('li[data-item-id]')];
+          const items = [...card.querySelectorAll('li[data-item-id]')].filter(li => li.offsetParent !== null && !li.closest('[aria-hidden="true"]'));
           const tIdx = items.findIndex((li) => li.dataset.itemId === tid);
           if (tIdx < 0) return null;
           const tEl = items[tIdx];
@@ -2770,6 +2781,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
 
   if (state.reviewDisagreement || !settings.autoSubmit) {
     preSubmitWatchHandle?.cancel();
+    if (parsed.type === 'order') await verifyPage(true);
     const totalMs = Date.now() - questionStartedAt;
     logTiming(totalMs);
     await emitStatus({ step: 'done', text: state.reviewDisagreement ? 'AI answers disagree. Review before submitting.' : 'Filled! Review & click Submit.', error: '', startedAt: null, frozenMs: totalMs, aiMs, ...recordQuestionDone(totalMs, fillMs) }, tabId);
@@ -4492,7 +4504,7 @@ async function handleAutoQuestion(tabId, question) {
         if (isCancelled()) return;
         // One retry on transient DOM/animation misses during fill (resuming from progressState so completed steps are skipped)
         const em = String(applyErr && applyErr.message || applyErr);
-        if (/disappeared|stayed empty|did not accept|not ready|submit button not found/i.test(em) && !/already placed/i.test(em)) {
+        if (applyErr.retryReorder || (/disappeared|stayed empty|did not accept|not ready|submit button not found/i.test(em) && !/already placed/i.test(em))) {
           emitStatus({ step: 'retrying', text: 'Retrying unfinished quiz steps…' }, tabId);
           await sleepUntilCancelled(180);
           if (isCancelled()) return;

@@ -2281,7 +2281,22 @@
         }
         if (unsafeSubmit || unsafeChoice) submitMoved = false;
       }
-      sendResponse({ question: q, unsafeSubmit, unsafeChoice, submitMoved });
+      // extractQuestion preserves prompt order across drags. Independently read
+      // current rows, rejecting reversed CSS layout and overlapping animations.
+      let liveOrder;
+      if (msg.afterFill && q?.type === 'Reorder' && card) {
+        const rows = [...card.querySelectorAll('li[data-item-id]')].filter(isVisible);
+        const boxes = rows.map(row => row.getBoundingClientRect());
+        const aligned = boxes.every((box, i) => {
+          if (!box.width || !box.height || getComputedStyle(rows[i]).visibility !== 'visible') return false;
+          if (!i) return true;
+          const prev = boxes[i - 1];
+          return box.top >= prev.bottom - 2 ||
+            (Math.abs(box.top - prev.top) <= 2 && box.left >= prev.right - 2);
+        });
+        if (aligned) liveOrder = rows.map(row => row.dataset.itemId);
+      }
+      sendResponse({ question: q, unsafeSubmit, unsafeChoice, submitMoved, liveOrder });
       return;
     }
     if (msg.type === 'COPY_CURRENT_QUESTION') {

@@ -8,10 +8,10 @@ const { execFileSync } = require('node:child_process');
 async function measure(label, source) {
   let calls = 0;
   const items = ['b', 'a'].map((itemId, i) => ({
-    dataset: { itemId },
+    offsetParent: true, closest: () => null, dataset: { itemId },
     getBoundingClientRect: () => ({ top: i * 50, bottom: i * 50 + 45, width: 100, left: 0 })
   }));
-  const card = { offsetParent: true, querySelectorAll: () => items };
+  const card = { offsetParent: true, closest: () => null, querySelectorAll: () => items };
   const context = vm.createContext({
     document: { hidden: false, querySelectorAll: () => [card], addEventListener() {}, removeEventListener() {} },
     performance, setTimeout, clearTimeout, Date,
