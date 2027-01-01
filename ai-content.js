@@ -669,6 +669,7 @@
   let activeRequestId = 0;
   let activePairToken = null;
   let pendingRequestState = null;
+  const googleEnterComposers = new WeakSet();
   let ownsActiveStream = false;
 
   const getAdapter = () => ADAPTERS[getHostKind()] || ADAPTERS.generic;
@@ -1919,7 +1920,17 @@
           const isStaleText = !!snap.beforeLastText && normCompact(lastExtracted.text) === normCompact(snap.beforeLastText);
           if (isStaleText) {
             const userCountGrew = userMsgs ? userMsgs.length > snap.beforeUserCount : getUserMessages().length > snap.beforeUserCount;
-            if (!(countGrew || userCountGrew) || last === snap.beforeLastEl || !isDifferentTurn(last, lastId, snap.beforeLastEl, snap.beforeLastId)) {
+            // On Google, a container may be reused even for two identical answers.
+            // Require a fresh message ID, replaced code and the exact new prompt
+            // before trusting such a reply. An ID change alone can precede rendering.
+            const user = userMsgs?.at(-1);
+            const repeatedGoogleReply = hostKind === 'google-ai' && last === snap.beforeLastEl &&
+              userCountGrew && user && snap.prompt && normCompact(user.innerText || user.textContent) === snap.prompt &&
+              user.compareDocumentPosition(last) === Node.DOCUMENT_POSITION_FOLLOWING &&
+              snap.beforeLastId?.explicitId && lastId?.explicitId && isDifferentId(lastId, snap.beforeLastId) &&
+              snap.previousCode && !snap.previousCode.isConnected && last.querySelector('pre') &&
+              lastExtracted.fromCodeBlock && !isStreaming && hasExplicitCompleteState(last);
+            if (!repeatedGoogleReply && (!(countGrew || userCountGrew) || last === snap.beforeLastEl || !isDifferentTurn(last, lastId, snap.beforeLastEl, snap.beforeLastId))) {
               if (finalPassDone) break;
               await domWake.wait(35);
               continue;
@@ -2182,6 +2193,10 @@
 
         checkNotCancelled(requestId);
         const snap = captureSnapshot();
+        if (getHostKind() === 'google-ai') {
+          snap.prompt = normCompact(msg.prompt);
+          snap.previousCode = snap.beforeLastEl?.querySelector('pre');
+        }
 
         let activeComposer = composer;
         let inserted = await insertPromptText(activeComposer, msg.prompt, requestId);
@@ -2200,10 +2215,11 @@
           throw e;
         }
 
-        // Wait up to 180ms on Google AI Mode or 450ms on chat UIs before real-Enter handoff.
+        // A successful Enter on this exact Google composer lets us avoid
+        // waiting for a missing button again. Still prefer a mounted button.
         let sendBtn = null;
         const waitSendStart = Date.now();
-        const waitSendLimit = getHostKind() === 'google-ai' ? 180 : 450;
+        const waitSendLimit = getHostKind() === 'google-ai' ? (googleEnterComposers.has(activeComposer) ? 0 : 180) : 450;
         const sendWake = createDomWake(25);
         try {
           while (Date.now() - waitSendStart < waitSendLimit) {
@@ -2322,10 +2338,12 @@
         };
       }
       (async () => {
+        let enterConfirmed = false;
         const comp = (pendingComposer && pendingComposer.isConnected) ? pendingComposer : getComposer();
         if (comp) {
           const alreadySent = await confirmSent(comp, snap, 450, requestId);
           checkNotCancelled(requestId);
+          enterConfirmed = alreadySent && comp === pendingComposer;
           if (!alreadySent && !isComposerEmpty(comp)) {
             if (comp !== pendingComposer || !comp.isConnected || getComposerText(comp) !== pendingText) {
               throw Object.assign(new Error('AI draft changed after Enter.'), { awaitingReply: true });
@@ -2339,7 +2357,12 @@
             }
           }
         }
-        return waitForNewAnswer(snap, requestId, msg.timeoutMs || 45000);
+        const answer = await waitForNewAnswer(snap, requestId, msg.timeoutMs || 45000);
+        if (enterConfirmed && pendingComposer?.isConnected && getHostKind() === 'google-ai' &&
+            requestId === activeRequestId && isComposerEmpty(pendingComposer)) {
+          googleEnterComposers.add(pendingComposer);
+        }
+        return answer;
       })()
         .then((answer) => {
           checkNotCancelled(requestId);
