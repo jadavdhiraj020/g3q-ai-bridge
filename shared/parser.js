@@ -1787,6 +1787,34 @@
         arr.every((n) => n >= 1 && n <= items.length) &&
         new Set(arr).size === items.length;
 
+      // The Auto prompt requests list positions, even when item text itself
+      // consists of the numbers 1..N. Validate the entire numeric reply before
+      // item matching or substring searches can discard a duplicate index.
+      if (strictAuto) {
+        const numeric = stripTrailingPunct(stripQuotesAndStyle(asciiClean.replace(ANSWER_LABEL_EN_RE, '')))
+          .replace(ARROW_NORM_RE, '->');
+        if (/^[\d\s,;:\[\](){}|/<>.\-–—]+$/.test(numeric)) {
+          const sequence = numeric.replace(/^\[([\s\S]*)\]$|^\(([\s\S]*)\)$|^\{([\s\S]*)\}$/, '$1$2$3').trim();
+          const validSyntax = /^\d+(?:(?:\s*(?:->|[,;:|/–—-])\s*|\s+)\d+)*$/.test(sequence);
+          const tokens = validSyntax ? sequence.match(/\d+/g) : [];
+          const compact = tokens.length === 1 && items.length <= 9 && tokens[0].length === items.length;
+          let order = compact ? [...tokens[0]].map(Number) : tokens.map(Number);
+          // Preserve unambiguous literal years and decimals, but require a
+          // complete exact match. Never discard an extra numeric token.
+          if (!isValidOrder(order)) {
+            const labels = items.map(it => toAsciiDigits(String(it).trim()));
+            const literals = sequence.split(REORDER_ARROW_SPLIT_RE);
+            if (literals.length === items.length && labels.every(label => /^\d+(?:[.,]\d+)?$/.test(label))) {
+              order = literals.map(tok => labels.indexOf(tok.trim()) + 1);
+            }
+          }
+          if (!isValidOrder(order)) {
+            throw Object.assign(new Error('Invalid reorder sequence. Return each index exactly once.'), { conflicting: true });
+          }
+          return { type: 'order', orderNumbers: order, orderedIds: order.map(n => itemIds[n - 1]) };
+        }
+      }
+
       const matchItemsTwoPass = (rawParts) => {
         if (rawParts.length < items.length) return null;
         const allNumericItems = items.every((it) => /^\d+(?:[.,]\d+)?$/.test(toAsciiDigits(String(it ?? '')).trim()));
