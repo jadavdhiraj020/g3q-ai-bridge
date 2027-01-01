@@ -6,6 +6,7 @@ const { chromium, findPlaywrightChromium } = require('./_playwright.cjs');
 const EXT_PATH = require('path').resolve(__dirname, '..');
 const USER_DATA_DIR = path.join(os.tmpdir(), 'g3q-bridge-q15-' + Date.now());
 
+const persistentConflict = process.argv.includes('--persistent-conflict');
 const QUESTIONS = [
   { id: 'q1', type: 'mcq', hideHeader: false, question: 'Which city is the capital of Gujarat?', options: ['Surat', 'Gandhinagar', 'Rajkot', 'Vadodara'], correct: 'Gandhinagar', aiReplies: ['```text\nGandhinagar\n```'] },
   {
@@ -18,7 +19,7 @@ const QUESTIONS = [
       { id: 'd4', text: 'India initiated sharing its digital success with other countries.' }
     ],
     correctOrder: ['d4', 'd2', 'd3', 'd1'],
-    aiReplies: ['4 -> 2 -> 3 -> 1\nUnlike the original order 1 -> 2 -> 3 -> 4, India first initiated sharing.']
+    aiReplies: ['4 -> 2 -> 3 -> 1\nUnlike the original order 1 -> 2 -> 3 -> 4, India first initiated sharing.', '4 -> 2 -> 3 -> 1']
   },
   { id: 'q3', type: 'mcq', hideHeader: false, question: 'UPI is operated by NPCI.', options: ['True', 'False'], correct: 'True', aiReplies: ['The correct answer is True [1] (pib.gov.in).\nWould you like to know more?'] },
   { id: 'q4', type: 'fill', hideHeader: false, question: 'Target year for the mission is ___ 1 .', blanks: 1, options: ['2024', '2025', '2026', '2027'], correct: ['2026'], aiReplies: ['Here is the answer: "2026".'] },
@@ -344,6 +345,7 @@ function buildQuizHtml() {
 function buildGoogleAiModeLiveHtml() {
   const replyMap = {};
   for (const q of QUESTIONS) replyMap[q.id] = { replies: q.aiReplies, showMoreChrome: !!q.showMoreChrome };
+  if (persistentConflict) replyMap.q2.replies = replyMap.q2.replies.slice(0, 1);
   return `<!doctype html>
 <html>
 <head><meta charset="utf-8"><title>Google Search</title></head>
@@ -523,8 +525,18 @@ function buildGoogleAiModeLiveHtml() {
     console.log(`POPUP_BADGE: ${badge}`);
     await popup.click('#startBtn');
 
+    if (persistentConflict) {
+      const assert = require('node:assert/strict');
+      await quizPage.locator('.error-text').filter({ hasText: /Ambiguous reorder/ }).waitFor({ timeout: 20000 });
+      assert.equal(await aiPage.evaluate(() => seenCounts.q2), 3);
+      assert.equal(await quizPage.evaluate(() => results.length), 1, 'Only Q1 may be submitted');
+      console.log('Repeated conflicting orders stopped before Q2 submission');
+      return;
+    }
     // Wait up to 90s for all 15 questions to finish! (options is the 3rd arg in Playwright)
     await quizPage.waitForFunction(() => !!window.__q15Results, null, { timeout: 90000 });
+    // Strict Auto must request clarification before using a reply containing two orders.
+    require('node:assert/strict').equal(await aiPage.evaluate(() => seenCounts.q2), 2);
     const res = await quizPage.evaluate(() => window.__q15Results);
     const wallSec = ((Date.now() - startedAll) / 1000).toFixed(1);
 
