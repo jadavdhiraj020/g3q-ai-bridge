@@ -510,6 +510,7 @@ function buildGoogleAiModeLiveHtml() {
     await aiPage.goto('https://www.google.com/search?udm=50', { waitUntil: 'domcontentloaded' });
 
     const quizPage = await context.newPage();
+    if (process.argv.includes('--split')) await quizPage.setViewportSize({ width: 640, height: 610 });
     quizPage.on('pageerror', (e) => pageErrors.push('QUIZ: ' + e.message));
     await quizPage.goto('https://quiz.g3q.ai/practice-quiz#gb2', { waitUntil: 'domcontentloaded' });
 

@@ -27,7 +27,18 @@ const reorderCase = {
   correctOrder: ['p2', 'p1', 'p3', 'p4'],
   aiReply: '2 -> 1 -> 3 -> 4,,', asCode: true
 };
-const cases = reorder ? [reorderCase] : (reload || lateQuiz || reconnect) ? QUESTIONS.slice(0, 1) : QUESTIONS;
+const split = process.argv.includes('--split');
+const splitMatch = {
+  id: 'q6', type: 'match', label: 'Split screen Match',
+  question: 'Match the key aspects of the India Semiconductor Mission 2.0 with their details.',
+  rows: ['Announcement Year', 'Mission Name', 'Main Objective', 'Expected Outcome'],
+  options: ['India Semiconductor Mission 2.0', 'Domestic chip production', 'Self-reliance in technology', '2026-27'],
+  correct: { 'Announcement Year': '2026-27', 'Mission Name': 'India Semiconductor Mission 2.0',
+    'Main Objective': 'Self-reliance in technology', 'Expected Outcome': 'Domestic chip production' },
+  aiReply: 'Announcement Year -> 2026-27\nMission Name -> India Semiconductor Mission 2.0\nMain Objective -> Self-reliance in technology\nExpected Outcome -> Domestic chip production',
+  asCode: true
+};
+const cases = split ? [splitMatch, QUESTIONS[3], QUESTIONS[0]] : reorder ? [reorderCase] : (reload || lateQuiz || reconnect) ? QUESTIONS.slice(0, 1) : QUESTIONS;
 const settings = { enabled: true, provider: 'chatgpt', secondaryProvider: 'none', mode: 'auto-chatgpt', autoCopy: false, autoSubmit: true, autoNext: true };
 
 if (lateQuiz || reconnect) settings.enabled = false;
@@ -42,7 +53,7 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
   const started = Date.now();
   const browser = await chromium.launch({ executablePath: findPlaywrightChromium() });
   try {
-    const context = await browser.newContext();
+    const context = await browser.newContext(split ? { viewport: { width: 640, height: 610 } } : {});
     const pages = new Map();
     const sessions = new Map();
     let activeTabId = 1;
@@ -212,7 +223,27 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
       await vm.runInContext('prewarmPromise', worker);
       assert(settings.enabled && pages.has(2), 'Start must open AI before any quiz');
     }
-    const quiz = await mount(1, 'https://quiz.g3q.ai/practice-quiz', buildQuizHtml(cases),
+    let html = buildQuizHtml(cases);
+    if (split) html = html.replace('</head>', `<script>
+      window.actions = [];
+      window.blockingPanels = 0;
+      document.addEventListener('click', event => {
+        const button = event.target.closest('button.submit');
+        if (button) {
+          window.actions.push(button.textContent);
+          const panel = document.getElementById('g3q-ai-bridge-widget');
+          if (panel && getComputedStyle(panel).pointerEvents !== 'none') window.blockingPanels++;
+        }
+      }, true);
+    </script><style>
+      body { padding: 8px; font-size: 12px; }
+      header { margin-bottom: 4px; }
+      [data-quiz-question-card] { width: 320px; padding: 10px; }
+      h2 { font-size: 15px; }
+      .match-label, .drop-slot { box-sizing: border-box; height: 40px; min-width: 0; margin: 0; padding: 4px; }
+      button[draggable], button.submit { display: block; margin: 4px auto; width: 100%; padding: 8px; }
+    </style></head>`);
+    const quiz = await mount(1, 'https://quiz.g3q.ai/practice-quiz', html,
       reconnect ? [] : ['shared/parser.js', 'quiz-content.js']);
     if (reconnect) {
       await quiz.evaluate(() => {
@@ -225,6 +256,14 @@ if (clipboard) Object.assign(settings, { enabled: false, provider: 'clipboard', 
     }
     await quiz.waitForFunction(() => window.__simResults ||
       document.querySelector('#g3q-ai-bridge-widget')?.shadowRoot?.getElementById('hudErrorText')?.textContent, null, { timeout: 120000 });
+    if (split) {
+      assert.deepEqual(errors, []);
+      assert.equal(sends, cases.length);
+      assert.equal(await quiz.evaluate(() => window.blockingPanels), 0);
+      assert.deepEqual(await quiz.evaluate(() => window.actions),
+        ['Submit', 'Next question', 'Submit', 'Next question', 'Submit', 'View Result']);
+      await quiz.waitForFunction(() => !document.querySelector('#g3q-ai-bridge-widget[data-quiz-input]'));
+    }
     if (reorder) {
       assert.equal(sends, 1, 'Never send another AI question to recover a drop');
       assert.deepEqual(droppedOrders, Array(persistent ? 2 : (rollback || storageRollback) ? 1 : 0).fill(reorderCase.correctOrder),

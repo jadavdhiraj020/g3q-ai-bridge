@@ -40,7 +40,7 @@ Up to 150 confirmed practice questions and answers are kept in Chrome session st
 ### Controls & Shortcuts
 | Control | Purpose |
 | --- | --- |
-| **On-screen HUD** | View progress, timing, answer source and score. Use **Copy Prompt** and **Fill Answer** in Clipboard mode. |
+| **On-screen HUD** | View progress, timing, answer source and score. During automatic clicks the panel shrinks to a non-interactive strip. Press Alt+X or use Stop in the popup to pause. Use **Copy Prompt** and **Fill Answer** in Clipboard mode. |
 | **After filling** | Choose review, submit only, or submit and advance. Stop Auto before changing this setting. |
 | **Copy new prompts when Auto is off** | Allow a new quiz question to replace the clipboard contents. |
 | **Alt+Z / Alt+X / Alt+C** | Start, stop, or restart Auto. |
@@ -165,6 +165,7 @@ node tests/placement-rerender-test.cjs # moved blanks and submission rollback
 node tests/google-followup-speed-test.cjs # repeated answers and confirmed Enter
 node tests/browser-bridge-test.cjs --late-quiz  # start with no quiz tab
 node tests/browser-bridge-test.cjs --reconnect  # existing quiz with a missing script
+node tests/browser-bridge-test.cjs --split  # narrow Match, Fill, Submit and Next
 node tests/browser-bridge-test.cjs --clipboard  # HUD Copy and Fill, writes the test clipboard
 node tests/browser-providers-test.cjs  # six other AI adapters
 node tests/provider-multiple-blocks-browser-test.cjs # multiple blocks in Google and ChatGPT mock pages
@@ -215,7 +216,7 @@ One local comparison used three runs per revision on the same machine. The two s
 
 These runs establish no overall speed improvement. They do not establish a worst-case 2-second limit or live-provider accuracy.
 
-The release workflow runs 31 Node suites and 21 controlled browser checks before packaging. A failed check blocks that release. Live provider logins and the live G3Q site are outside this test coverage.
+The release workflow runs 31 Node suites and 22 controlled browser checks before packaging. A failed check blocks that release. Live provider logins and the live G3Q site are outside this test coverage.
 
 ### Historical baseline
 | Suite | Score | Speed | Errors |

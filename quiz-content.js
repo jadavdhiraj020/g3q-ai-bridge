@@ -910,6 +910,34 @@
     @media (max-width: 1024px) {
       :host { top: auto; bottom: 12px; left: 50%; right: auto; transform: translateX(-50%); }
     }
+    /* Move the panel off the answer area during input, including the wait
+       for Next. Never let the status strip intercept a click or drag. */
+    :host([data-quiz-input]) {
+      top: 4px !important;
+      right: 4px !important;
+      left: auto !important;
+      bottom: auto !important;
+      transform: none !important;
+      pointer-events: none !important;
+    }
+    :host([data-quiz-input]) .hud {
+      width: fit-content;
+      max-width: min(240px, calc(100vw - 8px));
+      transition: none;
+      box-shadow: none;
+    }
+    :host([data-quiz-input]) .hud-header { padding: 5px 10px; }
+    :host([data-quiz-input]) .hud-body,
+    :host([data-quiz-input]) .provider-pill,
+    :host([data-quiz-input]) .chevron,
+    :host([data-quiz-input]) .progress-track { display: none; }
+    :host([data-quiz-input]) .pill-meta { display: block; }
+    :host([data-quiz-input]) .hud:has(#hudStopBtn:enabled) .hud-header::after {
+      content: 'Alt+X Stop';
+      font-size: 11px;
+      white-space: nowrap;
+      color: #ddd;
+    }
     *, *::before, *::after { box-sizing: border-box; }
     .hud {
       --accent: #cbd5e1;
@@ -1597,6 +1625,11 @@
     const s = statusObj;
     const label = s.step === 'idle' && !settings.enabled && /Paused/i.test(s.text) ? 'Paused' : (STEP_LABELS[s.step] || 'Idle');
     const shortType = s.qType ? (TYPE_BADGES[s.qType] || s.qType) : '';
+    // Retain the compact strip on a placement retry, but keep Stop clickable
+    // while retrying a slow provider. The user's collapse preference is separate.
+    if (s.step !== 'retrying') {
+      hudHost.toggleAttribute('data-quiz-input', s.step === 'filling' || s.step === 'checking');
+    }
     const prevStep = hudRefs.root.dataset.step;
     if (prevStep !== s.step) hudRefs.root.dataset.step = s.step;
     setHudText(hudRefs.step, label);
@@ -2264,6 +2297,9 @@
       return;
     }
     if (msg.type === 'GET_CURRENT_QUESTION') {
+      // The worker awaits this check before measuring any target. Status
+      // messages alone are asynchronous and may still be in transit.
+      if (msg.prepareInput) hudHost?.setAttribute('data-quiz-input', '');
       const card = getVisibleCard();
       let q = extractQuestion(card);
       // A final drop can consume every option. Check the stable counter

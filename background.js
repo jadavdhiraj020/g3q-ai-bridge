@@ -2165,7 +2165,7 @@ async function applyParsedAnswer(tabId, question, parsed, questionStartedAt, isA
   const verifyPage = async (afterFill = false, submitPos = null) => {
     if (question.pageId == null) return { submitMoved: false };
     const { question: live, unsafeSubmit, unsafeChoice, unsafePlacement, submitMoved, liveOrder } = await chrome.tabs.sendMessage(tabId, {
-      type: 'GET_CURRENT_QUESTION', afterFill, submitPos,
+      type: 'GET_CURRENT_QUESTION', afterFill, submitPos, prepareInput: true,
       expectedBlanks: submitPos && parsed.type === 'fill' ? parsed.picks.map(p => ({
         identity: state.lastBlankTargets.get(p.blankNumber), text: p.optionText
       })) : null,
